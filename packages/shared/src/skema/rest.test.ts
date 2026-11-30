@@ -61,6 +61,28 @@ describe("skema REST", () => {
       expect(lolosJoin({ ...JOIN, code: "K7P2Q-" })).toBe(false);
     });
 
+    it("menolak huruf non-ASCII yang berubah jadi kode sah saat dikapitalkan", () => {
+      expect(lolosJoin({ ...JOIN, code: "abcdﬀ" })).toBe(false); // ligatur ﬀ
+      expect(lolosJoin({ ...JOIN, code: "ſabcde" })).toBe(false); // s panjang ſ
+    });
+
+    it("spasi di akhir kode tetap dibuang dan hasilnya kapital", () => {
+      expect(skemaJoinPermintaan.parse({ ...JOIN, code: "k7p2qx " }).code).toBe("K7P2QX");
+    });
+
+    it("menolak string mentah lebih dari 16 karakter walau isinya spasi + kode", () => {
+      const kode = " ".repeat(11) + "k7p2qx"; // 17 karakter
+      expect(kode.length).toBe(17);
+      expect(lolosJoin({ ...JOIN, code: kode })).toBe(false);
+      expect(lolosJoin({ ...JOIN, code: " ".repeat(10) + "k7p2qx" })).toBe(true); // 16
+    });
+
+    it("menolak huruf terlarang O, 0, I, 1, L di tiap posisi", () => {
+      for (const c of ["O", "0", "I", "1", "L"]) {
+        expect(lolosJoin({ ...JOIN, code: `${c}7P2QX` }), c).toBe(false);
+      }
+    });
+
     it("menolak kode bukan string", () => {
       expect(lolosJoin({ ...JOIN, code: 123456 })).toBe(false);
       expect(lolosJoin({ ...JOIN, code: null })).toBe(false);
@@ -149,6 +171,24 @@ describe("skema REST", () => {
       expect(lolosJawaban({ ...JAWABAN, session_title: "a".repeat(81) })).toBe(false);
     });
 
+    it("session_title yang hanya spasi ditolak", () => {
+      expect(lolosJawaban({ ...JAWABAN, session_title: "   " })).toBe(false);
+    });
+
+    it("session_title yang hanya zero-width space ditolak", () => {
+      expect(lolosJawaban({ ...JAWABAN, session_title: "​" })).toBe(false);
+    });
+
+    it("session_title berisi karakter tersembunyi ditolak", () => {
+      for (const t of ["a‮b", "a\nb", "a\tb", "a\u0000b"]) {
+        expect(lolosJawaban({ ...JAWABAN, session_title: t }), JSON.stringify(t)).toBe(false);
+      }
+    });
+
+    it("session_title dengan emoji tunggal dan huruf beraksen diterima", () => {
+      expect(lolosJawaban({ ...JAWABAN, session_title: "Mantap 👍 Café" })).toBe(true);
+    });
+
     it("server_time harus bilangan bulat tidak negatif", () => {
       expect(lolosJawaban({ ...JAWABAN, server_time: 0 })).toBe(true);
       expect(lolosJawaban({ ...JAWABAN, server_time: -1 })).toBe(false);
@@ -200,6 +240,33 @@ describe("skema REST", () => {
       expect(lolosTantangan({ ...MULAI, duration_s: "60" })).toBe(false);
       expect(lolosTantangan({ ...MULAI, target: Number.NaN })).toBe(false);
       expect(lolosTantangan({ ...MULAI, duration_s: Number.POSITIVE_INFINITY })).toBe(false);
+    });
+
+    it("semua_diam: target 30 dengan duration_s 60 lolos", () => {
+      expect(lolosTantangan({ ...MULAI, kind: "semua_diam", target: 30, duration_s: 60 })).toBe(true);
+    });
+
+    it("semua_diam: target sama dengan duration_s lolos", () => {
+      expect(lolosTantangan({ ...MULAI, kind: "semua_diam", target: 60, duration_s: 60 })).toBe(true);
+    });
+
+    it("semua_diam: target lebih besar dari duration_s ditolak di path target", () => {
+      const hasil = skemaTantanganPermintaan.safeParse({
+        ...MULAI,
+        kind: "semua_diam",
+        target: 61,
+        duration_s: 60,
+      });
+      expect(hasil.success).toBe(false);
+      expect(hasil.error?.issues.some((i) => i.path.length === 1 && i.path[0] === "target")).toBe(true);
+    });
+
+    it("lompat_n: target 200 dengan duration_s 10 tetap lolos", () => {
+      expect(lolosTantangan({ ...MULAI, kind: "lompat_n", target: 200, duration_s: 10 })).toBe(true);
+    });
+
+    it("langkah_n: target melebihi duration_s tetap lolos", () => {
+      expect(lolosTantangan({ ...MULAI, kind: "langkah_n", target: 200, duration_s: 10 })).toBe(true);
     });
 
     it("menolak kind yang tidak dikenal", () => {
@@ -362,6 +429,13 @@ describe("skema REST", () => {
         expect(lolosPerintah({ ...PESAN, text: 123 })).toBe(false);
         expect(lolosPerintah({ ...PESAN, text: null })).toBe(false);
       });
+    });
+
+    it("perintah dosen menolak teks tersembunyi dan menerima emoji tunggal", () => {
+      for (const t of ["​", "a‮b", "a\nb", "a\tb", "a\u0000b"]) {
+        expect(lolosPerintah({ ...PESAN, text: t }), JSON.stringify(t)).toBe(false);
+      }
+      expect(lolosPerintah({ ...PESAN, text: "Mantap 👍" })).toBe(true);
     });
 
     it("menolak masukan yang bukan objek", () => {

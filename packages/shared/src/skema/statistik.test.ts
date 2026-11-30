@@ -90,7 +90,9 @@ describe("skema statistik", () => {
     });
 
     it("menerima huruf non-Latin dan spasi di tengah", () => {
-      for (const n of ["李小龙", "Андрей", "Rina Putri", "a.b-c_d"]) expect(lolos(dgnNama(n)), n).toBe(true);
+      for (const n of ["Rina Putri", "a.b-c_d"]) expect(lolos(dgnNama(n)), n).toBe(true);
+      // Sejak review keamanan 2.3: hanya aksara Latin (mencegah nama kembar yang tampak sama).
+      for (const n of ["李小龙", "Андрей"]) expect(lolos(dgnNama(n)), n).toBe(false);
     });
 
     it("panjang 2 dan 20 diterima; 1 dan 21 ditolak", () => {
@@ -110,6 +112,22 @@ describe("skema statistik", () => {
       for (const n of ["<script>", "Rina<b>", "a'b", 'a"b', "a;b", "a/b", "Rina\nBudi", "Rina😀"]) {
         expect(lolos(dgnNama(n)), JSON.stringify(n)).toBe(false);
       }
+    });
+
+    it("huruf lebar diterima dan hasil parse-nya menjadi huruf biasa", () => {
+      const hasil = skemaStatistik.parse(dgnNama("Ｂｕｄｉ"));
+      expect(hasil.leaderboard[0]?.nickname).toBe("Budi");
+    });
+
+    it("menolak huruf Sirilik yang menyamar sebagai huruf Latin", () => {
+      expect(lolos(dgnNama("Вudi"))).toBe(false);
+      expect(lolos(dgnNama("Rinaα"))).toBe(false);
+    });
+
+    it("menolak angka Arab-Indic dan deret 5 angka atau lebih", () => {
+      expect(lolos(dgnNama("Rina٣"))).toBe(false);
+      expect(lolos(dgnNama("Rina12345"))).toBe(false);
+      expect(lolos(dgnNama("Rina2024"))).toBe(true);
     });
 
     it("menolak nama kosong, null, dan bukan string", () => {

@@ -7,7 +7,13 @@ import { z } from "zod";
 import { ALFABET_KODE, PANJANG_KODE } from "../konstanta.js";
 import { POLA_ID } from "../topik.js";
 import { polaGetar, teksSingkat, warnaHex } from "./perintah.js";
-import { jenisTantangan, namaPanggilan, targetTantangan, waktu } from "./umum.js";
+import {
+  jenisTantangan,
+  namaPanggilan,
+  POLA_TANPA_KARAKTER_TERSEMBUNYI,
+  targetTantangan,
+  waktu,
+} from "./umum.js";
 
 /** ID sesi / perangkat: 8–16 karakter [a-z0-9] (sama dengan aturan topik MQTT). */
 export const idEntitas = z.string().regex(POLA_ID, "ID harus 8–16 karakter [a-z0-9]");
@@ -20,12 +26,18 @@ const POLA_KODE = new RegExp(`^[${ALFABET_KODE}]{${PANJANG_KODE}}$`);
 
 /**
  * Kode join: 6 karakter dari ALFABET_KODE, tidak peka huruf besar/kecil.
- * Spasi di awal/akhir dibuang dan huruf diubah ke kapital DULU, baru dicek,
- * sehingga "k7p2qx " diterima sebagai "K7P2QX".
+ * Urutan pengecekan (review keamanan tugas 2.3):
+ *   1. panjang mentah ≤ 16 (pagar murah sebelum trim),
+ *   2. spasi di tepi dibuang, lalu wajib tepat 6 karakter ASCII [A-Za-z0-9],
+ *   3. baru diubah ke kapital dan dicek terhadap ALFABET_KODE.
+ * Langkah 2 mencegah toUpperCase() mengubah huruf non-ASCII menjadi kode sah,
+ * mis. "abcdﬀ" (ligatur ﬀ) → "ABCDFF". Jadi "k7p2qx " diterima sebagai "K7P2QX".
  */
 export const kodeJoin = z
   .string()
+  .max(16, { abort: true })
   .trim()
+  .regex(/^[A-Za-z0-9]{6}$/, { message: `kode harus ${PANJANG_KODE} karakter huruf/angka`, abort: true })
   .toUpperCase()
   .regex(POLA_KODE, `kode harus ${PANJANG_KODE} karakter dari ${ALFABET_KODE}`);
 
@@ -44,7 +56,11 @@ export const skemaJoinJawaban = z.strictObject({
   /** token 256-bit dalam 64 karakter hex huruf kecil */
   token: z.string().regex(/^[0-9a-f]{64}$/, "token harus 64 karakter hex"),
   session_id: idEntitas,
-  session_title: z.string().min(1).max(80),
+  session_title: z
+    .string()
+    .max(80)
+    .regex(POLA_TANPA_KARAKTER_TERSEMBUNYI, "judul berisi karakter tersembunyi")
+    .refine((s) => s.trim().length > 0, "judul tidak boleh kosong"),
   server_time: waktu,
   /** path WebSocket MQTT, mis. "/mqtt" */
   mqtt_path: z.string().regex(/^\/[A-Za-z0-9/_-]*$/, "mqtt_path harus diawali /"),
@@ -61,6 +77,9 @@ export const skemaTantanganPermintaan = z.discriminatedUnion("action", [
     /** jumlah lompatan/langkah; untuk semua_diam = lama diam (detik) */
     target: targetTantangan,
     duration_s: z.int().min(10).max(600),
+  }).refine((t) => t.kind !== "semua_diam" || t.target <= t.duration_s, {
+    message: "semua_diam: lama diam (target) tidak boleh melebihi duration_s",
+    path: ["target"],
   }),
   z.strictObject({ action: z.literal("batal") }),
 ]);

@@ -60,6 +60,14 @@ describe("skema siaran", () => {
       expect(lolos({ ...UMUM, text: "a".repeat(121) })).toBe(false);
     });
 
+    it("pengumuman berisi karakter tersembunyi ditolak, emoji tunggal diterima", () => {
+      for (const t of ["​", "a‮b", "a\nb", "a\tb", "a\u0000b"]) {
+        expect(lolos({ ...UMUM, text: t }), JSON.stringify(t)).toBe(false);
+      }
+      expect(lolos({ ...UMUM, text: "Mantap 👍" })).toBe(true);
+      expect(lolos({ ...UMUM, text: "Café José" })).toBe(true);
+    });
+
     it("pengumuman kosong atau hanya spasi ditolak", () => {
       expect(lolos({ ...UMUM, text: "" })).toBe(false);
       expect(lolos({ ...UMUM, text: "    " })).toBe(false);

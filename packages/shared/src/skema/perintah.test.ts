@@ -159,6 +159,21 @@ describe("skema perintah", () => {
       expect(lolos({ ...PESAN, text: 123 })).toBe(false);
       expect(lolos({ ...PESAN, text: null })).toBe(false);
     });
+
+    it("text yang hanya berisi zero-width space ditolak", () => {
+      expect(lolos({ ...PESAN, text: "​" })).toBe(false);
+    });
+
+    it("text berisi karakter tersembunyi ditolak", () => {
+      for (const t of ["a‮b", "a\nb", "a\tb", "a\u0000b", "a​b"]) {
+        expect(lolos({ ...PESAN, text: t }), JSON.stringify(t)).toBe(false);
+      }
+    });
+
+    it("text biasa dengan emoji tunggal dan huruf beraksen diterima", () => {
+      expect(lolos({ ...PESAN, text: "Mantap 👍" })).toBe(true);
+      expect(lolos({ ...PESAN, text: "Café Zoë José" })).toBe(true);
+    });
   });
 
   describe("tantangan_selesai", () => {
