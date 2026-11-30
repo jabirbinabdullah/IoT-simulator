@@ -1,0 +1,26 @@
+# Dependensi
+node_modules/
+
+# Hasil build
+dist/
+build/
+coverage/
+
+# Rahasia — JANGAN pernah masuk Git
+.env
+.env.*
+!.env.example
+
+# Database lokal
+*.sqlite
+*.sqlite3
+*.db
+data/
+
+# Log & sistem
+*.log
+.DS_Store
+Thumbs.db
+
+# Pengaturan lokal Claude Code (pribadi)
+.claude/settings.local.json
