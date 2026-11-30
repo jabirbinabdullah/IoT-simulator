@@ -45,6 +45,13 @@ export const AMBANG = {
     melayang_g: 0.4,
     /** pendaratan: |a| di atas nilai ini (satuan g) */
     puncak_g: 2.0,
+    /**
+     * fase melayang minimal (ms). Lembah sinyal lari + derau bisa sesaat turun di bawah
+     * 0,4 g, tetapi tidak selama ini; lompatan sungguhan melayang ±300–500 ms.
+     */
+    melayang_min_ms: 100,
+    /** batas waktu menunggu puncak pendaratan setelah melayang berakhir (ms) */
+    tunggu_mendarat_ms: 400,
   },
   diam: {
     /** std |a| di bawah nilai ini (m/s²) → diam */
@@ -61,6 +68,20 @@ export const AMBANG = {
     frek_maks: 2.3,
     std_min: 0.8,
   },
+} as const;
+
+/**
+ * Ambang penghitung langkah (draf; dikalibrasi dengan HP asli di Fase 5).
+ * Satu langkah = |a| naik melewati `dasar + naik_ms2`, lalu harus turun lagi di bawah
+ * `dasar` sebelum langkah berikutnya bisa dihitung (histeresis).
+ */
+export const AMBANG_LANGKAH = {
+  /** puncak harus lebih tinggi dari garis dasar sebesar ini (m/s²) */
+  naik_ms2: 1.2,
+  /** jarak minimal antar langkah (ms) → paling banyak 4 langkah per detik */
+  jarak_min_ms: 250,
+  /** konstanta waktu rata-rata bergerak untuk garis dasar |a| (ms) */
+  tau_dasar_ms: 1500,
 } as const;
 
 // ---------------------------------------------------------------------------
