@@ -1,0 +1,169 @@
+# Skema Pesan MQTT dan REST
+
+> Status: **DRAF Fase 1 — menunggu persetujuan lead project**
+> Di Fase 2, setiap skema di sini menjadi skema `zod` di `packages/shared/src/schemas/`, yang
+> dipakai bersama oleh server, HP, dan simulator.
+
+## Aturan umum
+
+- Format **JSON UTF-8**. Setiap pesan memiliki `"v": 1` (versi skema) agar bisa berevolusi.
+- Waktu (`ts`) dalam **milidetik epoch**, memakai jam pengirim.
+- Ukuran maksimum payload: **1 KB** untuk pesan dari perangkat. Pesan lebih besar akan ditolak
+  dan koneksi diputus.
+- Field yang tidak dikenal **ditolak** (`strict`) agar tidak ada data "selundupan".
+- Nama field memakai `snake_case` bahasa Inggris (konvensi umum IoT). Nilai enum berbahasa
+  Indonesia karena tampil ke mahasiswa.
+
+## 1. Telemetri — `kelas/{sesi}/perangkat/{id}/telemetri` (HP → server, QoS 0)
+
+```json
+{
+  "v": 1,
+  "seq": 128,
+  "ts": 1764480000000,
+  "window_ms": 2000,
+  "n": 104,
+  "activity": "jalan",
+  "confidence": 0.82,
+  "steps": 4,
+  "jumps": 0,
+  "mag_mean": 10.41,
+  "mag_std": 1.93,
+  "dom_freq_hz": 1.84,
+  "peak_g": 1.42,
+  "min_g": 0.71,
+  "battery": 0.71,
+  "bytes_raw": 4992
+}
+```
+
+| Field | Tipe | Batas | Arti |
+|---|---|---|---|
+| `seq` | int | ≥ 0 | nomor urut jendela; celah = pesan hilang (pengukuran keandalan L2) |
+| `ts` | int | — | akhir jendela, jam HP |
+| `window_ms` | int | 500–5000 | panjang jendela |
+| `n` | int | 1–1000 | jumlah sampel di jendela (≈ laju sampling sensor) |
+| `activity` | enum | `diam` `jalan` `lari` `lompat` `tidak_diketahui` | hasil klasifikasi edge |
+| `confidence` | number | 0–1 | keyakinan klasifikasi |
+| `steps` | int | 0–50 | langkah di jendela ini |
+| `jumps` | int | 0–20 | lompatan di jendela ini |
+| `mag_mean`, `mag_std` | number | 0–200 | statistik \|a\| (m/s²) |
+| `dom_freq_hz` | number | 0–25 | frekuensi dominan gerakan |
+| `peak_g`, `min_g` | number | 0–20 | \|a\| maksimum/minimum dalam satuan g |
+| `battery` | number \| null | 0–1 | level baterai, `null` bila browser tidak mendukung (iOS) |
+| `bytes_raw` | int | ≥ 0 | perkiraan ukuran data mentah jendela ini, jika dikirim apa adanya |
+
+Server menambahkan `received_at` dan menghitung `bytes_sent` dari panjang payload. Dari dua angka
+itu dashboard menampilkan **penghematan bandwidth berkat edge computing**.
+
+## 2. Status — `kelas/{sesi}/perangkat/{id}/status` (HP → server, QoS 1)
+
+```json
+{ "v": 1, "state": "online", "ts": 1764480000000 }
+```
+
+`state`: `online` | `offline` | `latar` (halaman tersembunyi, sensor berhenti).
+Saat CONNECT, HP mendaftarkan **Last Will** `{ "v": 1, "state": "offline" }`. Broker mengirimkan
+pesan itu sendiri bila HP hilang tanpa pamit (konsep MQTT yang penting untuk diajarkan).
+
+## 3. Perintah — `kelas/{sesi}/perangkat/{id}/perintah` (server → HP, QoS 1)
+
+```json
+{ "v": 1, "id": "c7f2k9", "ts": 1764480000000, "type": "getar", "pattern": [200, 100, 200] }
+```
+
+| `type` | Field tambahan | Efek aktuator di HP |
+|---|---|---|
+| `getar` | `pattern`: int[] ≤ 10 elemen, tiap ≤ 1000 ms | `navigator.vibrate(pattern)` (Android; iOS tidak mendukung → kilat layar) |
+| `warna` | `color`: `#rrggbb`, `duration_ms` ≤ 10000 | layar penuh berwarna |
+| `pesan` | `text`: ≤ 120 karakter | kartu pesan dari dosen |
+| `tantangan_selesai` | `challenge_id`, `rank`: int \| null | getar pola "menang" + layar hijau + peringkat |
+| `dikeluarkan` | — | token dihapus, kembali ke layar gabung |
+
+## 4. Siaran — `kelas/{sesi}/siaran` (server → semua, QoS 1)
+
+```json
+{
+  "v": 1, "ts": 1764480000000, "type": "tantangan_mulai",
+  "challenge": { "id": "h3m1x8", "kind": "lompat_n", "target": 10, "ends_at": 1764480060000 }
+}
+```
+
+`type`: `tantangan_mulai` | `tantangan_selesai` | `pengumuman` (dengan `text`) | `sesi_berakhir`.
+Untuk `tantangan_selesai` kolektif (`semua_diam`), ada field `success: boolean`.
+
+## 5. Statistik — `kelas/{sesi}/statistik` (server → semua, QoS 0, retained, tiap 1 dtk)
+
+```json
+{
+  "v": 1, "ts": 1764480001000,
+  "online": { "hp": 38, "virtual": 500 },
+  "activities": { "diam": 21, "jalan": 12, "lari": 3, "lompat": 2, "tidak_diketahui": 0 },
+  "total_steps": 1840,
+  "total_jumps": 57,
+  "challenge": { "id": "h3m1x8", "kind": "lompat_n", "target": 10, "completed": 7, "ends_at": 1764480060000 },
+  "leaderboard": [ { "nickname": "Rina", "value": 10, "rank": 1 } ]
+}
+```
+
+`activities` hanya menghitung HP asli. Data perangkat virtual ditampilkan terpisah di dashboard.
+`leaderboard` berisi maksimal 5 entri dan hanya HP asli.
+
+## 6. Metrik lapisan — `kelas/{sesi}/metrik` (server → monitor, QoS 0, retained, tiap 1 dtk)
+
+Data untuk **visualisasi aliran 4 lapisan** di proyektor.
+
+```json
+{
+  "v": 1, "ts": 1764480001000,
+  "l1": { "devices": 538, "samples_per_s": 27400, "bytes_raw_per_s": 1315000 },
+  "l2": { "msgs_in_per_s": 269, "bytes_in_per_s": 67000, "msgs_out_per_s": 540,
+          "rejected": { "acl": 0, "schema": 2, "rate": 0 }, "loss_pct": 0.4, "late": 3 },
+  "l3": { "proc_ms_p50": 0.3, "db_rows_per_s": 269, "rules_fired": 1 },
+  "l4": { "subscribers": 540, "latency_ms_p50": 180, "latency_ms_p95": 420 }
+}
+```
+
+`latency_ms` = waktu terima di server − (ts HP + selisih jam). Selisih jam (`clock_offset`)
+dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim bersama status
+`online` (field opsional `clock_offset_ms`).
+
+## 7. REST — body utama
+
+**`POST /api/join`**
+```json
+// permintaan
+{ "code": "K7P2QX", "nickname": "Rina", "platform": "android" }
+// jawaban 201
+{ "device_id": "a8k2m9x0q1", "token": "<64 karakter hex>", "session_id": "s4n8w2p6",
+  "session_title": "IoT — Pertemuan 5", "server_time": 1764480000000, "mqtt_path": "/mqtt" }
+```
+- `code`: 6 karakter dari alfabet `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (tanpa 0/O/1/I/L agar tidak
+  tertukar), tidak peka huruf besar/kecil.
+- `nickname`: 2–20 karakter, huruf/angka/spasi/`-_.`, disaring dari daftar kata tidak pantas,
+  unik dalam satu sesi (jika bentrok, server menambahkan angka, mis. `Rina2`).
+- `platform`: `android` | `ios` | `lainnya`.
+- Galat: `400` (input salah), `404` (kode tidak ada/sesi selesai), `429` (terlalu sering).
+
+**`POST /api/dosen/sesi/{id}/tantangan`**
+```json
+{ "action": "mulai", "kind": "lompat_n", "target": 10, "duration_s": 60 }
+{ "action": "batal" }
+```
+Batas: `target` 1–200, `duration_s` 10–600; untuk `semua_diam`, `target` = lama diam dalam detik.
+
+**`POST /api/dosen/sesi/{id}/perintah`**
+```json
+{ "to": "semua", "type": "warna", "color": "#ff8800", "duration_ms": 3000 }
+{ "to": "a8k2m9x0q1", "type": "pesan", "text": "Coba lompat lebih tinggi!" }
+```
+
+## 8. Ringkasan ukuran (alasan edge computing)
+
+| | Data mentah (jika dikirim) | Ringkasan edge |
+|---|---|---|
+| Per jendela 2 dtk | 104 sampel × ±48 B ≈ **5 KB** | **±260 B** |
+| Per HP per jam | ≈ 9 MB | ≈ 0,47 MB |
+| 60 HP, 1 kuliah (100 menit) | ≈ 900 MB | ≈ 47 MB |
+
+Penghematan ±95% ini adalah argumen utama mengapa edge computing ada.

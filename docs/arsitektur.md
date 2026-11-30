@@ -1,0 +1,285 @@
+# Arsitektur Sistem — Simulator IoT "Kelas sebagai Jaringan Sensor"
+
+> Status: **DRAF Fase 1 — menunggu persetujuan lead project**
+> Dokumen terkait: [skema-pesan.md](skema-pesan.md) · [skema-database.md](skema-database.md) · [adr.md](adr.md) · [wireframe.md](wireframe.md)
+> Diagram ditulis dalam Mermaid (tampil otomatis di GitHub; di VS Code pasang ekstensi *Markdown Preview Mermaid Support*).
+
+## 1. Ide utama
+
+Jaringan smartphone global adalah sistem IoT terbesar di dunia. Setiap HP punya sensor, prosesor
+(edge), konektivitas, dan layar/getar (aktuator). Di kelas, **setiap HP mahasiswa memainkan tiga
+peran sekaligus**:
+
+| Peran | Lapisan | Contoh di proyek ini |
+|---|---|---|
+| Sensor | L1 Persepsi | accelerometer 50–60 Hz, baterai |
+| Edge computer | L1 (edge) | menghitung fitur, langkah, lompatan, dan aktivitas di HP |
+| Aplikasi + aktuator | L4 Aplikasi | statistik pribadi & kelas, tantangan, getar, warna layar |
+
+Laptop dosen menjalankan **L2 (broker MQTT)** dan **L3 (pemrosesan)**, lalu dibuka ke internet
+lewat Cloudflare Tunnel. **Perangkat virtual** (simulator) menjalankan kode edge yang identik,
+sehingga model dan dunia nyata bisa dicampur dalam satu sesi.
+
+## 2. Arsitektur 4 lapisan
+
+```mermaid
+flowchart TB
+  subgraph L4["L4 · Lapisan Aplikasi"]
+    HPA["HP — tab Aplikasi<br/>statistik, tantangan,<br/>aktuator getar/warna"]
+    PRJ["Dashboard proyektor<br/>grafik, leaderboard,<br/>visualisasi 4 lapisan"]
+    DSN["Panel dosen<br/>sesi, tantangan,<br/>perintah, ekspor"]
+  end
+  subgraph L3["L3 · Lapisan Pemrosesan (server Node.js, laptop dosen)"]
+    REG["Registri perangkat<br/>+ token"]
+    VAL["Validasi skema (zod)<br/>+ rate limit"]
+    AGG["Agregasi kelas<br/>(tiap 1 dtk)"]
+    RUL["Mesin aturan<br/>(tantangan)"]
+    DB[("SQLite")]
+    API["REST API"]
+  end
+  subgraph L2["L2 · Lapisan Jaringan"]
+    NET["WiFi kampus / 4G"]
+    TUN["Cloudflare Tunnel<br/>HTTPS · WSS"]
+    BRK["Broker MQTT (Aedes)<br/>auth · ACL · LWT"]
+  end
+  subgraph L1["L1 · Lapisan Persepsi + Edge"]
+    HPS["HP — tab Sensor<br/>accelerometer → edge"]
+    SIM["Perangkat virtual<br/>(simulator CLI)"]
+  end
+
+  HPS -- "telemetri (ringkasan)" --> NET --> TUN --> BRK
+  SIM -- "telemetri" --> BRK
+  BRK --> VAL --> REG
+  VAL --> AGG --> RUL
+  AGG --> DB
+  RUL --> DB
+  AGG -- "statistik" --> BRK
+  RUL -- "perintah / siaran" --> BRK
+  BRK -- "WSS" --> HPA
+  BRK -- "WSS (hanya baca)" --> PRJ
+  DSN -- "HTTPS" --> API --> RUL
+  API --> DB
+```
+
+**Satu HP muncul dua kali** di diagram (L1 dan L4) karena memang satu perangkat fisik memainkan
+dua lapisan. Inilah poin pedagogis utamanya.
+
+## 3. Komponen dan tanggung jawab
+
+| Komponen | Lokasi | Tanggung jawab |
+|---|---|---|
+| `packages/shared` | dipakai semua | skema pesan (zod), pembentuk topik, algoritma edge, konstanta ambang |
+| `apps/web` → `/hp` | browser HP | join, izin sensor, Wake Lock, pipeline edge, klien MQTT, UI Sensor & Aplikasi, aktuator |
+| `apps/web` → `/proyektor` | browser laptop | dashboard hanya-baca, visualisasi aliran 4 lapisan |
+| `apps/web` → `/dosen` | browser laptop | login, kelola sesi, tantangan, perintah, daftar perangkat, ekspor CSV |
+| `apps/server` | laptop dosen | Fastify (HTTP + file statis), Aedes (MQTT over WS di `/mqtt`), auth/ACL, ingest, agregasi, aturan, SQLite |
+| `apps/simulator` | laptop dosen | CLI: N perangkat virtual, sinyal sintetis → pipeline edge → MQTT |
+| `scripts/start-kelas` | laptop dosen | jalankan server + `cloudflared` + tampilkan URL & QR |
+
+Satu proses server, satu port (3000), satu URL publik: halaman web, REST API, dan MQTT berbagi
+alamat yang sama, sehingga cukup satu tunnel.
+
+## 4. Alur 1 — Bergabung dan mengirim telemetri
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor M as Mahasiswa
+  participant HP as HP (PWA)
+  participant CF as Cloudflare Tunnel
+  participant S as Server (L3)
+  participant B as Broker MQTT (L2)
+  participant P as Proyektor (L4)
+
+  M->>HP: pindai QR (URL berisi kode sesi)
+  HP->>CF: POST /api/join {kode, nama, platform}
+  CF->>S: diteruskan
+  S->>S: cek kode sesi, saring nama,<br/>buat deviceId + token (hash disimpan)
+  S-->>HP: {deviceId, token, sessionId, serverTime}
+  M->>HP: ketuk "Izinkan sensor gerak"
+  HP->>HP: requestPermission (iOS), Wake Lock
+  HP->>B: CONNECT (user=deviceId, pass=token, LWT=offline)
+  B->>S: authenticate → cocokkan hash token
+  B-->>HP: CONNACK
+  HP->>B: SUBSCRIBE perintah/siaran/statistik (dicek ACL)
+  B->>P: status "online"
+  loop setiap 2 detik
+    HP->>HP: EDGE: 100–120 sampel → fitur → aktivitas
+    HP->>B: PUBLISH telemetri (QoS 0, ±250 B)
+    B->>S: authorizePublish (ACL) → validasi zod → rate limit
+    S->>S: simpan jendela, perbarui agregat
+  end
+  loop setiap 1 detik
+    S->>B: PUBLISH statistik + metrik
+    B-->>HP: statistik kelas (tab Aplikasi)
+    B-->>P: statistik + metrik lapisan
+  end
+```
+
+## 5. Alur 2 — Tantangan (loop tertutup sampai aktuator)
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor D as Dosen
+  participant DP as Panel dosen
+  participant S as Server (mesin aturan)
+  participant B as Broker
+  participant HP as HP mahasiswa
+  participant P as Proyektor
+
+  D->>DP: "Tantangan: 10 lompatan, 60 detik"
+  DP->>S: POST /api/dosen/sesi/{id}/tantangan
+  S->>B: siaran {tantangan_mulai}
+  B-->>HP: diterima semua HP
+  HP->>HP: AKTUATOR: getar + layar oranye + kartu tantangan
+  loop telemetri berisi "jumps"
+    HP->>B: telemetri
+    B->>S: progres += jumps
+  end
+  S->>S: progres ≥ 10 → catat urutan selesai
+  S->>B: perintah ke HP itu {tantangan_selesai, peringkat 3}
+  B-->>HP: AKTUATOR: getar pola "menang" + layar hijau
+  S->>B: statistik (leaderboard)
+  B-->>P: leaderboard diperbarui
+  Note over S: waktu habis → siaran {tantangan_selesai}
+```
+
+Jenis tantangan MVP:
+
+| Tipe | Berhasil jika | Sifat |
+|---|---|---|
+| `lompat_n` | perangkat mencapai N lompatan | individu, peringkat menurut waktu selesai |
+| `langkah_n` | perangkat mencapai N langkah | individu |
+| `semua_diam` | ≥ 90% HP online berstatus `diam` selama 10 detik berturut-turut | kolektif — seluruh kelas menang/kalah bersama |
+
+Perangkat virtual ikut tantangan tetapi **tidak masuk leaderboard** (diberi label "virtual").
+
+## 6. Siklus hidup HP (state machine)
+
+```mermaid
+stateDiagram-v2
+  [*] --> Gabung: buka URL dari QR
+  Gabung --> IzinSensor: join berhasil (token disimpan di sessionStorage)
+  Gabung --> Gabung: kode salah / nama ditolak
+  IzinSensor --> Aktif: izin diberikan + MQTT tersambung
+  IzinSensor --> TanpaSensor: izin ditolak / sensor tak ada
+  TanpaSensor --> Aktif: hanya tab Aplikasi (penonton)
+  Aktif --> Terputus: koneksi hilang
+  Terputus --> Aktif: sambung ulang otomatis,<br/>kirim antrean (store-and-forward)
+  Aktif --> Latar: layar mati / pindah aplikasi
+  Latar --> Aktif: kembali ke halaman (sensor dilanjutkan)
+  Aktif --> Selesai: siaran sesi_berakhir / dikeluarkan dosen
+  Selesai --> [*]
+```
+
+**Store-and-forward**: saat terputus, HP menyimpan maksimal 30 jendela terakhir (±1 menit) di
+memori dan mengirimkannya setelah tersambung kembali. Ini konsep IoT nyata untuk jaringan yang
+tidak andal. Dashboard menampilkan berapa pesan yang terlambat dan berapa yang hilang (dari
+nomor urut `seq`).
+
+## 7. Pipeline edge (di HP dan perangkat virtual)
+
+```mermaid
+flowchart LR
+  A["DeviceMotion<br/>accelerationIncludingGravity<br/>~50–60 Hz"] --> B["Buffer jendela<br/>berbasis waktu: 2000 ms"]
+  B --> C["|a| = √(x²+y²+z²)<br/>per sampel"]
+  C --> D["Fitur:<br/>rata-rata, std,<br/>peak_g, min_g,<br/>frekuensi dominan"]
+  C --> E["Deteksi puncak<br/>→ langkah"]
+  C --> F["Deteksi fase melayang<br/>(&lt;0,4 g) + puncak &gt;2 g<br/>→ lompatan"]
+  D --> G["Klasifikasi aturan<br/>diam / jalan / lari /<br/>lompat / tidak_diketahui"]
+  E --> G
+  F --> G
+  G --> H["Pesan telemetri<br/>±250 B (bukan ±4,8 KB)"]
+```
+
+Aturan klasifikasi awal (ambang dikalibrasi dengan rekaman HP asli di Fase 2, disimpan sebagai
+konstanta di `packages/shared` agar mudah diubah dan didiskusikan di kelas):
+
+| Urutan cek | Aktivitas | Syarat (draf) |
+|---|---|---|
+| 1 | `lompat` | ada ≥ 1 lompatan (min_g < 0,4 lalu peak_g > 2,0) |
+| 2 | `diam` | std \|a\| < 0,6 m/s² |
+| 3 | `lari` | frekuensi dominan ≥ 2,3 Hz dan std > 3,0 m/s² |
+| 4 | `jalan` | frekuensi dominan 1,2–2,3 Hz dan std > 0,8 m/s² |
+| 5 | `tidak_diketahui` | selain di atas (mis. HP dikocok di tangan) |
+
+`confidence` dihitung dari jarak fitur ke ambang terdekat (0–1). Pengembangan lanjutan (di luar
+MVP): mengganti aturan dengan model ML kecil (mis. k-NN) yang dilatih dari data kelas yang
+diekspor.
+
+## 8. Lapisan jaringan: topik MQTT dan ACL
+
+Pola topik: `kelas/{sesi}/...`. Nilai `{sesi}` dan `{id}` wajib cocok dengan `^[a-z0-9]{8,16}$`,
+sehingga tidak mungkin berisi wildcard `+`/`#` atau `/`.
+
+| Topik | Arah | QoS | Retain | Isi |
+|---|---|---|---|---|
+| `kelas/{sesi}/perangkat/{id}/telemetri` | HP → server | 0 | tidak | ringkasan jendela 2 dtk |
+| `kelas/{sesi}/perangkat/{id}/status` | HP → server | 1 | tidak | online/offline (juga dipakai sebagai LWT) |
+| `kelas/{sesi}/perangkat/{id}/perintah` | server → HP | 1 | tidak | getar, warna, pesan, hasil tantangan |
+| `kelas/{sesi}/siaran` | server → semua | 1 | tidak | tantangan mulai/selesai, pengumuman, sesi berakhir |
+| `kelas/{sesi}/statistik` | server → semua | 0 | **ya** | ringkasan kelas tiap 1 dtk |
+| `kelas/{sesi}/metrik` | server → monitor | 0 | **ya** | angka per lapisan untuk visualisasi |
+
+Hak akses (diperiksa di hook `authorizePublish` / `authorizeSubscribe` Aedes):
+
+| Peran | Boleh PUBLISH | Boleh SUBSCRIBE |
+|---|---|---|
+| `perangkat` (HP & virtual) | `…/perangkat/{dirinya}/telemetri`, `…/perangkat/{dirinya}/status` | `…/perangkat/{dirinya}/perintah`, `kelas/{sesinya}/siaran`, `kelas/{sesinya}/statistik` |
+| `monitor` (proyektor) | — (tidak ada) | `kelas/{sesinya}/#` |
+| `server` (internal, tidak lewat jaringan) | semua | semua |
+
+Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
+QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
+*trade-off* keandalan vs beban jaringan.
+
+## 9. REST API (L3)
+
+| Metode & path | Akses | Fungsi |
+|---|---|---|
+| `GET /api/info` | publik | nama sesi aktif, URL publik (untuk QR), waktu server |
+| `POST /api/join` | publik, rate limit | gabung sesi dengan kode + nama panggilan → token |
+| `POST /api/dosen/login` · `/logout` | publik (dibatasi 5×/menit) | login panel dosen → cookie |
+| `POST /api/dosen/sesi` | dosen | buat sesi baru (kode 6 karakter otomatis) |
+| `POST /api/dosen/sesi/{id}/akhiri` | dosen | akhiri sesi → siaran `sesi_berakhir` |
+| `DELETE /api/dosen/sesi/{id}` | dosen | hapus sesi beserta seluruh datanya |
+| `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai / batalkan tantangan |
+| `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke semua atau satu perangkat |
+| `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token + putuskan koneksi |
+| `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan yang tidak pantas |
+| `GET /api/dosen/sesi/{id}/riwayat` | dosen | data agregat untuk grafik |
+| `GET /api/dosen/sesi/{id}/ekspor.csv` | dosen | jendela aktivitas (tanpa nama, ID diacak) untuk analisis di kelas |
+| `POST /api/dosen/monitor-token` | dosen | token MQTT hanya-baca untuk proyektor |
+
+## 10. Keamanan dan privasi (ringkas)
+
+```mermaid
+flowchart LR
+  X["Penyerang / mahasiswa iseng"] -->|"tebak kode sesi"| J["/api/join<br/>rate limit per IP + kode 6 karakter<br/>(≈ 887 juta kombinasi)"]
+  X -->|"palsukan HP lain"| A["ACL: publish hanya ke topik sendiri<br/>token 256-bit, hash SHA-256"]
+  X -->|"banjiri pesan"| R["rate limit 5 pesan/dtk/perangkat<br/>payload maks 1 KB → putus"]
+  X -->|"pesan rusak / XSS"| V["validasi zod + escape di UI<br/>nama disaring"]
+  X -->|"masuk panel dosen"| L["kata sandi .env + cookie httpOnly/Secure<br/>+ batas 5 percobaan/menit"]
+  X -->|"intip data"| P["tanpa data mentah, tanpa NIM/email,<br/>hapus sesi satu tombol, retensi 7 hari"]
+```
+
+- Semua penolakan (ACL, skema, rate limit) dicatat di tabel `peristiwa` dan **tampil di
+  dashboard proyektor**, sehingga keamanan pun terlihat sebagai bagian dari sistem IoT.
+- Di balik Cloudflare Tunnel semua koneksi tampak berasal dari `127.0.0.1`. Rate limit per IP
+  memakai header `CF-Connecting-IP`, dan header itu hanya dipercaya bila koneksi memang datang
+  dari tunnel lokal.
+- Detail model ancaman: [.claude/agents/security-reviewer.md](../.claude/agents/security-reviewer.md).
+
+## 11. Kapasitas yang ditargetkan
+
+| Besaran | Target |
+|---|---|
+| HP asli per sesi | 60 |
+| Perangkat virtual | hingga 1000 |
+| Pesan masuk | ±530/detik (1060 perangkat × 0,5 pesan/dtk) |
+| Penulisan DB | batch tiap 1 detik dalam satu transaksi |
+| Latensi HP → proyektor | < 1 detik (median) |
+
+Satu proses Node.js dengan SQLite (mode WAL) cukup untuk angka ini. Batas sebenarnya akan
+dibuktikan dengan uji beban di Fase 7.
