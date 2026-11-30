@@ -1,0 +1,72 @@
+/**
+ * Konstanta bersama untuk server, HP, dan simulator.
+ * Semua angka "ajaib" dikumpulkan di sini agar mudah ditemukan, diubah,
+ * dan didiskusikan di kelas.
+ */
+
+/** Versi skema pesan. Dinaikkan bila bentuk pesan berubah. */
+export const VERSI_SKEMA = 1;
+
+/** Ukuran maksimum payload pesan dari perangkat (byte). Lebih besar → ditolak. */
+export const UKURAN_MAKS_PAYLOAD = 1024;
+
+/** Gravitasi standar bumi (m/s²). Dipakai untuk mengubah m/s² menjadi satuan g. */
+export const G = 9.80665;
+
+/** Daftar aktivitas hasil klasifikasi edge. */
+export const AKTIVITAS = ["diam", "jalan", "lari", "lompat", "tidak_diketahui"] as const;
+export type Aktivitas = (typeof AKTIVITAS)[number];
+
+// ---------------------------------------------------------------------------
+// Jendela edge
+// ---------------------------------------------------------------------------
+
+/** Panjang jendela edge bawaan (ms): HP meringkas data setiap 2 detik. */
+export const JENDELA_MS = 2000;
+/** Batas panjang jendela yang diterima server (ms). */
+export const JENDELA_MIN_MS = 500;
+export const JENDELA_MAKS_MS = 5000;
+
+/**
+ * Perkiraan ukuran satu sampel mentah bila dikirim apa adanya sebagai JSON,
+ * mis. {"t":1764480000000,"x":0.12,"y":9.7,"z":0.31} ≈ 48 byte.
+ * Dipakai untuk menghitung `bytes_raw` → penghematan bandwidth berkat edge.
+ */
+export const BYTES_PER_SAMPEL_MENTAH = 48;
+
+// ---------------------------------------------------------------------------
+// Ambang klasifikasi aktivitas (draf; dikalibrasi dengan HP asli di Fase 5)
+// Urutan pengecekan: lompat → diam → lari → jalan → tidak_diketahui
+// ---------------------------------------------------------------------------
+
+export const AMBANG = {
+  lompat: {
+    /** fase melayang: |a| di bawah nilai ini (satuan g) */
+    melayang_g: 0.4,
+    /** pendaratan: |a| di atas nilai ini (satuan g) */
+    puncak_g: 2.0,
+  },
+  diam: {
+    /** std |a| di bawah nilai ini (m/s²) → diam */
+    std_maks: 0.6,
+  },
+  lari: {
+    /** frekuensi dominan minimal (Hz) */
+    frek_min: 2.3,
+    /** std |a| minimal (m/s²) */
+    std_min: 3.0,
+  },
+  jalan: {
+    frek_min: 1.2,
+    frek_maks: 2.3,
+    std_min: 0.8,
+  },
+} as const;
+
+// ---------------------------------------------------------------------------
+// Kode join sesi
+// ---------------------------------------------------------------------------
+
+/** Alfabet kode join: tanpa 0/O/1/I/L agar tidak tertukar saat dibaca. */
+export const ALFABET_KODE = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+export const PANJANG_KODE = 6;

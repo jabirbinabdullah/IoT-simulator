@@ -1,0 +1,13 @@
+{
+  // Kode bersama harus berjalan di browser (HP) DAN di Node (server, simulator) — ADR-006.
+  // Karena itu: tanpa lib DOM dan tanpa tipe Node. Pemakaian `window`, `navigator`,
+  // `process`, `Buffer`, dsb. di kode bersama langsung gagal saat typecheck.
+  // Berkas tes (*.test.ts) dikecualikan; tes diperiksa oleh tsconfig akar.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": []
+  },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"]
+}
