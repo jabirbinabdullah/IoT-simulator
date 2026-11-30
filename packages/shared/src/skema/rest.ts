@@ -1,0 +1,96 @@
+/**
+ * REST — body permintaan dan jawaban utama.
+ * Dipakai server (validasi masukan) dan HP/panel dosen (bentuk data yang dikirim/diterima).
+ * Acuan: docs/skema-pesan.md §7
+ */
+import { z } from "zod";
+import { ALFABET_KODE, PANJANG_KODE } from "../konstanta.js";
+import { POLA_ID } from "../topik.js";
+import { polaGetar, teksSingkat, warnaHex } from "./perintah.js";
+import { jenisTantangan, namaPanggilan, targetTantangan, waktu } from "./umum.js";
+
+/** ID sesi / perangkat: 8–16 karakter [a-z0-9] (sama dengan aturan topik MQTT). */
+export const idEntitas = z.string().regex(POLA_ID, "ID harus 8–16 karakter [a-z0-9]");
+
+// ---------------------------------------------------------------------------
+// POST /api/join
+// ---------------------------------------------------------------------------
+
+const POLA_KODE = new RegExp(`^[${ALFABET_KODE}]{${PANJANG_KODE}}$`);
+
+/**
+ * Kode join: 6 karakter dari ALFABET_KODE, tidak peka huruf besar/kecil.
+ * Spasi di awal/akhir dibuang dan huruf diubah ke kapital DULU, baru dicek,
+ * sehingga "k7p2qx " diterima sebagai "K7P2QX".
+ */
+export const kodeJoin = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(POLA_KODE, `kode harus ${PANJANG_KODE} karakter dari ${ALFABET_KODE}`);
+
+export const PLATFORM = ["android", "ios", "lainnya"] as const;
+export const platform = z.enum(PLATFORM);
+
+export const skemaJoinPermintaan = z.strictObject({
+  code: kodeJoin,
+  /** Saringan kata tidak pantas dan keunikan nama dikerjakan server (Fase 3). */
+  nickname: namaPanggilan,
+  platform,
+});
+
+export const skemaJoinJawaban = z.strictObject({
+  device_id: idEntitas,
+  /** token 256-bit dalam 64 karakter hex huruf kecil */
+  token: z.string().regex(/^[0-9a-f]{64}$/, "token harus 64 karakter hex"),
+  session_id: idEntitas,
+  session_title: z.string().min(1).max(80),
+  server_time: waktu,
+  /** path WebSocket MQTT, mis. "/mqtt" */
+  mqtt_path: z.string().regex(/^\/[A-Za-z0-9/_-]*$/, "mqtt_path harus diawali /"),
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/dosen/sesi/{id}/tantangan
+// ---------------------------------------------------------------------------
+
+export const skemaTantanganPermintaan = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("mulai"),
+    kind: jenisTantangan,
+    /** jumlah lompatan/langkah; untuk semua_diam = lama diam (detik) */
+    target: targetTantangan,
+    duration_s: z.int().min(10).max(600),
+  }),
+  z.strictObject({ action: z.literal("batal") }),
+]);
+
+// ---------------------------------------------------------------------------
+// POST /api/dosen/sesi/{id}/perintah
+// ---------------------------------------------------------------------------
+
+/** Penerima: "semua" perangkat di sesi, atau satu ID perangkat. */
+export const tujuanPerintah = z.union([z.literal("semua"), idEntitas]);
+
+/**
+ * Hanya getar / warna / pesan yang boleh dikirim dosen lewat endpoint ini.
+ * `dikeluarkan` punya endpoint sendiri (/api/dosen/perangkat/{id}/keluarkan),
+ * dan `tantangan_selesai` hanya dibuat oleh server.
+ * Server lalu menambahkan v, id, ts untuk membentuk pesan MQTT (§3).
+ */
+export const skemaPerintahDosen = z.discriminatedUnion("type", [
+  z.strictObject({ to: tujuanPerintah, type: z.literal("getar"), pattern: polaGetar }),
+  z.strictObject({
+    to: tujuanPerintah,
+    type: z.literal("warna"),
+    color: warnaHex,
+    duration_ms: z.int().min(1).max(10_000),
+  }),
+  z.strictObject({ to: tujuanPerintah, type: z.literal("pesan"), text: teksSingkat }),
+]);
+
+export type JoinPermintaan = z.infer<typeof skemaJoinPermintaan>;
+export type JoinJawaban = z.infer<typeof skemaJoinJawaban>;
+export type TantanganPermintaan = z.infer<typeof skemaTantanganPermintaan>;
+export type PerintahDosen = z.infer<typeof skemaPerintahDosen>;
+export type Platform = z.infer<typeof platform>;

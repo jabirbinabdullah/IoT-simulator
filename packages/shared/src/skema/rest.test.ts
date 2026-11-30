@@ -1,0 +1,380 @@
+import { describe, expect, it } from "vitest";
+import * as indeks from "../index.js";
+import {
+  skemaJoinJawaban,
+  skemaJoinPermintaan,
+  skemaPerintahDosen,
+  skemaTantanganPermintaan,
+} from "./rest.js";
+
+const lolosJoin = (x: unknown) => skemaJoinPermintaan.safeParse(x).success;
+const lolosJawaban = (x: unknown) => skemaJoinJawaban.safeParse(x).success;
+const lolosTantangan = (x: unknown) => skemaTantanganPermintaan.safeParse(x).success;
+const lolosPerintah = (x: unknown) => skemaPerintahDosen.safeParse(x).success;
+
+const TOKEN = "0123456789abcdef".repeat(4); // 64 hex
+
+/** Contoh dari docs/skema-pesan.md §7. */
+const JOIN = { code: "K7P2QX", nickname: "Rina", platform: "android" };
+const JAWABAN = {
+  device_id: "a8k2m9x0q1",
+  token: TOKEN,
+  session_id: "s4n8w2p6",
+  session_title: "IoT — Pertemuan 5",
+  server_time: 1764480000000,
+  mqtt_path: "/mqtt",
+};
+const MULAI = { action: "mulai", kind: "lompat_n", target: 10, duration_s: 60 };
+const BATAL = { action: "batal" };
+const WARNA = { to: "semua", type: "warna", color: "#ff8800", duration_ms: 3000 };
+const PESAN = { to: "a8k2m9x0q1", type: "pesan", text: "Coba lompat lebih tinggi!" };
+const GETAR = { to: "semua", type: "getar", pattern: [200, 100, 200] };
+
+describe("skema REST", () => {
+  describe("POST /api/join (permintaan)", () => {
+    it("menerima contoh dari dokumen", () => expect(lolosJoin(JOIN)).toBe(true));
+
+    it("kode tidak peka huruf besar/kecil dan hasilnya dikapitalkan", () => {
+      const hasil = skemaJoinPermintaan.parse({ ...JOIN, code: "k7p2qx" });
+      expect(hasil.code).toBe("K7P2QX");
+    });
+
+    it("spasi di tepi kode dibuang", () => {
+      const hasil = skemaJoinPermintaan.parse({ ...JOIN, code: "  k7p2qx \n" });
+      expect(hasil.code).toBe("K7P2QX");
+    });
+
+    it("menolak huruf terlarang 0/O/1/I/L (besar maupun kecil)", () => {
+      for (const c of ["0", "O", "1", "I", "L", "o", "i", "l"]) {
+        expect(lolosJoin({ ...JOIN, code: `K7P2Q${c}` }), c).toBe(false);
+      }
+    });
+
+    it("menolak kode yang panjangnya bukan 6", () => {
+      expect(lolosJoin({ ...JOIN, code: "K7P2Q" })).toBe(false);
+      expect(lolosJoin({ ...JOIN, code: "K7P2QXA" })).toBe(false);
+      expect(lolosJoin({ ...JOIN, code: "" })).toBe(false);
+    });
+
+    it("menolak kode dengan spasi di tengah atau simbol", () => {
+      expect(lolosJoin({ ...JOIN, code: "K7P 2QX" })).toBe(false);
+      expect(lolosJoin({ ...JOIN, code: "K7P2Q-" })).toBe(false);
+    });
+
+    it("menolak kode bukan string", () => {
+      expect(lolosJoin({ ...JOIN, code: 123456 })).toBe(false);
+      expect(lolosJoin({ ...JOIN, code: null })).toBe(false);
+    });
+
+    it("nickname 2 dan 20 karakter diterima, 1 dan 21 ditolak", () => {
+      expect(lolosJoin({ ...JOIN, nickname: "Ri" })).toBe(true);
+      expect(lolosJoin({ ...JOIN, nickname: "a".repeat(20) })).toBe(true);
+      expect(lolosJoin({ ...JOIN, nickname: "R" })).toBe(false);
+      expect(lolosJoin({ ...JOIN, nickname: "a".repeat(21) })).toBe(false);
+      expect(lolosJoin({ ...JOIN, nickname: "" })).toBe(false);
+    });
+
+    it("menolak nickname dengan karakter tak sah atau bukan string", () => {
+      expect(lolosJoin({ ...JOIN, nickname: "Rina<script>" })).toBe(false);
+      expect(lolosJoin({ ...JOIN, nickname: " Rina" })).toBe(false);
+      expect(lolosJoin({ ...JOIN, nickname: 42 })).toBe(false);
+    });
+
+    it("platform hanya android, ios, atau lainnya", () => {
+      for (const p of ["android", "ios", "lainnya"]) {
+        expect(lolosJoin({ ...JOIN, platform: p }), p).toBe(true);
+      }
+      for (const p of ["windows", "Android", "", null, 1]) {
+        expect(lolosJoin({ ...JOIN, platform: p }), String(p)).toBe(false);
+      }
+    });
+
+    it("menolak field asing", () => {
+      expect(lolosJoin({ ...JOIN, nim: "123" })).toBe(false);
+    });
+
+    it("menolak field yang hilang", () => {
+      for (const k of ["code", "nickname", "platform"] as const) {
+        const salinan: Record<string, unknown> = { ...JOIN };
+        delete salinan[k];
+        expect(lolosJoin(salinan), k).toBe(false);
+      }
+    });
+
+    it("menolak masukan yang bukan objek", () => {
+      for (const x of [null, undefined, "K7P2QX", 1, []]) expect(lolosJoin(x)).toBe(false);
+    });
+  });
+
+  describe("POST /api/join (jawaban)", () => {
+    it("menerima contoh dari dokumen dengan token 64 hex", () => {
+      expect(lolosJawaban(JAWABAN)).toBe(true);
+    });
+
+    it("menolak token yang bukan 64 hex", () => {
+      expect(lolosJawaban({ ...JAWABAN, token: TOKEN.slice(1) })).toBe(false); // 63
+      expect(lolosJawaban({ ...JAWABAN, token: TOKEN + "a" })).toBe(false); // 65
+      expect(lolosJawaban({ ...JAWABAN, token: "g".repeat(64) })).toBe(false);
+      expect(lolosJawaban({ ...JAWABAN, token: "<64 karakter hex>" })).toBe(false);
+      expect(lolosJawaban({ ...JAWABAN, token: "" })).toBe(false);
+    });
+
+    it("menolak token berhuruf besar", () => {
+      expect(lolosJawaban({ ...JAWABAN, token: TOKEN.toUpperCase() })).toBe(false);
+    });
+
+    it("device_id dan session_id harus 8-16 karakter [a-z0-9]", () => {
+      for (const k of ["device_id", "session_id"]) {
+        expect(lolosJawaban({ ...JAWABAN, [k]: "a".repeat(8) }), `${k} 8`).toBe(true);
+        expect(lolosJawaban({ ...JAWABAN, [k]: "a".repeat(16) }), `${k} 16`).toBe(true);
+        expect(lolosJawaban({ ...JAWABAN, [k]: "a".repeat(7) }), `${k} 7`).toBe(false);
+        expect(lolosJawaban({ ...JAWABAN, [k]: "a".repeat(17) }), `${k} 17`).toBe(false);
+        expect(lolosJawaban({ ...JAWABAN, [k]: "ABCDEFGH" }), `${k} besar`).toBe(false);
+        expect(lolosJawaban({ ...JAWABAN, [k]: "abcd-efgh" }), `${k} simbol`).toBe(false);
+        expect(lolosJawaban({ ...JAWABAN, [k]: "abcd+efg" }), `${k} plus`).toBe(false);
+      }
+    });
+
+    it("mqtt_path harus diawali /", () => {
+      expect(lolosJawaban({ ...JAWABAN, mqtt_path: "/mqtt" })).toBe(true);
+      expect(lolosJawaban({ ...JAWABAN, mqtt_path: "mqtt" })).toBe(false);
+      expect(lolosJawaban({ ...JAWABAN, mqtt_path: "" })).toBe(false);
+      expect(lolosJawaban({ ...JAWABAN, mqtt_path: "ws://x/mqtt" })).toBe(false);
+    });
+
+    it("session_title kosong ditolak, 1 dan 80 karakter diterima, 81 ditolak", () => {
+      expect(lolosJawaban({ ...JAWABAN, session_title: "" })).toBe(false);
+      expect(lolosJawaban({ ...JAWABAN, session_title: "a" })).toBe(true);
+      expect(lolosJawaban({ ...JAWABAN, session_title: "a".repeat(80) })).toBe(true);
+      expect(lolosJawaban({ ...JAWABAN, session_title: "a".repeat(81) })).toBe(false);
+    });
+
+    it("server_time harus bilangan bulat tidak negatif", () => {
+      expect(lolosJawaban({ ...JAWABAN, server_time: 0 })).toBe(true);
+      expect(lolosJawaban({ ...JAWABAN, server_time: -1 })).toBe(false);
+      expect(lolosJawaban({ ...JAWABAN, server_time: 1.5 })).toBe(false);
+      expect(lolosJawaban({ ...JAWABAN, server_time: "1" })).toBe(false);
+    });
+
+    it("menolak field asing dan field hilang", () => {
+      expect(lolosJawaban({ ...JAWABAN, extra: 1 })).toBe(false);
+      for (const k of Object.keys(JAWABAN)) {
+        const salinan: Record<string, unknown> = { ...JAWABAN };
+        delete salinan[k];
+        expect(lolosJawaban(salinan), k).toBe(false);
+      }
+    });
+  });
+
+  describe("POST /api/dosen/sesi/{id}/tantangan", () => {
+    it("menerima kedua contoh dari dokumen", () => {
+      expect(lolosTantangan(MULAI)).toBe(true);
+      expect(lolosTantangan(BATAL)).toBe(true);
+    });
+
+    it("menerima semua jenis tantangan", () => {
+      for (const kind of ["lompat_n", "langkah_n", "semua_diam"]) {
+        expect(lolosTantangan({ ...MULAI, kind }), kind).toBe(true);
+      }
+    });
+
+    it("target 1 dan 200 diterima, 0 dan 201 ditolak", () => {
+      expect(lolosTantangan({ ...MULAI, target: 1 })).toBe(true);
+      expect(lolosTantangan({ ...MULAI, target: 200 })).toBe(true);
+      expect(lolosTantangan({ ...MULAI, target: 0 })).toBe(false);
+      expect(lolosTantangan({ ...MULAI, target: 201 })).toBe(false);
+      expect(lolosTantangan({ ...MULAI, target: -5 })).toBe(false);
+    });
+
+    it("duration_s 10 dan 600 diterima, 9 dan 601 ditolak", () => {
+      expect(lolosTantangan({ ...MULAI, duration_s: 10 })).toBe(true);
+      expect(lolosTantangan({ ...MULAI, duration_s: 600 })).toBe(true);
+      expect(lolosTantangan({ ...MULAI, duration_s: 9 })).toBe(false);
+      expect(lolosTantangan({ ...MULAI, duration_s: 601 })).toBe(false);
+    });
+
+    it("menolak bilangan pecahan, string, NaN, dan Infinity", () => {
+      expect(lolosTantangan({ ...MULAI, target: 10.5 })).toBe(false);
+      expect(lolosTantangan({ ...MULAI, duration_s: 60.5 })).toBe(false);
+      expect(lolosTantangan({ ...MULAI, target: "10" })).toBe(false);
+      expect(lolosTantangan({ ...MULAI, duration_s: "60" })).toBe(false);
+      expect(lolosTantangan({ ...MULAI, target: Number.NaN })).toBe(false);
+      expect(lolosTantangan({ ...MULAI, duration_s: Number.POSITIVE_INFINITY })).toBe(false);
+    });
+
+    it("menolak kind yang tidak dikenal", () => {
+      expect(lolosTantangan({ ...MULAI, kind: "terbang" })).toBe(false);
+      expect(lolosTantangan({ ...MULAI, kind: "" })).toBe(false);
+    });
+
+    it("mulai menolak field yang hilang atau asing", () => {
+      for (const k of ["kind", "target", "duration_s"]) {
+        const salinan: Record<string, unknown> = { ...MULAI };
+        delete salinan[k];
+        expect(lolosTantangan(salinan), k).toBe(false);
+      }
+      expect(lolosTantangan({ ...MULAI, extra: 1 })).toBe(false);
+    });
+
+    it("batal dengan field tambahan ditolak", () => {
+      expect(lolosTantangan({ ...BATAL, kind: "lompat_n" })).toBe(false);
+      expect(lolosTantangan({ ...BATAL, target: 10 })).toBe(false);
+      expect(lolosTantangan({ ...BATAL, extra: 1 })).toBe(false);
+    });
+
+    it("action tidak dikenal atau hilang ditolak", () => {
+      expect(lolosTantangan({ ...MULAI, action: "jeda" })).toBe(false);
+      expect(lolosTantangan({ kind: "lompat_n", target: 10, duration_s: 60 })).toBe(false);
+      expect(lolosTantangan({})).toBe(false);
+    });
+
+    it("menolak masukan yang bukan objek", () => {
+      for (const x of [null, undefined, "mulai", 1, []]) expect(lolosTantangan(x)).toBe(false);
+    });
+  });
+
+  describe("POST /api/dosen/sesi/{id}/perintah", () => {
+    it("menerima kedua contoh dari dokumen", () => {
+      expect(lolosPerintah(WARNA)).toBe(true);
+      expect(lolosPerintah(PESAN)).toBe(true);
+    });
+
+    it("menerima getar", () => expect(lolosPerintah(GETAR)).toBe(true));
+
+    it("to = semua atau ID perangkat valid diterima", () => {
+      expect(lolosPerintah({ ...PESAN, to: "semua" })).toBe(true);
+      expect(lolosPerintah({ ...PESAN, to: "a".repeat(8) })).toBe(true);
+      expect(lolosPerintah({ ...PESAN, to: "a".repeat(16) })).toBe(true);
+    });
+
+    it("menolak to = SEMUA (huruf besar) atau bentuk lain", () => {
+      expect(lolosPerintah({ ...PESAN, to: "SEMUA" })).toBe(false);
+      expect(lolosPerintah({ ...PESAN, to: "Semua" })).toBe(false);
+      expect(lolosPerintah({ ...PESAN, to: "" })).toBe(false);
+      expect(lolosPerintah({ ...PESAN, to: null })).toBe(false);
+    });
+
+    it("menolak ID perangkat terlalu pendek atau terlalu panjang", () => {
+      expect(lolosPerintah({ ...PESAN, to: "a".repeat(7) })).toBe(false);
+      expect(lolosPerintah({ ...PESAN, to: "a".repeat(17) })).toBe(false);
+    });
+
+    it("menolak to yang berisi karakter wildcard/pemisah topik (+, #, /)", () => {
+      for (const to of ["+", "#", "a8k2m9x0+1", "a8k2m9x0#1", "a8k2m9/x01", "a8k2m9x0q1/#"]) {
+        expect(lolosPerintah({ ...PESAN, to }), to).toBe(false);
+      }
+    });
+
+    it("menolak field to yang hilang", () => {
+      const { to: _to, ...tanpa } = PESAN;
+      expect(lolosPerintah(tanpa)).toBe(false);
+    });
+
+    it("dikeluarkan dan tantangan_selesai ditolak (bukan lewat endpoint ini)", () => {
+      expect(lolosPerintah({ to: "a8k2m9x0q1", type: "dikeluarkan" })).toBe(false);
+      expect(
+        lolosPerintah({ to: "semua", type: "tantangan_selesai", challenge_id: "h3m1x8", rank: 1 }),
+      ).toBe(false);
+    });
+
+    it("type tidak dikenal atau hilang ditolak", () => {
+      expect(lolosPerintah({ ...PESAN, type: "meledak" })).toBe(false);
+      expect(lolosPerintah({ to: "semua" })).toBe(false);
+    });
+
+    it("menolak field asing pada semua jenis", () => {
+      for (const p of [GETAR, WARNA, PESAN]) {
+        expect(lolosPerintah({ ...p, extra: 1 }), p.type).toBe(false);
+      }
+    });
+
+    it("menolak field milik pesan MQTT (v, id, ts)", () => {
+      for (const p of [GETAR, WARNA, PESAN]) {
+        expect(lolosPerintah({ ...p, v: 1 }), `${p.type} v`).toBe(false);
+        expect(lolosPerintah({ ...p, id: "c7f2k9" }), `${p.type} id`).toBe(false);
+        expect(lolosPerintah({ ...p, ts: 1764480000000 }), `${p.type} ts`).toBe(false);
+      }
+    });
+
+    it("menolak field milik jenis lain", () => {
+      expect(lolosPerintah({ ...GETAR, text: "halo" })).toBe(false);
+      expect(lolosPerintah({ ...PESAN, pattern: [100] })).toBe(false);
+    });
+
+    describe("getar", () => {
+      it("pattern 10 elemen diterima, 11 ditolak", () => {
+        expect(lolosPerintah({ ...GETAR, pattern: Array(10).fill(100) })).toBe(true);
+        expect(lolosPerintah({ ...GETAR, pattern: Array(11).fill(100) })).toBe(false);
+      });
+
+      it("elemen 0 dan 1000 diterima, -1 dan 1001 ditolak", () => {
+        expect(lolosPerintah({ ...GETAR, pattern: [0] })).toBe(true);
+        expect(lolosPerintah({ ...GETAR, pattern: [1000] })).toBe(true);
+        expect(lolosPerintah({ ...GETAR, pattern: [-1] })).toBe(false);
+        expect(lolosPerintah({ ...GETAR, pattern: [1001] })).toBe(false);
+      });
+
+      it("satu elemen diterima, array kosong dan tipe salah ditolak", () => {
+        expect(lolosPerintah({ ...GETAR, pattern: [50] })).toBe(true);
+        expect(lolosPerintah({ ...GETAR, pattern: [] })).toBe(false);
+        expect(lolosPerintah({ ...GETAR, pattern: ["200"] })).toBe(false);
+        expect(lolosPerintah({ ...GETAR, pattern: [1.5] })).toBe(false);
+        expect(lolosPerintah({ ...GETAR, pattern: 200 })).toBe(false);
+      });
+    });
+
+    describe("warna", () => {
+      it("menerima warna hex huruf besar dan kecil", () => {
+        expect(lolosPerintah({ ...WARNA, color: "#FF8800" })).toBe(true);
+        expect(lolosPerintah({ ...WARNA, color: "#ff8800" })).toBe(true);
+      });
+
+      it("menolak warna salah bentuk", () => {
+        for (const c of ["#ff880", "red", "ff8800", "#gg8800", "", null]) {
+          expect(lolosPerintah({ ...WARNA, color: c }), String(c)).toBe(false);
+        }
+      });
+
+      it("duration_ms 1 dan 10000 diterima, 0 dan 10001 ditolak", () => {
+        expect(lolosPerintah({ ...WARNA, duration_ms: 1 })).toBe(true);
+        expect(lolosPerintah({ ...WARNA, duration_ms: 10000 })).toBe(true);
+        expect(lolosPerintah({ ...WARNA, duration_ms: 0 })).toBe(false);
+        expect(lolosPerintah({ ...WARNA, duration_ms: 10001 })).toBe(false);
+      });
+
+      it("duration_ms bertipe salah ditolak", () => {
+        expect(lolosPerintah({ ...WARNA, duration_ms: "3000" })).toBe(false);
+        expect(lolosPerintah({ ...WARNA, duration_ms: 1.5 })).toBe(false);
+        expect(lolosPerintah({ ...WARNA, duration_ms: Number.NaN })).toBe(false);
+      });
+    });
+
+    describe("pesan", () => {
+      it("text 1 dan 120 karakter diterima, kosong dan 121 ditolak", () => {
+        expect(lolosPerintah({ ...PESAN, text: "a" })).toBe(true);
+        expect(lolosPerintah({ ...PESAN, text: "a".repeat(120) })).toBe(true);
+        expect(lolosPerintah({ ...PESAN, text: "" })).toBe(false);
+        expect(lolosPerintah({ ...PESAN, text: "a".repeat(121) })).toBe(false);
+      });
+
+      it("text yang hanya spasi atau bertipe salah ditolak", () => {
+        expect(lolosPerintah({ ...PESAN, text: "   " })).toBe(false);
+        expect(lolosPerintah({ ...PESAN, text: 123 })).toBe(false);
+        expect(lolosPerintah({ ...PESAN, text: null })).toBe(false);
+      });
+    });
+
+    it("menolak masukan yang bukan objek", () => {
+      for (const x of [null, undefined, "pesan", 1, []]) expect(lolosPerintah(x)).toBe(false);
+    });
+  });
+
+  describe("ekspor dari indeks paket", () => {
+    it("skema REST bisa diimpor dari packages/shared/src/index.ts", () => {
+      expect(indeks.skemaJoinPermintaan).toBe(skemaJoinPermintaan);
+      expect(indeks.skemaJoinJawaban).toBe(skemaJoinJawaban);
+      expect(indeks.skemaTantanganPermintaan).toBe(skemaTantanganPermintaan);
+      expect(indeks.skemaPerintahDosen).toBe(skemaPerintahDosen);
+    });
+  });
+});

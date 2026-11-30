@@ -13,6 +13,7 @@ export * from "./perintah.js";
 export * from "./siaran.js";
 export * from "./statistik.js";
 export * from "./metrik.js";
+export * from "./rest.js";
 
 /**
  * Skema untuk setiap jenis topik. Server memakai ini setelah uraiTopik():
