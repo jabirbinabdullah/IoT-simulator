@@ -111,3 +111,8 @@ Server, web app, dan simulator akan ditambahkan di Fase 3–7.
 - [Skema database](docs/skema-database.md)
 - [Catatan keputusan arsitektur (ADR)](docs/adr.md)
 - [Wireframe](docs/wireframe.md)
+
+## Lisensi
+
+[MIT](LICENSE): bebas dipakai, diubah, dan dibagikan, termasuk untuk mengajar di kelas lain,
+selama pemberitahuan hak cipta dan lisensinya tetap disertakan.
