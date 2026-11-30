@@ -144,9 +144,15 @@ dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim ber
   "session_title": "IoT — Pertemuan 5", "server_time": 1764480000000, "mqtt_path": "/mqtt" }
 ```
 - `code`: 6 karakter dari alfabet `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (tanpa 0/O/1/I/L agar tidak
-  tertukar), tidak peka huruf besar/kecil.
-- `nickname`: 2–20 karakter, huruf/angka/spasi/`-_.`, disaring dari daftar kata tidak pantas,
-  unik dalam satu sesi (jika bentrok, server menambahkan angka, mis. `Rina2`).
+  tertukar), tidak peka huruf besar/kecil. Hanya ASCII: huruf non-ASCII seperti `ﬀ` tidak
+  diubah menjadi kode sah.
+- `nickname`: 2–20 karakter, terdiri dari huruf **Latin** (huruf beraksen seperti `é`/`ñ` boleh),
+  angka 0–9, spasi, atau `-_.`. Nama dinormalisasi NFKC dulu (`Ｂｕｄｉ` → `Budi`). Nama dari aksara
+  lain (Sirilik, Han, Jawa, dll.) ditolak, supaya tidak ada nama kembar yang tampak sama
+  (`Вudi` vs `Budi`). Deret 5 angka atau lebih ditolak supaya NIM tidak dipakai sebagai nama.
+  Nama juga disaring dari daftar kata tidak pantas dan harus unik dalam satu sesi (jika
+  bentrok, server menambahkan angka, mis. `Rina2`). *(Diperketat setelah review keamanan
+  tugas 2.3.)*
 - `platform`: `android` | `ios` | `lainnya`.
 - Galat: `400` (input salah), `404` (kode tidak ada/sesi selesai), `429` (terlalu sering).
 
@@ -155,13 +161,19 @@ dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim ber
 { "action": "mulai", "kind": "lompat_n", "target": 10, "duration_s": 60 }
 { "action": "batal" }
 ```
-Batas: `target` 1–200, `duration_s` 10–600; untuk `semua_diam`, `target` = lama diam dalam detik.
+Batas: `target` 1–200, `duration_s` 10–600. Untuk `semua_diam`, `target` adalah lama diam dalam
+detik dan tidak boleh melebihi `duration_s`, karena tantangan seperti itu mustahil diselesaikan.
+
+Teks yang tampil ke kelas (`text` pesan/pengumuman, `session_title`) tidak boleh berisi karakter
+tersembunyi: baris baru, tab, zero-width (U+200B), atau pembalik arah (U+202E).
 
 **`POST /api/dosen/sesi/{id}/perintah`**
 ```json
 { "to": "semua", "type": "warna", "color": "#ff8800", "duration_ms": 3000 }
 { "to": "a8k2m9x0q1", "type": "pesan", "text": "Coba lompat lebih tinggi!" }
 ```
+`to`: `"semua"` atau satu ID perangkat. `type` hanya `getar` | `warna` | `pesan`.
+`dikeluarkan` memakai endpoint sendiri, dan `tantangan_selesai` hanya dibuat oleh server.
 
 ## 8. Ringkasan ukuran (alasan edge computing)
 

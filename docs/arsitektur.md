@@ -271,6 +271,42 @@ flowchart LR
   dari tunnel lokal.
 - Detail model ancaman: [.claude/agents/security-reviewer.md](../.claude/agents/security-reviewer.md).
 
+### Daftar periksa keamanan Fase 3 (server)
+
+Berasal dari review keamanan skema REST (tugas 2.3). Setiap butir wajib dicentang sebelum
+Fase 3 dianggap selesai.
+
+```mermaid
+flowchart LR
+  D["Panel dosen"] -->|"POST perintah {to}"| C1{"B1: perangkat milik<br/>sesi ini & aktif?"}
+  C1 -->|tidak| T["tolak 404"]
+  C1 -->|ya| C2{"B5: batas frekuensi<br/>perintah"}
+  C2 -->|lewat| T2["tolak 429"]
+  C2 -->|ok| P["topik dibentuk dari<br/>session_id di DB"] --> BRK["Broker MQTT"]
+```
+
+- [ ] **B1 Perangkat lintas sesi (tinggi):** saat dosen mengirim perintah ke satu perangkat
+  (`to: "<id>"`), server memastikan perangkat itu milik sesi `{id}` dan masih aktif. Topik
+  dibentuk dari `session_id` yang tersimpan di DB lewat helper `topik.ts`. Parameter path
+  `{id}` divalidasi dengan `idEntitas`.
+- [ ] **B2 Token tidak bocor:** token dibuat dengan `crypto.randomBytes(32)`. DB hanya
+  menyimpan hash SHA-256-nya, dan pembandingan memakai `timingSafeEqual`. Logger memakai
+  `redact` untuk `token`, `password`, dan `cookie`, dan body/response tidak dicatat. Jawaban
+  `/api/join` memakai header `Cache-Control: no-store`. Hook `authenticate` di Aedes tidak
+  mencatat kata sandi. Tabel `peristiwa` hanya menyimpan kode galat dan path field, tidak
+  pernah nilai masukan (jangan aktifkan `reportInput` zod).
+- [ ] **B3 Rate limit join:** dibatasi per IP (`CF-Connecting-IP` hanya dari tunnel lokal) dan
+  per kode yang sudah dinormalisasi. Jumlah perangkat per sesi juga dibatasi (mis. 100).
+- [ ] **B4 Nama:** keunikan nama dan saringan kata kasar dicek pada bentuk yang sudah
+  dinormalisasi (NFKC → huruf kecil), bukan pada string mentah.
+- [ ] **B5 Aktuator:** jumlah perintah dibatasi, mis. 1 per detik per tujuan dan 30 per menit.
+  HP memberi jeda minimal 1 detik antar perintah warna, warna tidak berkedip lebih dari
+  3×/detik (risiko kejang fotosensitif), dan ada tombol "matikan aktuator".
+- [ ] **B6 Tampilan:** nama, judul, dan teks dirender sebagai teks biasa (`{{ }}`, tanpa
+  `v-html`), dan nama memakai CSS `unicode-bidi: isolate`.
+- [ ] **B7 Endpoint dosen:** semua `/api/dosen/*` mewajibkan cookie sesi (`httpOnly`, `Secure`,
+  `SameSite=Strict`), dan endpoint yang mengubah data mengecek header `Origin` (pertahanan CSRF).
+
 ## 11. Kapasitas yang ditargetkan
 
 | Besaran | Target |
