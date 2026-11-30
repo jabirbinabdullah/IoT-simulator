@@ -1,6 +1,6 @@
 # Arsitektur Sistem — Simulator IoT "Kelas sebagai Jaringan Sensor"
 
-> Status: **DRAF Fase 1 — menunggu persetujuan lead project**
+> Status: **Disetujui lead project (Fase 1, 30-11-2026)**
 > Dokumen terkait: [skema-pesan.md](skema-pesan.md) · [skema-database.md](skema-database.md) · [adr.md](adr.md) · [wireframe.md](wireframe.md)
 > Diagram ditulis dalam Mermaid (tampil otomatis di GitHub; di VS Code pasang ekstensi *Markdown Preview Mermaid Support*).
 

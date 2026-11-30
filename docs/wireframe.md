@@ -1,6 +1,6 @@
 # Wireframe UI
 
-> Status: **DRAF Fase 1 — menunggu persetujuan lead project**
+> Status: **Disetujui lead project (Fase 1, 30-11-2026)**
 > Wireframe ini hanya menunjukkan susunan dan isi, belum gaya visual. Gaya akan diusulkan
 > terpisah di Fase 5–6.
 

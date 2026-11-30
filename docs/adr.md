@@ -1,6 +1,6 @@
 # Catatan Keputusan Arsitektur (ADR)
 
-> Status: **DRAF Fase 1 — menunggu persetujuan lead project**
+> Status: **Disetujui lead project (Fase 1, 30-11-2026)**
 > Format singkat: Konteks → Keputusan → Konsekuensi. Keputusan baru ditambahkan di bawah,
 > keputusan lama tidak dihapus (cukup diberi status "Diganti oleh ADR-xxx").
 
@@ -29,7 +29,7 @@ Lock); iOS tidak mendukung getar dan baterai (diganti kilat layar / `null`); sen
 tersedia.
 
 ## ADR-003 · MQTT over WebSocket sebagai protokol L2
-**Status:** Diusulkan
+**Status:** Disetujui (30-11-2026)
 
 **Konteks:** Proyek ini harus mengajarkan protokol IoT sungguhan, sementara browser tidak bisa
 membuka koneksi TCP mentah.
@@ -42,7 +42,7 @@ menyambung dengan klien MQTT lain (mis. MQTT Explorer) sebagai latihan. (−) Pe
 auth/ACL sendiri.
 
 ## ADR-004 · Aedes sebagai broker, tertanam di proses server
-**Status:** Diusulkan
+**Status:** Disetujui (30-11-2026)
 
 **Konteks:** Butuh broker dengan hook autentikasi dan otorisasi per pesan, dan dosen tidak perlu
 memasang perangkat lunak tambahan.
@@ -55,7 +55,7 @@ EMQX/HiveMQ (terlalu berat untuk satu laptop).
 terbatas pada satu proses, tetapi cukup untuk ±1000 perangkat (dibuktikan di Fase 7).
 
 ## ADR-005 · SQLite (better-sqlite3) sebagai penyimpanan
-**Status:** Diusulkan
+**Status:** Disetujui (30-11-2026)
 
 **Konteks:** Data satu kuliah berukuran puluhan MB, dan hanya ada satu penulis (server).
 **Keputusan:** SQLite mode WAL lewat `better-sqlite3`, dengan penulisan batch tiap 1 detik
@@ -67,7 +67,7 @@ adalah modul native, tetapi tersedia prebuilt untuk Windows/Node 24 sehingga tid
 compiler. Bahan diskusi: kapan time-series DB benar-benar dibutuhkan.
 
 ## ADR-006 · Edge mengirim ringkasan, dan kode edge dibagi bersama
-**Status:** Diusulkan
+**Status:** Disetujui (30-11-2026)
 
 **Konteks:** Data mentah 50–60 Hz dari 60 HP ≈ 900 MB per kuliah, dan juga membawa isu privasi.
 **Keputusan:** Klasifikasi dilakukan di HP; yang dikirim hanya ringkasan per 2 detik. Algoritma
@@ -77,7 +77,7 @@ edge ditulis sekali di `packages/shared` dan dipakai juga oleh simulator.
 TypeScript murni (tanpa API browser) agar bisa jalan di Node.
 
 ## ADR-007 · Validasi dengan zod di semua titik masuk
-**Status:** Diusulkan
+**Status:** Disetujui (30-11-2026)
 
 **Keputusan:** Satu definisi skema di `packages/shared`. Server memvalidasi setiap pesan MQTT
 dan body HTTP; HP memvalidasi setiap perintah yang diterima.
@@ -85,7 +85,7 @@ dan body HTTP; HP memvalidasi setiap perintah yang diterima.
 tercatat sebagai peristiwa `tolak_skema`.
 
 ## ADR-008 · Frontend: Vue 3 + Chart.js, tanpa pustaka UI besar
-**Status:** Diusulkan
+**Status:** Disetujui (30-11-2026)
 
 **Konteks:** Butuh UI reaktif yang ringan di HP murah, mudah dibaca mahasiswa, dan
 visualisasi 4 lapisan yang khusus.

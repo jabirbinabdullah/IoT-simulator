@@ -1,6 +1,6 @@
 # Skema Database (SQLite)
 
-> Status: **DRAF Fase 1 — menunggu persetujuan lead project**
+> Status: **Disetujui lead project (Fase 1, 30-11-2026)**
 > Di Fase 3, DDL di bawah menjadi migrasi pertama `apps/server/src/db/migrasi/001_awal.sql`.
 
 ## Prinsip

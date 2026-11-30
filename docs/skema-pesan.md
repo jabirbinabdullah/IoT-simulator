@@ -1,7 +1,7 @@
 # Skema Pesan MQTT dan REST
 
-> Status: **DRAF Fase 1 — menunggu persetujuan lead project**
-> Di Fase 2, setiap skema di sini menjadi skema `zod` di `packages/shared/src/schemas/`, yang
+> Status: **Disetujui lead project (Fase 1, 30-11-2026)**
+> Di Fase 2, setiap skema di sini menjadi skema `zod` di `packages/shared/src/skema/`, yang
 > dipakai bersama oleh server, HP, dan simulator.
 
 ## Aturan umum
@@ -65,6 +65,11 @@ itu dashboard menampilkan **penghematan bandwidth berkat edge computing**.
 `state`: `online` | `offline` | `latar` (halaman tersembunyi, sensor berhenti).
 Saat CONNECT, HP mendaftarkan **Last Will** `{ "v": 1, "state": "offline" }`. Broker mengirimkan
 pesan itu sendiri bila HP hilang tanpa pamit (konsep MQTT yang penting untuk diajarkan).
+
+| Field | Aturan |
+|---|---|
+| `ts` | **wajib** untuk `online` dan `latar`; **opsional** untuk `offline`. Last Will didaftarkan saat CONNECT, jadi `ts`-nya pasti basi. Untuk `offline`, server selalu memakai waktu terima. |
+| `clock_offset_ms` | opsional, hanya untuk `online` (lihat §6) |
 
 ## 3. Perintah — `kelas/{sesi}/perangkat/{id}/perintah` (server → HP, QoS 1)
 
