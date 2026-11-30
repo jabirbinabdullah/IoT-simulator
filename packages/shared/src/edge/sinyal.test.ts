@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AMBANG, G } from "../konstanta.js";
-import { magnitude } from "../magnitude.js";
+import { magnitude } from "./magnitude.js";
 import * as paketShared from "../index.js";
 import {
   AKTIVITAS_SINTETIS,

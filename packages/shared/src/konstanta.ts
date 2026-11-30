@@ -70,3 +70,18 @@ export const AMBANG = {
 /** Alfabet kode join: tanpa 0/O/1/I/L agar tidak tertukar saat dibaca. */
 export const ALFABET_KODE = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 export const PANJANG_KODE = 6;
+
+// ---------------------------------------------------------------------------
+// Frekuensi dominan (fitur edge)
+// ---------------------------------------------------------------------------
+
+/**
+ * Rentang dan resolusi pencarian frekuensi dominan gerakan (Hz).
+ * 0,5–5 Hz mencakup jalan (±1,8 Hz) dan lari (±2,8 Hz). Langkah 0,1 Hz cukup halus
+ * untuk membedakan keduanya dan tetap ringan dihitung di HP (46 titik per jendela).
+ */
+export const FREK_DOMINAN = {
+  min_hz: 0.5,
+  maks_hz: 5,
+  langkah_hz: 0.1,
+} as const;
