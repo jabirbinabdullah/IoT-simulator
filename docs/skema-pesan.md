@@ -40,18 +40,29 @@
 | Field | Tipe | Batas | Arti |
 |---|---|---|---|
 | `seq` | int | ≥ 0 | nomor urut jendela; celah = pesan hilang (pengukuran keandalan L2) |
-| `ts` | int | — | akhir jendela, jam HP |
+| `ts` | int | 0 – 1 Jan 2100 | akhir jendela, jam HP |
 | `window_ms` | int | 500–5000 | panjang jendela |
 | `n` | int | 1–1000 | jumlah sampel di jendela (≈ laju sampling sensor) |
 | `activity` | enum | `diam` `jalan` `lari` `lompat` `tidak_diketahui` | hasil klasifikasi edge |
 | `confidence` | number | 0–1 | keyakinan klasifikasi |
-| `steps` | int | 0–50 | langkah di jendela ini |
-| `jumps` | int | 0–20 | lompatan di jendela ini |
+| `steps` | int | 0 – ⌈window_ms/250⌉ | langkah di jendela ini (2000 ms → maks 8) |
+| `jumps` | int | 0 – ⌈window_ms/300⌉ | lompatan di jendela ini (2000 ms → maks 7) |
 | `mag_mean`, `mag_std` | number | 0–200 | statistik \|a\| (m/s²) |
 | `dom_freq_hz` | number | 0–25 | frekuensi dominan gerakan |
 | `peak_g`, `min_g` | number | 0–20 | \|a\| maksimum/minimum dalam satuan g |
 | `battery` | number \| null | 0–1 | level baterai, `null` bila browser tidak mendukung (iOS) |
 | `bytes_raw` | int | ≥ 0 | perkiraan ukuran data mentah jendela ini, jika dikirim apa adanya |
+
+**Aturan kewajaran** (review keamanan 2.9). HP yang curang lewat klien MQTT buatan sendiri tidak
+bisa mengklaim angka yang mustahil. Aturan ini sama dengan perilaku pipeline edge:
+
+- `steps` ≤ ⌈window_ms / 250⌉ (jarak minimal antar langkah 250 ms), dan `jumps` ≤ ⌈window_ms / 300⌉;
+- `steps = 0` bila `activity` adalah `lompat` atau `tidak_diketahui`;
+- `jumps > 0` hanya bila `activity` adalah `lompat`;
+- `min_g ≤ peak_g`.
+
+Pesan yang melanggar ditolak dan dicatat sebagai peristiwa. Server tetap wajib membatasi total
+langkah per perangkat menurut **jam server** (lihat B10 di arsitektur.md §10).
 
 Server menambahkan `received_at` dan menghitung `bytes_sent` dari panjang payload. Dari dua angka
 itu dashboard menampilkan **penghematan bandwidth berkat edge computing**.

@@ -18,12 +18,23 @@ export * from "./rest.js";
 /**
  * Skema untuk setiap jenis topik. Server memakai ini setelah uraiTopik():
  *   const t = uraiTopik(topik); SKEMA_PER_TOPIK[t.jenis].safeParse(JSON.parse(teks))
+ * `jenis` WAJIB berasal dari uraiTopik(), bukan dipotong sendiri dari string topik.
+ * Untuk jenis yang belum pasti, pakai skemaUntukJenis().
  */
-export const SKEMA_PER_TOPIK = {
+export const SKEMA_PER_TOPIK = Object.freeze({
   telemetri: skemaTelemetri,
   status: skemaStatus,
   perintah: skemaPerintah,
   siaran: skemaSiaran,
   statistik: skemaStatistik,
   metrik: skemaMetrik,
-} as const satisfies Record<JenisTopik, unknown>;
+} as const satisfies Record<JenisTopik, unknown>);
+
+/**
+ * Skema untuk jenis topik dari sumber yang belum tentu benar, atau undefined bila tidak dikenal.
+ * Memakai Object.hasOwn, jadi "constructor" atau "__proto__" (warisan prototype) tidak
+ * dianggap jenis topik (review 2.9, C9).
+ */
+export function skemaUntukJenis(jenis: string): (typeof SKEMA_PER_TOPIK)[JenisTopik] | undefined {
+  return Object.hasOwn(SKEMA_PER_TOPIK, jenis) ? SKEMA_PER_TOPIK[jenis as JenisTopik] : undefined;
+}

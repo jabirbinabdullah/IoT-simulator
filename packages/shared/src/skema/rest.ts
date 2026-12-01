@@ -62,8 +62,11 @@ export const skemaJoinJawaban = z.strictObject({
     .regex(POLA_TANPA_KARAKTER_TERSEMBUNYI, "judul berisi karakter tersembunyi")
     .refine((s) => s.trim().length > 0, "judul tidak boleh kosong"),
   server_time: waktu,
-  /** path WebSocket MQTT, mis. "/mqtt" */
-  mqtt_path: z.string().regex(/^\/[A-Za-z0-9/_-]*$/, "mqtt_path harus diawali /"),
+  /**
+   * path WebSocket MQTT, mis. "/mqtt". Tidak boleh diawali "//": new URL("//host/x", asal)
+   * akan menunjuk ke host lain (review 2.9, C10).
+   */
+  mqtt_path: z.string().regex(/^\/(?!\/)[A-Za-z0-9/_-]*$/, "mqtt_path harus diawali satu /"),
 });
 
 // ---------------------------------------------------------------------------

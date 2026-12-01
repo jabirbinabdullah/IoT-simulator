@@ -231,27 +231,29 @@ describe("T2 kasus batas: amplitudo kecil", () => {
 });
 
 describe("T2 kasus batas: jendela sangat kecil dan sampel kembar", () => {
-  it("jendela berisi satu sampel menghasilkan pesan valid (n = 1, frekuensi 0, diam)", () => {
-    const pipa = new PipelineEdge({ window_ms: 500 });
-    expect(pipa.tambah({ t: T0, x: 0, y: G, z: 0 })).toBeNull();
-    const h = pipa.tambah({ t: T0 + 500, x: 0, y: G, z: 0 });
-    expect(h).not.toBeNull();
-    expect(skemaTelemetri.safeParse(h!.telemetri).success).toBe(true);
-    expect(h!.telemetri.n).toBe(1);
-    expect(h!.telemetri.dom_freq_hz).toBe(0);
-    expect(h!.telemetri.mag_std).toBe(0);
-    expect(h!.telemetri.activity).toBe("diam");
-  });
-
-  it("jendela dengan 2 sampai 7 sampel (terlalu sedikit untuk frekuensi) memberi dom_freq_hz 0 dan pesan valid", () => {
-    for (let n = 2; n <= 7; n++) {
+  // Perilaku diubah di review 2.9 (disetujui lead): jendela < 8 sampel tidak dikirim.
+  it("jendela berisi 1 sampai 7 sampel tidak dikirim dan tidak memakai seq", () => {
+    for (let n = 1; n <= 7; n++) {
       const pipa = new PipelineEdge({ window_ms: 500 });
       for (let i = 0; i < n; i++) pipa.tambah({ t: T0 + i * 50, x: i % 2 ? 5 : 0, y: G, z: 0 });
-      const h = pipa.tambah({ t: T0 + 500, x: 0, y: G, z: 0 });
-      expect(h!.telemetri.n).toBe(n);
-      expect(h!.telemetri.dom_freq_hz).toBe(0);
+      // sampel ini menutup jendela kecil tadi
+      expect(pipa.tambah({ t: T0 + 500, x: 0, y: G, z: 0 }), `n = ${n}`).toBeNull();
+      // jendela penuh berikutnya tetap mendapat seq 0
+      let h: HasilJendela | null = null;
+      for (let i = 1; i <= 11 && !h; i++) h = pipa.tambah({ t: T0 + 500 + i * 50, x: 0, y: G, z: 0 });
+      expect(h, `n = ${n}`).not.toBeNull();
+      expect(h!.telemetri.seq).toBe(0);
       expect(skemaTelemetri.safeParse(h!.telemetri).success).toBe(true);
     }
+  });
+
+  it("jendela tepat 8 sampel dikirim dan valid", () => {
+    const pipa = new PipelineEdge({ window_ms: 500 });
+    for (let i = 0; i < 8; i++) pipa.tambah({ t: T0 + i * 50, x: i % 2 ? 5 : 0, y: G, z: 0 });
+    const h = pipa.tambah({ t: T0 + 500, x: 0, y: G, z: 0 });
+    expect(h).not.toBeNull();
+    expect(h!.telemetri.n).toBe(8);
+    expect(skemaTelemetri.safeParse(h!.telemetri).success).toBe(true);
   });
 
   it("timestamp kembar dibuang: hasilnya sama dengan aliran tanpa sampel ganda", () => {
@@ -291,15 +293,15 @@ describe("T2 kasus batas: jeda panjang (layar mati) di tingkat pipeline", () => 
     const sesudah = buatSinyal({ aktivitas: "jalan", benih: 4, t0: T0 + 600_000, durasi_ms: 6050 }).sampel;
     const hasil = jalankan([...sebelum, ...sesudah], pipa);
 
-    expect(hasil.map((h) => h.telemetri.seq)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    // sisa kecil sebelum jeda (< 8 sampel) tidak dikirim (review 2.9), jadi seq tetap rapat
+    expect(hasil.map((h) => h.telemetri.seq)).toEqual([0, 1, 2, 3, 4, 5]);
     for (const h of hasil) {
-      expect(h.telemetri.n).toBeGreaterThanOrEqual(1);
+      expect(h.telemetri.n).toBeGreaterThanOrEqual(8);
       expect(skemaTelemetri.safeParse(h.telemetri).success).toBe(true);
     }
-    // jendela ke-4 (indeks 3) adalah sisa kecil sebelum jeda; jendela sesudahnya mulai dari data baru
-    expect(hasil[3]!.telemetri.n).toBeLessThan(8);
-    expect(Math.abs(hasil[4]!.telemetri.ts - (T0 + 602_000))).toBeLessThanOrEqual(3);
-    for (const h of hasil.slice(4)) expect(h.telemetri.activity).toBe("jalan");
+    // jendela ke-4 (indeks 3) adalah jendela pertama sesudah jeda, mulai dari data baru
+    expect(Math.abs(hasil[3]!.telemetri.ts - (T0 + 602_000))).toBeLessThanOrEqual(3);
+    for (const h of hasil) expect(h.telemetri.activity).toBe("jalan");
   });
 
   it("reset() membuang jendela setengah jadi tetapi seq tetap berlanjut", () => {
@@ -432,20 +434,20 @@ describe("T3 fuzz: ribuan sampel acak atau rusak", () => {
   });
 });
 
-describe("T3 fuzz: BUG yang ditemukan (it.fails; akan 'gagal' bila bug sudah diperbaiki, lalu ganti ke it)", () => {
-  it.fails("BUG-1: sampel dengan nilai terhingga sangat besar (+-1e308) tidak boleh membuat pipeline melempar galat", () => {
+describe("T3 fuzz: regresi BUG yang ditemukan di 2.9 (sudah diperbaiki)", () => {
+  it("BUG-1: sampel dengan nilai terhingga sangat besar (+-1e308) tidak boleh membuat pipeline melempar galat", () => {
     const pipa = new PipelineEdge();
     for (let i = 0; i <= 150; i++) pipa.tambah({ t: T0 + i * 20, x: 1e308, y: 0, z: 0 });
   });
 
-  it.fails("BUG-1: satu sampel raksasa (1e200) tidak boleh melempar galat saat jendelanya selesai", () => {
+  it("BUG-1: satu sampel raksasa (1e200) tidak boleh melempar galat saat jendelanya selesai", () => {
     const pipa = new PipelineEdge();
     const sampel = buatSinyal({ aktivitas: "jalan", benih: 2, t0: T0, durasi_ms: 4050 }).sampel;
     sampel[10] = { ...sampel[10]!, x: 1e200 };
     jalankan(sampel, pipa);
   });
 
-  it.fails("BUG-1b: setelah satu sampel raksasa, penghitung langkah tidak boleh mati permanen (garis dasar jadi NaN)", () => {
+  it("BUG-1b: setelah satu sampel raksasa, penghitung langkah tidak boleh mati permanen (garis dasar jadi NaN)", () => {
     const pipa = new PipelineEdge();
     const sampel = buatSinyal({ aktivitas: "jalan", benih: 2, t0: T0, durasi_ms: 12050 }).sampel;
     let langkahSesudah = 0;
@@ -461,7 +463,7 @@ describe("T3 fuzz: BUG yang ditemukan (it.fails; akan 'gagal' bila bug sudah dip
     expect(langkahSesudah).toBeGreaterThan(0); // jalan 1,8 Hz seharusnya ±14 langkah per jendela
   });
 
-  it.fails("BUG-2: timestamp >= 2^53 (finite) tidak boleh menghasilkan pesan yang ditolak skemaTelemetri", () => {
+  it("BUG-2: timestamp >= 2^53 (finite) tidak boleh menghasilkan pesan yang ditolak skemaTelemetri", () => {
     const pipa = new PipelineEdge();
     for (let i = 0; i <= 150; i++) {
       const h = pipa.tambah({ t: 2 ** 53 + i * 2048, x: 0, y: G, z: 0 });

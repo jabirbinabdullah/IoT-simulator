@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { JENIS_TOPIK_PERANGKAT, JENIS_TOPIK_SESI } from "../topik.js";
-import { SKEMA_PER_TOPIK } from "./index.js";
+import { SKEMA_PER_TOPIK, skemaUntukJenis } from "./index.js";
 
 /** Contoh valid dari docs/skema-pesan.md untuk tiap jenis topik. */
 const CONTOH = {
@@ -66,4 +66,26 @@ describe("SKEMA_PER_TOPIK", () => {
       }
     }
   });
+});
+
+describe("SKEMA_PER_TOPIK dan skemaUntukJenis (review 2.9)", () => {
+  it("SKEMA_PER_TOPIK dibekukan dan tidak bisa diubah", () => {
+    expect(Object.isFrozen(SKEMA_PER_TOPIK)).toBe(true);
+    expect(() => {
+      (SKEMA_PER_TOPIK as any).telemetri = null;
+    }).toThrow();
+    expect(SKEMA_PER_TOPIK.telemetri).toBeDefined();
+  });
+
+  it("skemaUntukJenis mengembalikan skema yang sama untuk 6 jenis sah", () => {
+    expect(SEMUA_JENIS).toHaveLength(6);
+    for (const j of SEMUA_JENIS) expect(skemaUntukJenis(j)).toBe(SKEMA_PER_TOPIK[j]);
+  });
+
+  it.each(["constructor", "__proto__", "toString", "hasOwnProperty", "", "TELEMETRI", "#"])(
+    "skemaUntukJenis mengembalikan undefined untuk %j",
+    (j) => {
+      expect(skemaUntukJenis(j)).toBeUndefined();
+    },
+  );
 });

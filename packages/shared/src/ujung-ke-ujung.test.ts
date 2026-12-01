@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { PipelineEdge } from "./edge/pipeline.js";
 import { buatSinyal, type AktivitasSintetis } from "./edge/sinyal.js";
-import { UKURAN_MAKS_PAYLOAD } from "./konstanta.js";
+import { UKURAN_MAKS_PAYLOAD, WAKTU_MAKS } from "./konstanta.js";
 import { skemaTelemetri, type Telemetri } from "./skema/telemetri.js";
 import { filterSemuaTopikSesi, topikPerangkat, topikSesi, uraiTopik } from "./topik.js";
 
@@ -63,13 +63,14 @@ describe("T4 telemetri lewat JSON seperti di server", () => {
     const terbesar: Telemetri = {
       v: 1,
       seq: Number.MAX_SAFE_INTEGER,
-      ts: Number.MAX_SAFE_INTEGER,
+      ts: WAKTU_MAKS, // batas atas waktu sejak review 2.9
       window_ms: 5000,
       n: 1000,
+      // aktivitas terpanjang; aturan kewajaran C1 mewajibkan steps = 0 dan jumps = 0 untuknya
       activity: "tidak_diketahui",
       confidence: 0.123456789012345,
-      steps: 50,
-      jumps: 20,
+      steps: 0,
+      jumps: 0,
       mag_mean: 199.99999999999997,
       mag_std: 199.99999999999997,
       dom_freq_hz: 24.999999999999996,

@@ -452,3 +452,14 @@ describe("skema REST", () => {
     });
   });
 });
+
+describe("mqtt_path (review 2.9)", () => {
+  const path = (p: string) => lolosJawaban({ ...JAWABAN, mqtt_path: p });
+
+  it.each(["//evil/mqtt", "//3232235777/mqtt", "/\\evil", "//", "mqtt", "http://evil/x", "/a b", "/a?x=1"])(
+    "menolak mqtt_path %j",
+    (p) => expect(path(p)).toBe(false),
+  );
+
+  it.each(["/mqtt", "/a/b", "/"])("menerima mqtt_path %j", (p) => expect(path(p)).toBe(true));
+});

@@ -28,6 +28,36 @@ export const JENDELA_MIN_MS = 500;
 export const JENDELA_MAKS_MS = 5000;
 
 /**
+ * Batas waktu yang masuk akal (ms epoch) = 1 Januari 2100. Timestamp di atas ini pasti rusak
+ * atau dipalsukan (review keamanan 2.9, C5).
+ */
+export const WAKTU_MAKS = 4_102_444_800_000;
+
+/**
+ * Penjaga masukan edge (review 2.9). Sampel yang melanggar dibuang dan dihitung di `dibuang`.
+ */
+export const BATAS_SAMPEL = {
+  /**
+   * |x|, |y|, |z| maksimal (m/s²). Sensor HP biasanya hanya sampai ±16 g ≈ 157 m/s².
+   * Nilai raksasa membuat |a| menjadi Infinity dan merusak detektor (BUG-1).
+   */
+  nilai_maks_ms2: 1000,
+  /** sampel maksimal per jendela, supaya memori dan DFT tetap ringan (C3) */
+  maks_per_jendela: 1000,
+  /**
+   * Jendela dengan sampel lebih sedikit dari ini tidak dikirim (mis. sisa jendela sebelum
+   * layar mati), karena ringkasannya menyesatkan. Sama dengan syarat minimal frekuensi dominan.
+   */
+  min_per_jendela: 8,
+} as const;
+
+/**
+ * Jarak minimal antar lompatan yang masuk akal (ms) untuk batas kewajaran `jumps` di telemetri.
+ * 300 ms (±3,3 lompatan/detik) masih memberi ruang untuk lompat tali yang cepat.
+ */
+export const JARAK_MIN_LOMPAT_MS = 300;
+
+/**
  * Perkiraan ukuran satu sampel mentah bila dikirim apa adanya sebagai JSON,
  * mis. {"t":1764480000000,"x":0.12,"y":9.7,"z":0.31} ≈ 48 byte.
  * Dipakai untuk menghitung `bytes_raw` → penghematan bandwidth berkat edge.

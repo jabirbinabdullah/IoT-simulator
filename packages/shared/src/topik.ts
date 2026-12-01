@@ -43,16 +43,27 @@ export const ATURAN_TOPIK: Readonly<Record<JenisTopik, { qos: 0 | 1; retain: boo
   metrik: { qos: 0, retain: true },
 };
 
+/**
+ * Jenis topik juga dicek saat program berjalan (review 2.9, C8). Tipe TypeScript saja tidak
+ * cukup: bila server meneruskan string dari luar, "#" bisa menjadi topik wildcard.
+ */
+function pastikanJenis(jenis: string, daftar: readonly string[]): void {
+  // nilai masukan sengaja tidak ditulis di pesan galat (bisa panjang/berbahaya di log)
+  if (!daftar.includes(jenis)) throw new Error(`jenis topik tidak dikenal; harus salah satu: ${daftar.join(", ")}`);
+}
+
 /** kelas/{sesi}/perangkat/{id}/{jenis} */
 export function topikPerangkat(sesi: string, id: string, jenis: JenisTopikPerangkat): string {
   pastikanId(sesi, "ID sesi");
   pastikanId(id, "ID perangkat");
+  pastikanJenis(jenis, JENIS_TOPIK_PERANGKAT);
   return `kelas/${sesi}/perangkat/${id}/${jenis}`;
 }
 
 /** kelas/{sesi}/{jenis} */
 export function topikSesi(sesi: string, jenis: JenisTopikSesi): string {
   pastikanId(sesi, "ID sesi");
+  pastikanJenis(jenis, JENIS_TOPIK_SESI);
   return `kelas/${sesi}/${jenis}`;
 }
 

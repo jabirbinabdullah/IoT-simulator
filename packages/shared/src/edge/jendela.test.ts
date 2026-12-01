@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { G } from "../konstanta.js";
+import { G, WAKTU_MAKS } from "../konstanta.js";
 import { PengumpulJendela, type Jendela } from "./jendela.js";
 import { buatSinyal, type Sampel } from "./sinyal.js";
 
@@ -209,5 +209,78 @@ describe("PengumpulJendela: reset", () => {
   it("reset pada pengumpul kosong tidak error", () => {
     const p = new PengumpulJendela();
     expect(() => p.reset()).not.toThrow();
+  });
+});
+
+describe("PengumpulJendela: penjaga masukan (review 2.9)", () => {
+  it("menerima nilai sumbu tepat 1000 dan -1000, membuang yang sedikit di atasnya", () => {
+    const p = new PengumpulJendela(1000);
+    p.tambah(s(0, 1000, -1000, 1000));
+    expect(p.dibuang).toBe(0);
+    p.tambah(s(10, 1000.0001, 0, 0));
+    p.tambah(s(20, 0, -1000.0001, 0));
+    p.tambah(s(30, 0, 0, 1000.0001));
+    expect(p.dibuang).toBe(3);
+  });
+
+  it("membuang sampel dengan nilai sumbu raksasa atau tidak terhingga", () => {
+    const p = new PengumpulJendela(1000);
+    p.tambah(s(0, 1e300, 0, 0));
+    p.tambah(s(1, Infinity, 0, 0));
+    p.tambah(s(2, 0, NaN, 0));
+    expect(p.dibuang).toBe(3);
+  });
+
+  it("menerima t = 0 dan t = WAKTU_MAKS", () => {
+    const p = new PengumpulJendela(1000);
+    p.tambah(s(0));
+    p.tambah(s(WAKTU_MAKS));
+    expect(p.dibuang).toBe(0);
+  });
+
+  it("membuang t = WAKTU_MAKS + 1, t = -1, dan t tidak terhingga", () => {
+    const p = new PengumpulJendela(1000);
+    p.tambah(s(WAKTU_MAKS + 1));
+    p.tambah(s(-1));
+    p.tambah(s(Infinity));
+    p.tambah(s(-Infinity));
+    expect(p.dibuang).toBe(4);
+  });
+
+  it("jendela berisi 1000 sampel: sampel ke-1001 dibuang, sampel penutup tetap diterima", () => {
+    const p = new PengumpulJendela(5000);
+    for (let i = 0; i < 1000; i++) expect(p.tambah(s(i))).toBeNull();
+    expect(p.dibuang).toBe(0);
+    expect(p.tambah(s(1000))).toBeNull();
+    expect(p.dibuang).toBe(1);
+    const j = p.tambah(s(5000));
+    expect(j).not.toBeNull();
+    expect(j!.sampel).toHaveLength(1000);
+    expect(p.dibuang).toBe(1);
+  });
+
+  it("setelah jendela penuh ditutup, sampel jendela berikutnya diterima", () => {
+    const p = new PengumpulJendela(5000);
+    for (let i = 0; i < 1001; i++) p.tambah(s(i));
+    p.tambah(s(5000));
+    p.tambah(s(5001));
+    expect(p.dibuang).toBe(1);
+    const j = p.tambah(s(10000));
+    expect(j!.sampel.map((x) => x.t)).toEqual([5000, 5001]);
+  });
+
+  it("sampel yang dibuang tidak memajukan penanda waktu terakhir", () => {
+    const q = new PengumpulJendela(5000);
+    q.tambah(s(0));
+    q.tambah(s(100, 5000, 0, 0)); // dibuang (nilai raksasa)
+    q.tambah(s(50)); // lebih kecil dari yang dibuang, lebih besar dari valid terakhir
+    expect(q.dibuang).toBe(1);
+    expect(q.tambah(s(5000))!.sampel.map((x) => x.t)).toEqual([0, 50]);
+
+    const p = new PengumpulJendela(5000);
+    for (let i = 0; i < 1000; i++) p.tambah(s(i));
+    p.tambah(s(3000)); // dibuang karena jendela penuh
+    expect(p.dibuang).toBe(1);
+    expect(p.tambah(s(5000))!.sampel).toHaveLength(1000);
   });
 });

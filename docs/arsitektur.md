@@ -228,6 +228,9 @@ Setiap jendela yang selesai menghasilkan satu pesan telemetri, dengan aturan (di
 - `seq` naik 1 setiap pesan dan **tidak** kembali ke 0 saat pipeline di-reset (sensor berhenti
   atau layar mati), supaya server tidak salah membaca pesan hilang atau pesan ganda.
 - `ts` = akhir jendela dalam ms epoch.
+- Penjaga masukan (review 2.9): sampel dengan waktu di luar 0 sampai tahun 2100, sumbu
+  |x|/|y|/|z| > 1000 m/s², atau melebihi 1000 sampel per jendela dibuang dan dihitung di `dibuang`.
+  Jendela dengan kurang dari 8 sampel (mis. sisa sebelum layar mati) tidak dikirim.
 - Angka dipotong (clamp) ke batas skema, lalu dibulatkan: `confidence`, `mag_*`, `peak_g`,
   `min_g` 2 desimal, `dom_freq_hz` 1 desimal. Klasifikasi tetap memakai angka presisi.
 - `skor` tiap kelas dan `langkah_terdeteksi` (sebelum aturan `steps = 0`) hanya untuk tampilan

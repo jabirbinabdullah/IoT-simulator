@@ -145,3 +145,38 @@ describe("ATURAN_TOPIK", () => {
     );
   });
 });
+
+describe("jenis topik dicek saat berjalan (review 2.9)", () => {
+  const rusak = ["#", "+", "x/../#", "constructor", "__proto__", ""];
+
+  it.each(rusak)("topikPerangkat melempar Error untuk jenis %j", (j) => {
+    expect(() => topikPerangkat(SESI, ID, j as any)).toThrow(Error);
+  });
+
+  it.each(rusak)("topikSesi melempar Error untuk jenis %j", (j) => {
+    expect(() => topikSesi(SESI, j as any)).toThrow(Error);
+  });
+
+  it("jenis sesi dipakai di topik perangkat, dan sebaliknya, ditolak", () => {
+    expect(() => topikPerangkat(SESI, ID, "statistik" as any)).toThrow();
+    expect(() => topikSesi(SESI, "telemetri" as any)).toThrow();
+  });
+
+  it("pesan galat tidak memuat nilai masukan", () => {
+    const masukan = "rahasia-xyz/../#";
+    for (const f of [() => topikPerangkat(SESI, ID, masukan as any), () => topikSesi(SESI, masukan as any)]) {
+      expect(f).toThrow();
+      try {
+        f();
+      } catch (e) {
+        expect((e as Error).message).not.toContain("rahasia-xyz");
+        expect((e as Error).message).not.toContain("#");
+      }
+    }
+  });
+
+  it("jenis sah tetap diterima", () => {
+    for (const j of JENIS_TOPIK_PERANGKAT) expect(() => topikPerangkat(SESI, ID, j)).not.toThrow();
+    for (const j of JENIS_TOPIK_SESI) expect(() => topikSesi(SESI, j)).not.toThrow();
+  });
+});

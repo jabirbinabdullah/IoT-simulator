@@ -2,13 +2,13 @@
  * Potongan skema yang dipakai berulang oleh beberapa pesan.
  */
 import { z } from "zod";
-import { VERSI_SKEMA } from "../konstanta.js";
+import { VERSI_SKEMA, WAKTU_MAKS } from "../konstanta.js";
 
 /** Setiap pesan wajib membawa versi skema: "v": 1 */
 export const versi = z.literal(VERSI_SKEMA);
 
 /** Waktu dalam milidetik epoch (bilangan bulat ≥ 0). */
-export const waktu = z.int().min(0);
+export const waktu = z.int().min(0).max(WAKTU_MAKS);
 
 /** Bilangan bulat ≥ 0, mis. hitungan langkah atau jumlah perangkat. */
 export const cacah = z.int().min(0);

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { namaPanggilan, POLA_TANPA_KARAKTER_TERSEMBUNYI } from "./umum.js";
+import { WAKTU_MAKS } from "../konstanta.js";
+import { skemaJoinJawaban } from "./rest.js";
+import { skemaStatus } from "./status.js";
+import { namaPanggilan, POLA_TANPA_KARAKTER_TERSEMBUNYI, waktu } from "./umum.js";
 
 const lolos = (x: unknown) => namaPanggilan.safeParse(x).success;
 
@@ -105,5 +108,31 @@ describe("POLA_TANPA_KARAKTER_TERSEMBUNYI", () => {
     for (const s of ["a​b", "a‮b", "a\nb", "a\tb", "a\u0000b"]) {
       expect(POLA_TANPA_KARAKTER_TERSEMBUNYI.test(s), JSON.stringify(s)).toBe(false);
     }
+  });
+});
+
+describe("waktu (review 2.9)", () => {
+  it("menerima ts = WAKTU_MAKS dan 0, menolak WAKTU_MAKS + 1 dan negatif", () => {
+    expect(waktu.safeParse(WAKTU_MAKS).success).toBe(true);
+    expect(waktu.safeParse(0).success).toBe(true);
+    expect(waktu.safeParse(WAKTU_MAKS + 1).success).toBe(false);
+    expect(waktu.safeParse(-1).success).toBe(false);
+  });
+
+  it("status menolak ts melewati WAKTU_MAKS", () => {
+    expect(skemaStatus.safeParse({ v: 1, state: "online", ts: WAKTU_MAKS }).success).toBe(true);
+    expect(skemaStatus.safeParse({ v: 1, state: "online", ts: WAKTU_MAKS + 1 }).success).toBe(false);
+  });
+
+  it("join jawaban menolak server_time melewati WAKTU_MAKS", () => {
+    const j = {
+      device_id: "a8k2m9x0q1",
+      token: "0123456789abcdef".repeat(4),
+      session_id: "s4n8w2p6",
+      session_title: "IoT",
+      mqtt_path: "/mqtt",
+    };
+    expect(skemaJoinJawaban.safeParse({ ...j, server_time: WAKTU_MAKS }).success).toBe(true);
+    expect(skemaJoinJawaban.safeParse({ ...j, server_time: WAKTU_MAKS + 1 }).success).toBe(false);
   });
 });

@@ -4,7 +4,13 @@
  * Acuan: docs/skema-pesan.md §1
  */
 import { z } from "zod";
-import { AKTIVITAS, JENDELA_MAKS_MS, JENDELA_MIN_MS } from "../konstanta.js";
+import {
+  AKTIVITAS,
+  AMBANG_LANGKAH,
+  JARAK_MIN_LOMPAT_MS,
+  JENDELA_MAKS_MS,
+  JENDELA_MIN_MS,
+} from "../konstanta.js";
 import { cacah, versi, waktu } from "./umum.js";
 
 export const skemaTelemetri = z
@@ -41,6 +47,34 @@ export const skemaTelemetri = z
   .refine((t) => t.min_g <= t.peak_g, {
     message: "min_g tidak boleh lebih besar dari peak_g",
     path: ["min_g"],
+  })
+  // Aturan kewajaran (review keamanan 2.9, C1): HP yang curang lewat klien MQTT buatan sendiri
+  // tidak bisa mengklaim langkah/lompatan yang mustahil. Aturannya sama dengan perilaku pipeline.
+  .refine((t) => t.steps <= langkahMaks(t.window_ms), {
+    message: "steps terlalu banyak untuk panjang jendela ini",
+    path: ["steps"],
+  })
+  .refine((t) => t.jumps <= lompatanMaks(t.window_ms), {
+    message: "jumps terlalu banyak untuk panjang jendela ini",
+    path: ["jumps"],
+  })
+  .refine((t) => !(t.steps > 0 && (t.activity === "lompat" || t.activity === "tidak_diketahui")), {
+    message: "steps harus 0 bila activity lompat atau tidak_diketahui",
+    path: ["steps"],
+  })
+  .refine((t) => t.jumps === 0 || t.activity === "lompat", {
+    message: "jumps hanya boleh > 0 bila activity lompat",
+    path: ["jumps"],
   });
+
+/** Langkah maksimal per jendela: satu langkah per jarak minimal antar langkah (250 ms). */
+export function langkahMaks(window_ms: number): number {
+  return Math.min(50, Math.ceil(window_ms / AMBANG_LANGKAH.jarak_min_ms));
+}
+
+/** Lompatan maksimal per jendela: satu lompatan per 300 ms (JARAK_MIN_LOMPAT_MS). */
+export function lompatanMaks(window_ms: number): number {
+  return Math.min(20, Math.ceil(window_ms / JARAK_MIN_LOMPAT_MS));
+}
 
 export type Telemetri = z.infer<typeof skemaTelemetri>;

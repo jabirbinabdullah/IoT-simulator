@@ -311,8 +311,8 @@ describe("PipelineEdge: sampel rusak dan mundur waktu", () => {
 
 describe("PipelineEdge: nilai ekstrem dipotong ke batas skema", () => {
   it("|a| sangat besar: peak_g = 20, mag dipotong 200, pesan tetap lolos skema", () => {
-    // |a| = 3000 m/s² ≈ 306 g
-    const s = sampelKonstan(3000, T0, 2050, 20);
+    // |a| = 900 m/s² ≈ 92 g: masih di bawah batas fisik per sumbu (1000), di atas batas skema
+    const s = sampelKonstan(900, T0, 2050, 20);
     const hasil = jalankan(s);
     expect(hasil).toHaveLength(1);
     const t = hasil[0]!.telemetri;
@@ -323,15 +323,23 @@ describe("PipelineEdge: nilai ekstrem dipotong ke batas skema", () => {
     expect(t.min_g).toBeLessThanOrEqual(t.peak_g);
   });
 
-  it("sampel sangat rapat: n dipotong 1000 dan bytes_raw dipotong 100000", () => {
+  it("sumbu di atas batas fisik (3000 m/s²) dibuang, tidak menghasilkan pesan", () => {
+    const pipa = new PipelineEdge();
+    const s = sampelKonstan(3000, T0, 2050, 20);
+    expect(jalankan(s, undefined, pipa)).toHaveLength(0);
+    expect(pipa.dibuang).toBe(s.length);
+  });
+
+  it("sampel sangat rapat: paling banyak 1000 sampel per jendela, sisanya dibuang (review 2.9, C3)", () => {
     const pipa = new PipelineEdge({ window_ms: 5000 });
-    const s = sampelKonstan(9.8, T0, 5100, 1); // 5000 sampel per jendela
+    const s = sampelKonstan(9.8, T0, 5100, 1); // 5000 sampel di jendela pertama
     const hasil = jalankan(s, undefined, pipa);
     expect(hasil).toHaveLength(1);
     const t = hasil[0]!.telemetri;
     expect(skemaTelemetri.safeParse(t).success).toBe(true);
     expect(t.n).toBe(1000);
-    expect(t.bytes_raw).toBe(100_000);
+    expect(t.bytes_raw).toBe(1000 * 48);
+    expect(pipa.dibuang).toBe(4000);
   });
 
   it("sinyal sangat bising tetap menghasilkan pesan valid", () => {

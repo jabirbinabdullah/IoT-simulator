@@ -14,14 +14,15 @@
  *    salah mengira ada pesan hilang atau pesan ganda.
  *  - `ts` = akhir jendela (ms epoch). Pemanggil wajib memberi `t` sampel dalam ms epoch
  *    (di HP: performance.timeOrigin + event.timeStamp).
+ *  - Jendela dengan < 8 sampel (mis. sisa sebelum layar mati) tidak dikirim dan tidak memakai seq.
  *  - Angka dipotong (clamp) ke batas skema, lalu dibulatkan. Pembulatan dilakukan SETELAH
  *    klasifikasi, supaya klasifikasi memakai angka yang presisi.
  *
  * Hanya `telemetri` yang dikirim lewat MQTT. `skor` dan `langkah_terdeteksi` hanya untuk
  * tampilan edukatif di HP, jadi data mentah tetap tidak meninggalkan HP.
  */
-import { JENDELA_MS, VERSI_SKEMA } from "../konstanta.js";
-import type { Telemetri } from "../skema/telemetri.js";
+import { BATAS_SAMPEL, JENDELA_MS, VERSI_SKEMA, WAKTU_MAKS } from "../konstanta.js";
+import { langkahMaks, lompatanMaks, type Telemetri } from "../skema/telemetri.js";
 import { hitungFitur } from "./fitur.js";
 import { PengumpulJendela } from "./jendela.js";
 import { klasifikasi, type KelasBersyarat } from "./klasifikasi.js";
@@ -48,8 +49,6 @@ export interface HasilJendela {
 /** Batas angka di skemaTelemetri (skema/telemetri.ts). */
 const BATAS = {
   n: 1000,
-  steps: 50,
-  jumps: 20,
   mag: 200,
   dom_freq_hz: 25,
   g: 20,
@@ -86,22 +85,27 @@ export class PipelineEdge {
     const jendela = this.pengumpul.tambah(s);
     if (jendela === null) return null;
 
-    const fitur = hitungFitur(jendela.sampel);
+    // Detektor selalu memproses sampel supaya keadaannya tidak terputus.
     const langkah = this.langkah.proses(jendela.sampel);
     const lompatan = this.lompatan.proses(jendela.sampel);
+    // Jendela terlalu kecil (mis. sisa sebelum layar mati) tidak dikirim dan tidak memakai seq.
+    if (jendela.sampel.length < BATAS_SAMPEL.min_per_jendela) return null;
+
+    const fitur = hitungFitur(jendela.sampel);
     const hasil = klasifikasi(fitur, lompatan);
+    const W = jendela.window_ms;
     const tanpaLangkah = hasil.aktivitas === "lompat" || hasil.aktivitas === "tidak_diketahui";
 
     const telemetri: Telemetri = {
       v: VERSI_SKEMA,
       seq: this.seq++,
-      ts: Math.max(0, Math.round(jendela.akhir)),
-      window_ms: jendela.window_ms,
+      ts: batasi(Math.round(jendela.akhir), 0, WAKTU_MAKS),
+      window_ms: W,
       n: batasi(fitur.n, 1, BATAS.n),
       activity: hasil.aktivitas,
       confidence: bulat(batasi(hasil.confidence, 0, 1), 2),
-      steps: tanpaLangkah ? 0 : batasi(langkah, 0, BATAS.steps),
-      jumps: batasi(lompatan, 0, BATAS.jumps),
+      steps: tanpaLangkah ? 0 : batasi(langkah, 0, langkahMaks(W)),
+      jumps: batasi(lompatan, 0, lompatanMaks(W)),
       mag_mean: bulat(batasi(fitur.mag_mean, 0, BATAS.mag), 2),
       mag_std: bulat(batasi(fitur.mag_std, 0, BATAS.mag), 2),
       dom_freq_hz: bulat(batasi(fitur.dom_freq_hz, 0, BATAS.dom_freq_hz), 1),
