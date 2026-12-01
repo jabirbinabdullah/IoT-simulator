@@ -343,7 +343,10 @@ flowchart LR
   HP memberi jeda minimal 1 detik antar perintah warna, warna tidak berkedip lebih dari
   3×/detik (risiko kejang fotosensitif), dan ada tombol "matikan aktuator".
 - [ ] **B6 Tampilan:** nama, judul, dan teks dirender sebagai teks biasa (`{{ }}`, tanpa
-  `v-html`), dan nama memakai CSS `unicode-bidi: isolate`.
+  `v-html`), dan nama memakai CSS `unicode-bidi: isolate`. Nama tampil persis seperti isian
+  mahasiswa (keputusan lead 01-12-2026; tanpa nama samaran otomatis). Teks dari dosen wajib
+  memuat minimal satu karakter terlihat (`[\p{L}\p{N}\p{P}\p{S}]`) dan tidak diawali tanda
+  kombinasi, supaya pesan yang hanya berisi U+034F/U+FE0F tidak tampil kosong (review 2.9, N1).
 - [ ] **B7 Endpoint dosen:** semua `/api/dosen/*` mewajibkan cookie sesi (`httpOnly`, `Secure`,
   `SameSite=Strict`), dan endpoint yang mengubah data mengecek header `Origin` (pertahanan CSRF).
 

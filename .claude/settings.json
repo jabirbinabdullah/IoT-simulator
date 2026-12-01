@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Edit(/.claude/skills/commit/**)",
+      "PowerShell(npm install --save-dev vitest typescript @types/node 2>&1)",
+      "PowerShell(npm test)",
+      "PowerShell(npm run typecheck)"
+    ]
+  }
+}
