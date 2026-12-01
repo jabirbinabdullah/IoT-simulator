@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import { dariLoopback, ipKlien, kunciLajuIp } from "./ip-klien.js";
+
+describe("dariLoopback", () => {
+  it("mengenali alamat loopback", () => {
+    expect(dariLoopback("127.0.0.1")).toBe(true);
+    expect(dariLoopback("127.5.6.7")).toBe(true);
+    expect(dariLoopback("::1")).toBe(true);
+    expect(dariLoopback("::ffff:127.0.0.1")).toBe(true);
+  });
+  it("menolak alamat lain dan masukan kosong", () => {
+    expect(dariLoopback("192.168.1.5")).toBe(false);
+    expect(dariLoopback("8.8.8.8")).toBe(false);
+    expect(dariLoopback("2001:db8::1")).toBe(false);
+    expect(dariLoopback("::ffff:10.0.0.1")).toBe(false);
+    expect(dariLoopback("127.evil.com")).toBe(false);
+    expect(dariLoopback("")).toBe(false);
+    expect(dariLoopback(undefined)).toBe(false);
+  });
+});
+
+describe("ipKlien", () => {
+  it("memakai CF-Connecting-IP bila soket dari loopback", () => {
+    for (const soket of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+      expect(ipKlien(soket, { "cf-connecting-ip": "203.0.113.9" })).toBe("203.0.113.9");
+    }
+  });
+  it("mengabaikan header bila soket bukan loopback (anti pemalsuan)", () => {
+    expect(ipKlien("192.168.1.20", { "cf-connecting-ip": "203.0.113.9" })).toBe("192.168.1.20");
+  });
+  it("mengabaikan header bila berupa array", () => {
+    expect(ipKlien("127.0.0.1", { "cf-connecting-ip": ["1.2.3.4", "5.6.7.8"] })).toBe("127.0.0.1");
+  });
+  it("mengabaikan header yang bukan IP", () => {
+    expect(ipKlien("127.0.0.1", { "cf-connecting-ip": "bukan-ip" })).toBe("127.0.0.1");
+    expect(ipKlien("127.0.0.1", { "cf-connecting-ip": "" })).toBe("127.0.0.1");
+    expect(ipKlien("127.0.0.1", { "cf-connecting-ip": "999.1.1.1" })).toBe("127.0.0.1");
+  });
+  it("mengabaikan header berisi daftar 'ip1, ip2'", () => {
+    expect(ipKlien("127.0.0.1", { "cf-connecting-ip": "1.2.3.4, 5.6.7.8" })).toBe("127.0.0.1");
+  });
+  it("tanpa header memakai alamat soket", () => {
+    expect(ipKlien("127.0.0.1", {})).toBe("127.0.0.1");
+    expect(ipKlien("127.0.0.1", { "cf-connecting-ip": undefined })).toBe("127.0.0.1");
+  });
+  it("soket kosong atau tidak ada menjadi 'tidak-diketahui'", () => {
+    expect(ipKlien(undefined, {})).toBe("tidak-diketahui");
+    expect(ipKlien("", {})).toBe("tidak-diketahui");
+    expect(ipKlien(undefined, { "cf-connecting-ip": "1.2.3.4" })).toBe("tidak-diketahui");
+  });
+  it("::ffff:a.b.c.d pada soket menjadi IPv4", () => {
+    expect(ipKlien("::ffff:192.168.1.20", {})).toBe("192.168.1.20");
+  });
+  it("header berisi ::ffff:a.b.c.d menjadi IPv4, dan IPv6 diberi huruf kecil", () => {
+    expect(ipKlien("127.0.0.1", { "cf-connecting-ip": "::ffff:1.2.3.4" })).toBe("1.2.3.4");
+    expect(ipKlien("127.0.0.1", { "cf-connecting-ip": "2001:DB8::A" })).toBe("2001:db8::a");
+  });
+  it("spasi di sekitar header dibuang", () => {
+    expect(ipKlien("127.0.0.1", { "cf-connecting-ip": "  1.2.3.4 " })).toBe("1.2.3.4");
+  });
+});
+
+describe("kunciLajuIp", () => {
+  it("IPv4 dipakai apa adanya", () => {
+    expect(kunciLajuIp("203.0.113.9")).toBe("203.0.113.9");
+  });
+  it("::ffff:a.b.c.d menjadi IPv4", () => {
+    expect(kunciLajuIp("::ffff:203.0.113.9")).toBe("203.0.113.9");
+  });
+  it("IPv6 memakai kunci /64", () => {
+    expect(kunciLajuIp("2001:db8:1:2:3:4:5:6")).toBe("2001:0db8:0001:0002::/64");
+  });
+  it("bentuk ringkas dan penuh memberi kunci yang sama", () => {
+    expect(kunciLajuIp("2001:db8::1")).toBe(kunciLajuIp("2001:0db8:0000:0000:0000:0000:0000:0001"));
+    expect(kunciLajuIp("2001:db8::1")).toBe("2001:0db8:0000:0000::/64");
+  });
+  it("alamat berbeda dalam blok /64 yang sama memberi kunci sama; blok lain berbeda", () => {
+    expect(kunciLajuIp("2001:db8:0:1::aaaa")).toBe(kunciLajuIp("2001:db8:0:1:ffff::1"));
+    expect(kunciLajuIp("2001:db8:0:1::1")).not.toBe(kunciLajuIp("2001:db8:0:2::1"));
+  });
+  it("huruf besar dan kecil memberi kunci sama", () => {
+    expect(kunciLajuIp("2001:DB8::1")).toBe(kunciLajuIp("2001:db8::1"));
+  });
+  it("'::' dan '::1' tidak error", () => {
+    expect(kunciLajuIp("::1")).toBe("0000:0000:0000:0000::/64");
+    expect(kunciLajuIp("::")).toBe("0000:0000:0000:0000::/64");
+  });
+});
