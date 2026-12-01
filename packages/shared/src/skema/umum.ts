@@ -20,11 +20,30 @@ export const positif = z.number().min(0);
 export const idPendek = z.string().regex(/^[a-z0-9]{6,16}$/, "ID harus 6–16 karakter [a-z0-9]");
 
 /**
- * Karakter kontrol (\p{Cc}, mis. baris baru) dan karakter format (\p{Cf}, mis. zero-width
- * U+200B atau pembalik arah U+202E) tidak terlihat di layar, tetapi bisa mengacaukan tampilan.
- * Teks yang tampil ke kelas tidak boleh memuatnya.
+ * Karakter yang tidak terlihat di layar tetapi bisa mengacaukan tampilan. Teks yang tampil ke
+ * kelas tidak boleh memuatnya:
+ *  - \p{Cc} kontrol (mis. baris baru) dan \p{Cf} format (mis. zero-width U+200B, pembalik arah U+202E);
+ *  - \p{Zl} \p{Zp} pemisah baris/paragraf U+2028/U+2029, dan \p{Cs} surrogate tunggal (review 2.9, C11);
+ *  - "huruf kosong" yang tampak seperti spasi tetapi lolos trim(): pengisi Hangul U+115F, U+1160,
+ *    U+3164, U+FFA0 dan braille kosong U+2800 (review 2.9, C11).
  */
-export const POLA_TANPA_KARAKTER_TERSEMBUNYI = /^[^\p{Cc}\p{Cf}]*$/u;
+export const POLA_TANPA_KARAKTER_TERSEMBUNYI = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}ᅟᅠㅤﾠ⠀]*$/u;
+
+/** Tanda kombinasi (aksen) maksimal berturut-turut; lebih dari ini = teks "Zalgo" (C11). */
+const TANDA_KOMBINASI_BERLEBIH = /\p{M}{4,}/u;
+
+/**
+ * Teks bebas yang tampil ke kelas (pesan dosen, judul sesi): maksimal `maks` karakter, tanpa
+ * karakter tersembunyi, tanpa tumpukan tanda kombinasi, dan tidak boleh hanya spasi.
+ */
+export function teksTampil(maks: number, nama: string) {
+  return z
+    .string()
+    .max(maks, { abort: true }) // string raksasa ditolak sebelum regex dijalankan (C12)
+    .regex(POLA_TANPA_KARAKTER_TERSEMBUNYI, `${nama} berisi karakter tersembunyi`)
+    .refine((s) => !TANDA_KOMBINASI_BERLEBIH.test(s), `${nama} berisi tumpukan tanda aksen`)
+    .refine((s) => s.trim().length > 0, `${nama} tidak boleh kosong`);
+}
 
 /** Satu karakter nama (huruf Latin, termasuk beraksen, atau angka 0–9) dan pemisah yang boleh. */
 const KAR_NAMA = String.raw`[\p{Script=Latin}&&\p{L}]|[0-9._\-]`;
@@ -39,7 +58,9 @@ const POLA_NAMA = new RegExp(String.raw`^(?:${KAR_NAMA})(?:(?:${KAR_NAMA}| ){0,1
  * - Hanya aksara Latin, supaya tidak ada nama kembar yang tampak sama, mis. "Вudi"
  *   (B Sirilik) yang menyamar sebagai "Budi". Akibatnya nama beraksara lain (Jawa, Arab,
  *   Sirilik, Han) ditolak. Ini keputusan sadar untuk MVP.
- * - Lima angka atau lebih berturut-turut ditolak, supaya NIM tidak dipakai sebagai nama.
+ * - Nama dengan lima angka atau lebih (di mana pun letaknya) ditolak, supaya NIM tidak dipakai
+ *   sebagai nama, termasuk NIM yang dipecah seperti "Budi 2101 2345 67" (review 2.9, C6).
+ * - Nama wajib memuat minimal satu huruf, jadi "..." atau "--" ditolak (review 2.9, C7).
  * Saringan kata tidak pantas dan keunikan nama dikerjakan server (Fase 3), bukan di sini.
  */
 export const namaPanggilan = z
@@ -47,7 +68,8 @@ export const namaPanggilan = z
   .max(80, { abort: true })
   .normalize("NFKC")
   .regex(POLA_NAMA, "nama panggilan: 2–20 karakter huruf Latin, angka, spasi, atau - _ .")
-  .refine((s) => !/[0-9]{5,}/.test(s), "nama panggilan tidak boleh berisi NIM atau deret angka panjang");
+  .refine((s) => (s.match(/[0-9]/g)?.length ?? 0) < 5, "nama panggilan tidak boleh berisi NIM atau banyak angka")
+  .refine((s) => /\p{L}/u.test(s), "nama panggilan harus memuat minimal satu huruf");
 
 /** Jenis tantangan (arsitektur.md §5). */
 export const JENIS_TANTANGAN = ["lompat_n", "langkah_n", "semua_diam"] as const;

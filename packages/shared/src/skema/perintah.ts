@@ -5,7 +5,7 @@
  * Acuan: docs/skema-pesan.md §3
  */
 import { z } from "zod";
-import { idPendek, POLA_TANPA_KARAKTER_TERSEMBUNYI, versi, waktu } from "./umum.js";
+import { idPendek, teksTampil, versi, waktu } from "./umum.js";
 
 /** Bagian yang sama di semua perintah. */
 const dasar = { v: versi, id: idPendek, ts: waktu };
@@ -20,12 +20,9 @@ export const polaGetar = z.array(z.int().min(0).max(1000)).min(1).max(10);
  * Teks singkat dari dosen: 1–120 karakter, tidak boleh hanya spasi, dan tanpa karakter
  * tersembunyi (baris baru, zero-width, pembalik arah). Catatan: emoji gabungan yang memakai
  * zero-width joiner (mis. 👨‍👩‍👧) ikut tertolak. Emoji tunggal tetap boleh.
+ * Aturan lengkapnya ada di teksTampil() (umum.ts).
  */
-export const teksSingkat = z
-  .string()
-  .max(120)
-  .regex(POLA_TANPA_KARAKTER_TERSEMBUNYI, "teks berisi karakter tersembunyi")
-  .refine((s) => s.trim().length > 0, "teks tidak boleh kosong");
+export const teksSingkat = teksTampil(120, "teks");
 
 export const skemaPerintah = z.discriminatedUnion("type", [
   z.strictObject({ ...dasar, type: z.literal("getar"), pattern: polaGetar }),

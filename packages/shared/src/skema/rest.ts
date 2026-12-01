@@ -10,8 +10,8 @@ import { polaGetar, teksSingkat, warnaHex } from "./perintah.js";
 import {
   jenisTantangan,
   namaPanggilan,
-  POLA_TANPA_KARAKTER_TERSEMBUNYI,
   targetTantangan,
+  teksTampil,
   waktu,
 } from "./umum.js";
 
@@ -56,11 +56,7 @@ export const skemaJoinJawaban = z.strictObject({
   /** token 256-bit dalam 64 karakter hex huruf kecil */
   token: z.string().regex(/^[0-9a-f]{64}$/, "token harus 64 karakter hex"),
   session_id: idEntitas,
-  session_title: z
-    .string()
-    .max(80)
-    .regex(POLA_TANPA_KARAKTER_TERSEMBUNYI, "judul berisi karakter tersembunyi")
-    .refine((s) => s.trim().length > 0, "judul tidak boleh kosong"),
+  session_title: teksTampil(80, "judul"),
   server_time: waktu,
   /**
    * path WebSocket MQTT, mis. "/mqtt". Tidak boleh diawali "//": new URL("//host/x", asal)

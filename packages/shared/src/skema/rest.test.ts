@@ -463,3 +463,39 @@ describe("mqtt_path (review 2.9)", () => {
 
   it.each(["/mqtt", "/a/b", "/"])("menerima mqtt_path %j", (p) => expect(path(p)).toBe(true));
 });
+
+describe("teks pesan dosen dan judul sesi (review 2.9)", () => {
+  const pesan = (text: string) => lolosPerintah({ ...PESAN, text });
+  const judul = (session_title: string) => lolosJawaban({ ...JAWABAN, session_title });
+  const kedua: [string, (s: string) => boolean][] = [
+    ["perintah dosen tipe pesan", pesan],
+    ["session_title", judul],
+  ];
+
+  describe.each(kedua)("%s", (_nama, cek) => {
+    it("menerima teks biasa, aksen, dan emoji", () => {
+      for (const s of ["Pertemuan 5 — IoT", "José", "👍", "e\u0301\u0302\u0303"]) expect(cek(s)).toBe(true);
+    });
+    it("menolak tumpukan tanda aksen (Zalgo)", () => {
+      expect(cek("a" + "\u0336".repeat(10))).toBe(false);
+    });
+    it("menolak karakter tersembunyi baru dan huruf kosong", () => {
+      for (const s of ["a\u2028b", "a\u2029b", "a\udc00", "\u3164\u3164", "\u2800", "\uFFA0"]) {
+        expect(cek(s)).toBe(false);
+      }
+    });
+    it("menolak teks hanya spasi", () => expect(cek("   ")).toBe(false));
+  });
+
+  it("session_title maksimal 80 dan string 1 MB ditolak dengan cepat", () => {
+    expect(judul("a".repeat(80))).toBe(true);
+    expect(judul("a".repeat(81))).toBe(false);
+    const t0 = performance.now();
+    expect(judul("a".repeat(1_000_000))).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+  it("pesan dosen maksimal 120 karakter", () => {
+    expect(pesan("a".repeat(120))).toBe(true);
+    expect(pesan("a".repeat(121))).toBe(false);
+  });
+});

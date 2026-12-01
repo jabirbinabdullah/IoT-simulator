@@ -205,3 +205,33 @@ describe("skema perintah", () => {
     for (const x of [null, undefined, "getar", 1, []]) expect(lolos(x)).toBe(false);
   });
 });
+
+describe("teks pesan perintah (review 2.9)", () => {
+  const pesan = (text: string) => lolos({ ...PESAN, text });
+
+  it("menerima teks biasa, aksen, dan emoji", () => {
+    for (const s of ["Coba lompat lebih tinggi!", "José", "Pertemuan 5 — IoT", "👍", "e\u0301\u0302\u0303"]) {
+      expect(pesan(s)).toBe(true);
+    }
+  });
+  it("menolak teks lebih dari 120 karakter, termasuk 1 MB, dengan cepat", () => {
+    expect(pesan("a".repeat(120))).toBe(true);
+    expect(pesan("a".repeat(121))).toBe(false);
+    const t0 = performance.now();
+    expect(pesan("a".repeat(1_000_000))).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+  it("menolak tumpukan tanda aksen (Zalgo)", () => {
+    expect(pesan("a" + "\u0336".repeat(10))).toBe(false);
+    expect(pesan("e\u0301\u0302\u0303\u0304")).toBe(false);
+  });
+  it("menolak karakter tersembunyi baru dan huruf kosong", () => {
+    for (const s of ["a\u2028b", "a\u2029b", "a\udc00", "a\ud800", "\u3164\u3164", "\u2800", "\u115F", "\uFFA0"]) {
+      expect(pesan(s)).toBe(false);
+    }
+  });
+  it("menolak teks kosong atau hanya spasi", () => {
+    expect(pesan("")).toBe(false);
+    expect(pesan("   ")).toBe(false);
+  });
+});

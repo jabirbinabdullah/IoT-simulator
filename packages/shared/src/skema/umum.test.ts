@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { WAKTU_MAKS } from "../konstanta.js";
 import { skemaJoinJawaban } from "./rest.js";
 import { skemaStatus } from "./status.js";
-import { namaPanggilan, POLA_TANPA_KARAKTER_TERSEMBUNYI, waktu } from "./umum.js";
+import { namaPanggilan, POLA_TANPA_KARAKTER_TERSEMBUNYI, teksTampil, waktu } from "./umum.js";
 
 const lolos = (x: unknown) => namaPanggilan.safeParse(x).success;
 
@@ -91,8 +91,13 @@ describe("namaPanggilan", () => {
       expect(lolos("Rina１２３４５")).toBe(false);
     });
 
-    it("menerima angka yang dipisah huruf", () => {
-      expect(lolos("12ab345")).toBe(true);
+    // Diubah di review 2.9 (C6, disetujui lead): yang dihitung TOTAL angka, bukan deret berurutan.
+    it("menerima paling banyak 4 angka walau dipisah huruf", () => {
+      expect(lolos("12ab34")).toBe(true);
+    });
+
+    it("menolak 5 angka atau lebih walau dipisah huruf (NIM yang dipecah)", () => {
+      expect(lolos("12ab345")).toBe(false);
     });
   });
 });
@@ -134,5 +139,65 @@ describe("waktu (review 2.9)", () => {
     };
     expect(skemaJoinJawaban.safeParse({ ...j, server_time: WAKTU_MAKS }).success).toBe(true);
     expect(skemaJoinJawaban.safeParse({ ...j, server_time: WAKTU_MAKS + 1 }).success).toBe(false);
+  });
+});
+
+describe("namaPanggilan: angka dan huruf (review 2.9 C6, C7)", () => {
+  const ok = (s: string) => namaPanggilan.safeParse(s).success;
+
+  it.each(["Budi 2101 2345 67", "NIM.2101.2345", "a1b2c3d4e5", "Budi １２３４５", "ab①②③④⑤"])(
+    "menolak nama dengan total angka 5 atau lebih di mana pun: %s",
+    (s) => expect(ok(s)).toBe(false),
+  );
+  it.each(["Budi 2024", "R2D2", "12ab34"])("menerima nama dengan angka kurang dari 5: %s", (s) =>
+    expect(ok(s)).toBe(true),
+  );
+  it.each(["...", "--", "_.", "12", "1.2"])("menolak nama tanpa huruf: %s", (s) =>
+    expect(ok(s)).toBe(false),
+  );
+  it.each(["A.", "x1"])("menerima nama yang punya minimal satu huruf: %s", (s) =>
+    expect(ok(s)).toBe(true),
+  );
+});
+
+describe("POLA_TANPA_KARAKTER_TERSEMBUNYI: tambahan (review 2.9 C11)", () => {
+  it.each(["a\u2028b", "a\u2029b", "a\udc00b", "a\ud800b", "\u115F", "\u1160", "\u3164", "\uFFA0", "\u2800"])(
+    "menolak karakter tersembunyi tambahan %j",
+    (s) => expect(POLA_TANPA_KARAKTER_TERSEMBUNYI.test(s)).toBe(false),
+  );
+  it.each(["👍", "❤️", "👍🏽", "Halo"])("tetap menerima emoji dan teks biasa %j", (s) =>
+    expect(POLA_TANPA_KARAKTER_TERSEMBUNYI.test(s)).toBe(true),
+  );
+});
+
+describe("teksTampil (review 2.9 C11, C12)", () => {
+  const skema = teksTampil(20, "teks");
+  const ok = (s: string) => skema.safeParse(s).success;
+
+  it("menerima teks Indonesia, aksen, dan emoji", () => {
+    for (const s of ["Halo semuanya", "José", "Pertemuan 5 — IoT", "👍", "e\u0301\u0302\u0303"]) {
+      expect(ok(s)).toBe(true);
+    }
+  });
+  it("menolak lebih dari maks karakter", () => expect(ok("a".repeat(21))).toBe(false));
+  it("menerima tepat maks karakter", () => expect(ok("a".repeat(20))).toBe(true));
+  it("menolak tumpukan 4 tanda kombinasi atau lebih (Zalgo)", () => {
+    expect(ok("e\u0301\u0302\u0303\u0304")).toBe(false);
+    expect(ok("a" + "\u0336".repeat(10))).toBe(false);
+  });
+  it("menolak teks hanya spasi atau hanya huruf kosong", () => {
+    expect(ok("   ")).toBe(false);
+    expect(ok("")).toBe(false);
+    expect(ok("\u3164\u3164")).toBe(false);
+  });
+  it("menolak karakter tersembunyi", () => {
+    expect(ok("a\nb")).toBe(false);
+    expect(ok("a\u200Bb")).toBe(false);
+  });
+  it("menolak string 1 MB dengan cepat tanpa menjalankan regex", () => {
+    const t0 = performance.now();
+    expect(ok("a".repeat(1_000_000))).toBe(false);
+    expect(ok("\u0301".repeat(1_000_000))).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(1000);
   });
 });
