@@ -218,6 +218,21 @@ menjadi `tidak_diketahui` sampai dikalibrasi dengan HP asli di Fase 5.
    (0,5 tepat di ambang, 1 bila jauh).
 4. `tidak_diketahui`: `confidence = 0,5 + 0,5 × jarak kelas terdekat dari lolos`.
 
+### Pembentukan pesan telemetri (`PipelineEdge`, `packages/shared/src/edge/pipeline.ts`)
+
+Setiap jendela yang selesai menghasilkan satu pesan telemetri, dengan aturan (disetujui di tugas 2.8):
+
+- `steps = 0` bila aktivitas `lompat` atau `tidak_diketahui`, karena pada lompatan atau HP
+  dikocok detektor langkah menghitung banyak langkah palsu. Detektor tetap memproses setiap
+  jendela supaya keadaannya tidak terputus.
+- `seq` naik 1 setiap pesan dan **tidak** kembali ke 0 saat pipeline di-reset (sensor berhenti
+  atau layar mati), supaya server tidak salah membaca pesan hilang atau pesan ganda.
+- `ts` = akhir jendela dalam ms epoch.
+- Angka dipotong (clamp) ke batas skema, lalu dibulatkan: `confidence`, `mag_*`, `peak_g`,
+  `min_g` 2 desimal, `dom_freq_hz` 1 desimal. Klasifikasi tetap memakai angka presisi.
+- `skor` tiap kelas dan `langkah_terdeteksi` (sebelum aturan `steps = 0`) hanya untuk tampilan
+  edukatif di HP dan **tidak dikirim**.
+
 Pengembangan lanjutan (di luar
 MVP): mengganti aturan dengan model ML kecil (mis. k-NN) yang dilatih dari data kelas yang
 diekspor.

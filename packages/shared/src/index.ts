@@ -8,3 +8,4 @@ export * from "./edge/fitur.js";
 export * from "./edge/langkah.js";
 export * from "./edge/lompatan.js";
 export * from "./edge/klasifikasi.js";
+export * from "./edge/pipeline.js";
