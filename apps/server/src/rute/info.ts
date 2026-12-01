@@ -8,7 +8,7 @@ import type { InfoJawaban } from "@iot/shared";
 export interface OpsiRuteInfo {
   urlPublik: string | null;
   jam: () => number;
-  /** judul sesi yang sedang aktif, atau null (diisi dari database mulai tugas 3.1) */
+  /** judul sesi aktif yang paling baru dibuat, atau null bila tidak ada */
   judulSesiAktif: () => string | null;
 }
 

@@ -1,0 +1,281 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import {
+  bacaMigrasi,
+  bukaBasisData,
+  hapusSesiKedaluwarsa,
+  jalankanMigrasi,
+  type BasisData,
+  type Migrasi,
+} from "./basisdata.js";
+
+const folderSementara: string[] = [];
+const dbTerbuka: BasisData[] = [];
+
+function buatFolder(): string {
+  const f = mkdtempSync(join(tmpdir(), "iot-db-"));
+  folderSementara.push(f);
+  return f;
+}
+function buka(lokasi: string): BasisData {
+  const db = bukaBasisData(lokasi);
+  dbTerbuka.push(db);
+  return db;
+}
+function dbKosong(): BasisData {
+  const db = new Database(":memory:");
+  dbTerbuka.push(db);
+  return db;
+}
+
+afterEach(() => {
+  for (const db of dbTerbuka.splice(0)) if (db.open) db.close();
+  for (const f of folderSementara.splice(0)) rmSync(f, { recursive: true, force: true });
+});
+
+const namaTabel = (db: BasisData): string[] =>
+  (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as {
+    name: string;
+  }[]).map((r) => r.name);
+
+describe("migrasi 001_awal.sql", () => {
+  it("membuat enam tabel dan empat indeks", () => {
+    const db = buka(":memory:");
+    expect(namaTabel(db)).toEqual(
+      ["hasil_tantangan", "jendela_aktivitas", "perangkat", "peristiwa", "sesi", "tantangan"],
+    );
+    const indeks = (db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%' ORDER BY name").all() as {
+      name: string;
+    }[]).map((r) => r.name);
+    expect(indeks).toEqual([
+      "idx_jendela_perangkat_waktu",
+      "idx_jendela_sesi_waktu",
+      "idx_peristiwa_sesi_waktu",
+      "idx_tantangan_sesi",
+    ]);
+  });
+});
+
+describe("bacaMigrasi", () => {
+  it("membaca migrasi bawaan dimulai dari nomor 1", () => {
+    const daftar = bacaMigrasi();
+    expect(daftar.length).toBeGreaterThanOrEqual(1);
+    expect(daftar[0]!.nomor).toBe(1);
+    expect(daftar[0]!.nama).toBe("001_awal.sql");
+  });
+  it("mengurutkan berdasarkan nomor dan mengabaikan berkas yang bukan migrasi", () => {
+    const f = buatFolder();
+    writeFileSync(join(f, "002_b.sql"), "SELECT 2;");
+    writeFileSync(join(f, "001_a.sql"), "SELECT 1;");
+    writeFileSync(join(f, "catatan.txt"), "bukan migrasi");
+    writeFileSync(join(f, "1_salah.sql"), "SELECT 0;");
+    const daftar = bacaMigrasi(f);
+    expect(daftar.map((m) => m.nomor)).toEqual([1, 2]);
+    expect(daftar[0]!.sql).toBe("SELECT 1;");
+  });
+  it("folder kosong menghasilkan daftar kosong", () => {
+    expect(bacaMigrasi(buatFolder())).toEqual([]);
+  });
+  it("menolak nomor yang tidak mulai dari 001", () => {
+    const f = buatFolder();
+    writeFileSync(join(f, "002_b.sql"), "SELECT 2;");
+    expect(() => bacaMigrasi(f)).toThrow(/berurutan/);
+  });
+  it("menolak nomor yang punya celah", () => {
+    const f = buatFolder();
+    writeFileSync(join(f, "001_a.sql"), "SELECT 1;");
+    writeFileSync(join(f, "003_c.sql"), "SELECT 3;");
+    expect(() => bacaMigrasi(f)).toThrow(/003_c\.sql/);
+  });
+  it("menolak nomor ganda", () => {
+    const f = buatFolder();
+    writeFileSync(join(f, "001_a.sql"), "SELECT 1;");
+    writeFileSync(join(f, "001_b.sql"), "SELECT 1;");
+    expect(() => bacaMigrasi(f)).toThrow(/berurutan/);
+  });
+});
+
+describe("jalankanMigrasi", () => {
+  const m1: Migrasi = { nomor: 1, nama: "001_a.sql", sql: "CREATE TABLE a (x INTEGER);" };
+  const m2: Migrasi = { nomor: 2, nama: "002_b.sql", sql: "CREATE TABLE b (x INTEGER);" };
+
+  it("menjalankan semua migrasi pada DB baru dan menaikkan user_version", () => {
+    const db = dbKosong();
+    expect(jalankanMigrasi(db, [m1, m2])).toEqual(["001_a.sql", "002_b.sql"]);
+    expect(db.pragma("user_version", { simple: true })).toBe(2);
+    expect(namaTabel(db)).toEqual(["a", "b"]);
+  });
+  it("menjalankan tiap file hanya sekali (panggilan kedua tidak melakukan apa-apa)", () => {
+    const db = dbKosong();
+    jalankanMigrasi(db, [m1]);
+    expect(jalankanMigrasi(db, [m1])).toEqual([]);
+  });
+  it("hanya menjalankan migrasi baru ketika kode bertambah", () => {
+    const db = dbKosong();
+    jalankanMigrasi(db, [m1]);
+    expect(jalankanMigrasi(db, [m1, m2])).toEqual(["002_b.sql"]);
+    expect(db.pragma("user_version", { simple: true })).toBe(2);
+  });
+  it("daftar kosong pada DB baru tidak mengubah apa pun", () => {
+    const db = dbKosong();
+    expect(jalankanMigrasi(db, [])).toEqual([]);
+    expect(db.pragma("user_version", { simple: true })).toBe(0);
+  });
+  it("migrasi yang gagal di tengah dibatalkan seluruhnya dan versi tidak naik", () => {
+    const db = dbKosong();
+    const rusak: Migrasi = {
+      nomor: 1,
+      nama: "001_rusak.sql",
+      sql: "CREATE TABLE setengah (x INTEGER); INSERT INTO tidak_ada VALUES (1);",
+    };
+    expect(() => jalankanMigrasi(db, [rusak])).toThrow();
+    expect(namaTabel(db)).toEqual([]);
+    expect(db.pragma("user_version", { simple: true })).toBe(0);
+  });
+  it("migrasi kedua yang gagal tidak membatalkan migrasi pertama yang sudah sukses", () => {
+    const db = dbKosong();
+    const rusak: Migrasi = { nomor: 2, nama: "002_rusak.sql", sql: "CREATE TABLE c (x); BUKAN SQL;" };
+    expect(() => jalankanMigrasi(db, [m1, rusak])).toThrow();
+    expect(namaTabel(db)).toEqual(["a"]);
+    expect(db.pragma("user_version", { simple: true })).toBe(1);
+  });
+  it("menolak DB yang versinya lebih baru daripada kode", () => {
+    const db = dbKosong();
+    db.pragma("user_version = 5");
+    expect(() => jalankanMigrasi(db, [m1, m2])).toThrow(/lebih baru/);
+    expect(namaTabel(db)).toEqual([]);
+  });
+});
+
+describe("bukaBasisData", () => {
+  it("mengaktifkan foreign_keys dan mengatur busy_timeout", () => {
+    const db = buka(":memory:");
+    expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
+    expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
+    expect(db.pragma("user_version", { simple: true })).toBe(bacaMigrasi().length);
+  });
+  it("DB di memori tidak memakai mode WAL", () => {
+    const db = buka(":memory:");
+    expect(db.pragma("journal_mode", { simple: true })).toBe("memory");
+  });
+  it("DB berkas memakai mode WAL dan membuat folder induk yang belum ada", () => {
+    const f = buatFolder();
+    const lokasi = join(f, "dalam", "lagi", "data.db");
+    const db = buka(lokasi);
+    expect(existsSync(lokasi)).toBe(true);
+    expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
+    expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
+  });
+  it("membuka ulang berkas yang sama tidak menjalankan migrasi lagi dan data tetap ada", () => {
+    const f = buatFolder();
+    const lokasi = join(f, "data.db");
+    const db1 = buka(lokasi);
+    db1.prepare("INSERT INTO sesi (id, kode, judul, dibuat_pada) VALUES ('s1','ABC123','Kelas',1)").run();
+    db1.close();
+    const db2 = buka(lokasi);
+    expect((db2.prepare("SELECT COUNT(*) AS n FROM sesi").get() as { n: number }).n).toBe(1);
+  });
+  it("menolak berkas DB yang versinya lebih baru dan tidak meninggalkan koneksi terbuka", () => {
+    const f = buatFolder();
+    const lokasi = join(f, "baru.db");
+    const luar = new Database(lokasi);
+    luar.pragma("user_version = 99");
+    luar.close();
+    expect(() => bukaBasisData(lokasi)).toThrow(/lebih baru/);
+    // bila koneksi bocor, di Windows berkas ini akan terkunci dan tidak bisa dihapus
+    rmSync(lokasi, { force: true });
+    expect(existsSync(lokasi)).toBe(false);
+  });
+  it("menutup koneksi ketika lokasi tidak bisa dibuat", () => {
+    const f = buatFolder();
+    const berkas = join(f, "berkas.txt");
+    writeFileSync(berkas, "x");
+    // folder induk berupa berkas -> mkdir gagal
+    expect(() => bukaBasisData(join(berkas, "data.db"))).toThrow();
+  });
+});
+
+describe("hapusSesiKedaluwarsa", () => {
+  const HARI = 86_400_000;
+  const SEKARANG = 100 * HARI;
+
+  function sesi(db: BasisData, id: string, status: "aktif" | "selesai", selesai: number | null) {
+    db.prepare("INSERT INTO sesi (id, kode, judul, status, dibuat_pada, selesai_pada) VALUES (?,?,?,?,?,?)").run(
+      id,
+      id.toUpperCase().padEnd(6, "X"),
+      "J",
+      status,
+      1,
+      selesai,
+    );
+  }
+  const ada = (db: BasisData, id: string) =>
+    (db.prepare("SELECT COUNT(*) AS n FROM sesi WHERE id = ?").get(id) as { n: number }).n === 1;
+
+  it("tidak menghapus apa pun pada DB kosong", () => {
+    expect(hapusSesiKedaluwarsa(buka(":memory:"), SEKARANG, 30)).toBe(0);
+  });
+  it("menghapus sesi selesai yang lebih tua dari batas, menyimpan yang lebih baru", () => {
+    const db = buka(":memory:");
+    sesi(db, "lama", "selesai", SEKARANG - 31 * HARI);
+    sesi(db, "baru", "selesai", SEKARANG - 29 * HARI);
+    expect(hapusSesiKedaluwarsa(db, SEKARANG, 30)).toBe(1);
+    expect(ada(db, "lama")).toBe(false);
+    expect(ada(db, "baru")).toBe(true);
+  });
+  it("batas tepat: selesai persis di garis tidak dihapus, 1 ms lebih lama dihapus", () => {
+    const db = buka(":memory:");
+    sesi(db, "tepat", "selesai", SEKARANG - 30 * HARI);
+    sesi(db, "lewat", "selesai", SEKARANG - 30 * HARI - 1);
+    sesi(db, "belum", "selesai", SEKARANG - 30 * HARI + 1);
+    expect(hapusSesiKedaluwarsa(db, SEKARANG, 30)).toBe(1);
+    expect(ada(db, "tepat")).toBe(true);
+    expect(ada(db, "lewat")).toBe(false);
+    expect(ada(db, "belum")).toBe(true);
+  });
+  it("tidak pernah menghapus sesi aktif, seberapa tua pun", () => {
+    const db = buka(":memory:");
+    sesi(db, "aktiflama", "aktif", null);
+    sesi(db, "aktifaneh", "aktif", 1); // selesai_pada terisi walau aktif: tetap aman
+    expect(hapusSesiKedaluwarsa(db, SEKARANG, 1)).toBe(0);
+    expect(ada(db, "aktiflama")).toBe(true);
+    expect(ada(db, "aktifaneh")).toBe(true);
+  });
+  it("hari = 0 menghapus semua sesi selesai yang berakhir sebelum sekarang", () => {
+    const db = buka(":memory:");
+    sesi(db, "a", "selesai", SEKARANG - 1);
+    sesi(db, "b", "selesai", SEKARANG);
+    expect(hapusSesiKedaluwarsa(db, SEKARANG, 0)).toBe(1);
+    expect(ada(db, "b")).toBe(true);
+  });
+  it("ikut menghapus perangkat, jendela, peristiwa, tantangan, dan hasil (CASCADE)", () => {
+    const db = buka(":memory:");
+    sesi(db, "lama", "selesai", 1);
+    sesi(db, "baru", "aktif", null);
+    for (const sid of ["lama", "baru"]) {
+      db.prepare(
+        "INSERT INTO perangkat (id, sesi_id, nama_panggilan, jenis, platform, token_hash, bergabung_pada) VALUES (?,?,?,?,?,?,?)",
+      ).run(`p-${sid}`, sid, "Budi", "hp", "android", "h", 1);
+      db.prepare(
+        `INSERT INTO jendela_aktivitas (sesi_id, perangkat_id, seq, ts_perangkat, diterima_pada, aktivitas, keyakinan,
+          langkah, lompatan, mag_rata, mag_std, frek_dominan, puncak_g, min_g, bytes_mentah, bytes_terkirim)
+         VALUES (?,?,1,1,1,'diam',1,0,0,1,0,0,1,1,0,0)`,
+      ).run(sid, `p-${sid}`);
+      db.prepare("INSERT INTO peristiwa (sesi_id, perangkat_id, waktu, jenis) VALUES (?,?,1,'gabung')").run(sid, `p-${sid}`);
+      db.prepare("INSERT INTO tantangan (id, sesi_id, jenis, target, mulai_pada, berakhir_pada) VALUES (?,?,?,?,1,2)").run(
+        `t-${sid}`,
+        sid,
+        "lompat_n",
+        10,
+      );
+      db.prepare("INSERT INTO hasil_tantangan (tantangan_id, perangkat_id) VALUES (?,?)").run(`t-${sid}`, `p-${sid}`);
+    }
+    expect(hapusSesiKedaluwarsa(db, SEKARANG, 30)).toBe(1);
+    for (const tabel of ["perangkat", "jendela_aktivitas", "peristiwa", "tantangan", "hasil_tantangan"]) {
+      expect((db.prepare(`SELECT COUNT(*) AS n FROM ${tabel}`).get() as { n: number }).n).toBe(1);
+    }
+  });
+});

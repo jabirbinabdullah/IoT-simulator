@@ -7,6 +7,7 @@ import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
 } from "fastify";
+import type { Repositori } from "./db/repositori.js";
 import type { Konfigurasi } from "./konfigurasi.js";
 import { ruteInfo } from "./rute/info.js";
 
@@ -34,6 +35,8 @@ export const OPSI_LOGGER = {
 
 export interface OpsiAplikasi {
   konfigurasi: Konfigurasi;
+  /** akses database (tes memakai database ":memory:") */
+  repo: Repositori;
   /** sumber waktu (ms epoch); bisa diganti di tes */
   jam?: () => number;
   /** false = tanpa log (bawaan untuk tes) */
@@ -61,7 +64,7 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
   ruteInfo(app, {
     urlPublik: opsi.konfigurasi.urlPublik,
     jam,
-    judulSesiAktif: () => null,
+    judulSesiAktif: () => opsi.repo.sesiAktifTerbaru()?.judul ?? null,
   });
 
   return app;

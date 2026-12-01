@@ -1,0 +1,250 @@
+/**
+ * Repositori: semua query ke SQLite ada di sini, sebagai prepared statement yang disiapkan
+ * sekali saat server menyala. Tidak ada SQL yang disusun dari string masukan.
+ *
+ * Nama kolom sama dengan docs/skema-database.md (bahasa Indonesia, snake_case), supaya mudah
+ * dicocokkan saat mahasiswa membuka database dengan DB Browser for SQLite.
+ *
+ * Query untuk tantangan (tugas 3.8) serta riwayat/ekspor (3.9) ditambahkan di tugasnya masing-masing.
+ */
+import type { Aktivitas } from "@iot/shared";
+import type { BasisData } from "./basisdata.js";
+
+// ---------------------------------------------------------------------------
+// Tipe baris
+// ---------------------------------------------------------------------------
+
+export type StatusSesi = "aktif" | "selesai";
+export type JenisPerangkat = "hp" | "virtual";
+export type PlatformPerangkat = "android" | "ios" | "lainnya" | "sim";
+export type StatusPerangkat = "online" | "offline" | "latar";
+
+export const JENIS_PERISTIWA = [
+  "gabung",
+  "online",
+  "offline",
+  "latar",
+  "dikeluarkan",
+  "tolak_acl",
+  "tolak_skema",
+  "tolak_rate",
+  "tolak_auth",
+  "tantangan_mulai",
+  "tantangan_selesai",
+  "perintah",
+  "sesi_berakhir",
+] as const;
+export type JenisPeristiwa = (typeof JENIS_PERISTIWA)[number];
+
+export interface BarisSesi {
+  id: string;
+  kode: string;
+  judul: string;
+  status: StatusSesi;
+  dibuat_pada: number;
+  selesai_pada: number | null;
+}
+
+export interface BarisPerangkat {
+  id: string;
+  sesi_id: string;
+  nama_panggilan: string;
+  jenis: JenisPerangkat;
+  platform: PlatformPerangkat;
+  token_hash: string;
+  bergabung_pada: number;
+  terakhir_terlihat: number | null;
+  status: StatusPerangkat;
+  dicabut_pada: number | null;
+}
+
+export type PerangkatBaru = Pick<
+  BarisPerangkat,
+  "id" | "sesi_id" | "nama_panggilan" | "jenis" | "platform" | "token_hash" | "bergabung_pada"
+>;
+
+export interface BarisJendela {
+  sesi_id: string;
+  perangkat_id: string;
+  seq: number;
+  ts_perangkat: number;
+  diterima_pada: number;
+  aktivitas: Aktivitas;
+  keyakinan: number;
+  langkah: number;
+  lompatan: number;
+  mag_rata: number;
+  mag_std: number;
+  frek_dominan: number;
+  puncak_g: number;
+  min_g: number;
+  baterai: number | null;
+  bytes_mentah: number;
+  bytes_terkirim: number;
+  latensi_ms: number | null;
+}
+
+export interface PeristiwaBaru {
+  sesi_id: string;
+  perangkat_id: string | null;
+  waktu: number;
+  jenis: JenisPeristiwa;
+  /**
+   * Detail kecil tanpa data pribadi dan tanpa nilai masukan (B2): hanya kode galat,
+   * path field, atau angka. Disimpan sebagai JSON.
+   */
+  detail?: Record<string, string | number | boolean | null> | null;
+}
+
+export interface BarisPeristiwa {
+  id: number;
+  sesi_id: string;
+  perangkat_id: string | null;
+  waktu: number;
+  jenis: JenisPeristiwa;
+  detail: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Repositori
+// ---------------------------------------------------------------------------
+
+export function buatRepositori(db: BasisData) {
+  const s = {
+    // sesi
+    buatSesi: db.prepare<[string, string, string, number]>(
+      "INSERT INTO sesi (id, kode, judul, dibuat_pada) VALUES (?, ?, ?, ?)",
+    ),
+    ambilSesi: db.prepare<[string], BarisSesi>("SELECT * FROM sesi WHERE id = ?"),
+    ambilSesiAktifMenurutKode: db.prepare<[string], BarisSesi>(
+      "SELECT * FROM sesi WHERE kode = ? AND status = 'aktif'",
+    ),
+    sesiAktifTerbaru: db.prepare<[], BarisSesi>(
+      "SELECT * FROM sesi WHERE status = 'aktif' ORDER BY dibuat_pada DESC, rowid DESC LIMIT 1",
+    ),
+    daftarSesi: db.prepare<[], BarisSesi>(
+      "SELECT * FROM sesi ORDER BY dibuat_pada DESC, rowid DESC",
+    ),
+    kodeDipakai: db.prepare<[string], { ada: number }>(
+      "SELECT 1 AS ada FROM sesi WHERE kode = ?",
+    ),
+    akhiriSesi: db.prepare<[number, string]>(
+      "UPDATE sesi SET status = 'selesai', selesai_pada = ? WHERE id = ? AND status = 'aktif'",
+    ),
+    hapusSesi: db.prepare<[string]>("DELETE FROM sesi WHERE id = ?"),
+
+    // perangkat
+    tambahPerangkat: db.prepare<[PerangkatBaru]>(
+      `INSERT INTO perangkat (id, sesi_id, nama_panggilan, jenis, platform, token_hash, bergabung_pada)
+       VALUES (@id, @sesi_id, @nama_panggilan, @jenis, @platform, @token_hash, @bergabung_pada)`,
+    ),
+    ambilPerangkat: db.prepare<[string], BarisPerangkat>("SELECT * FROM perangkat WHERE id = ?"),
+    daftarPerangkatSesi: db.prepare<[string], BarisPerangkat>(
+      "SELECT * FROM perangkat WHERE sesi_id = ? ORDER BY bergabung_pada, rowid",
+    ),
+    hitungPerangkat: db.prepare<[string, JenisPerangkat], { jumlah: number }>(
+      "SELECT COUNT(*) AS jumlah FROM perangkat WHERE sesi_id = ? AND jenis = ?",
+    ),
+    namaDiSesi: db.prepare<[string], { nama_panggilan: string }>(
+      "SELECT nama_panggilan FROM perangkat WHERE sesi_id = ?",
+    ),
+    perbaruiStatusPerangkat: db.prepare<[StatusPerangkat, number, string]>(
+      "UPDATE perangkat SET status = ?, terakhir_terlihat = ? WHERE id = ?",
+    ),
+    perbaruiTerakhirTerlihat: db.prepare<[number, string]>(
+      "UPDATE perangkat SET terakhir_terlihat = ? WHERE id = ?",
+    ),
+    cabutPerangkat: db.prepare<[number, string]>(
+      "UPDATE perangkat SET dicabut_pada = ?, status = 'offline' WHERE id = ? AND dicabut_pada IS NULL",
+    ),
+    gantiNama: db.prepare<[string, string]>(
+      "UPDATE perangkat SET nama_panggilan = ? WHERE id = ?",
+    ),
+
+    // jendela_aktivitas
+    sisipkanJendela: db.prepare<[BarisJendela]>(
+      `INSERT INTO jendela_aktivitas (
+         sesi_id, perangkat_id, seq, ts_perangkat, diterima_pada, aktivitas, keyakinan,
+         langkah, lompatan, mag_rata, mag_std, frek_dominan, puncak_g, min_g, baterai,
+         bytes_mentah, bytes_terkirim, latensi_ms)
+       VALUES (
+         @sesi_id, @perangkat_id, @seq, @ts_perangkat, @diterima_pada, @aktivitas, @keyakinan,
+         @langkah, @lompatan, @mag_rata, @mag_std, @frek_dominan, @puncak_g, @min_g, @baterai,
+         @bytes_mentah, @bytes_terkirim, @latensi_ms)`,
+    ),
+
+    // peristiwa
+    catatPeristiwa: db.prepare<
+      [{ sesi_id: string; perangkat_id: string | null; waktu: number; jenis: string; detail: string | null }]
+    >(
+      `INSERT INTO peristiwa (sesi_id, perangkat_id, waktu, jenis, detail)
+       VALUES (@sesi_id, @perangkat_id, @waktu, @jenis, @detail)`,
+    ),
+    peristiwaTerbaru: db.prepare<[string, number], BarisPeristiwa>(
+      "SELECT * FROM peristiwa WHERE sesi_id = ? ORDER BY waktu DESC, id DESC LIMIT ?",
+    ),
+  };
+
+  /** Banyak jendela dalam SATU transaksi (penulisan batch tiap 1 dtk, ADR-005). */
+  const sisipkanBanyakJendela = db.transaction((daftar: readonly BarisJendela[]) => {
+    for (const j of daftar) s.sisipkanJendela.run(j);
+    return daftar.length;
+  });
+
+  return {
+    // --- sesi ---
+    buatSesi(sesi: Pick<BarisSesi, "id" | "kode" | "judul" | "dibuat_pada">): void {
+      s.buatSesi.run(sesi.id, sesi.kode, sesi.judul, sesi.dibuat_pada);
+    },
+    ambilSesi: (id: string): BarisSesi | undefined => s.ambilSesi.get(id),
+    /** Hanya sesi berstatus aktif; kode sesi yang sudah selesai tidak bisa dipakai bergabung. */
+    ambilSesiAktifMenurutKode: (kode: string): BarisSesi | undefined =>
+      s.ambilSesiAktifMenurutKode.get(kode),
+    sesiAktifTerbaru: (): BarisSesi | undefined => s.sesiAktifTerbaru.get(),
+    daftarSesi: (): BarisSesi[] => s.daftarSesi.all(),
+    /** Kode join unik di seluruh tabel (juga sesi yang sudah selesai), sesuai UNIQUE di DDL. */
+    kodeDipakai: (kode: string): boolean => s.kodeDipakai.get(kode) !== undefined,
+    /** true bila sesi tadinya aktif dan sekarang selesai. */
+    akhiriSesi: (id: string, waktu: number): boolean => s.akhiriSesi.run(waktu, id).changes === 1,
+    /** Hapus sesi beserta seluruh datanya (CASCADE). true bila ada yang dihapus. */
+    hapusSesi: (id: string): boolean => s.hapusSesi.run(id).changes === 1,
+
+    // --- perangkat ---
+    tambahPerangkat(p: PerangkatBaru): void {
+      s.tambahPerangkat.run(p);
+    },
+    ambilPerangkat: (id: string): BarisPerangkat | undefined => s.ambilPerangkat.get(id),
+    daftarPerangkatSesi: (sesiId: string): BarisPerangkat[] => s.daftarPerangkatSesi.all(sesiId),
+    /** Termasuk perangkat yang sudah dikeluarkan, supaya batas per sesi tak bisa diakali. */
+    hitungPerangkat: (sesiId: string, jenis: JenisPerangkat): number =>
+      s.hitungPerangkat.get(sesiId, jenis)?.jumlah ?? 0,
+    namaDiSesi: (sesiId: string): string[] => s.namaDiSesi.all(sesiId).map((r) => r.nama_panggilan),
+    perbaruiStatusPerangkat: (id: string, status: StatusPerangkat, waktu: number): boolean =>
+      s.perbaruiStatusPerangkat.run(status, waktu, id).changes === 1,
+    perbaruiTerakhirTerlihat: (id: string, waktu: number): boolean =>
+      s.perbaruiTerakhirTerlihat.run(waktu, id).changes === 1,
+    /** Cabut token (dikeluarkan dosen). true hanya pada pencabutan pertama. */
+    cabutPerangkat: (id: string, waktu: number): boolean =>
+      s.cabutPerangkat.run(waktu, id).changes === 1,
+    gantiNama: (id: string, nama: string): boolean => s.gantiNama.run(nama, id).changes === 1,
+
+    // --- jendela_aktivitas ---
+    sisipkanBanyakJendela: (daftar: readonly BarisJendela[]): number =>
+      daftar.length === 0 ? 0 : sisipkanBanyakJendela(daftar),
+
+    // --- peristiwa ---
+    catatPeristiwa(p: PeristiwaBaru): void {
+      s.catatPeristiwa.run({
+        sesi_id: p.sesi_id,
+        perangkat_id: p.perangkat_id,
+        waktu: p.waktu,
+        jenis: p.jenis,
+        detail: p.detail == null ? null : JSON.stringify(p.detail),
+      });
+    },
+    peristiwaTerbaru: (sesiId: string, batas: number): BarisPeristiwa[] =>
+      s.peristiwaTerbaru.all(sesiId, batas),
+  };
+}
+
+export type Repositori = ReturnType<typeof buatRepositori>;

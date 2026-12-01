@@ -1,0 +1,435 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { bukaBasisData, type BasisData } from "./basisdata.js";
+import {
+  buatRepositori,
+  JENIS_PERISTIWA,
+  type BarisJendela,
+  type JenisPeristiwa,
+  type PerangkatBaru,
+  type Repositori,
+} from "./repositori.js";
+
+let db: BasisData;
+let repo: Repositori;
+
+beforeEach(() => {
+  db = bukaBasisData(":memory:");
+  repo = buatRepositori(db);
+});
+afterEach(() => {
+  db.close();
+});
+
+const sesiBaru = (id = "sesi0001", kode = "ABC123", judul = "Kelas IoT", dibuat = 1000) => ({
+  id,
+  kode,
+  judul,
+  dibuat_pada: dibuat,
+});
+const perangkatBaru = (o: Partial<PerangkatBaru> = {}): PerangkatBaru => ({
+  id: "perang0001",
+  sesi_id: "sesi0001",
+  nama_panggilan: "Budi",
+  jenis: "hp",
+  platform: "android",
+  token_hash: "hash",
+  bergabung_pada: 2000,
+  ...o,
+});
+const jendela = (o: Partial<BarisJendela> = {}): BarisJendela => ({
+  sesi_id: "sesi0001",
+  perangkat_id: "perang0001",
+  seq: 1,
+  ts_perangkat: 10,
+  diterima_pada: 11,
+  aktivitas: "diam",
+  keyakinan: 0.9,
+  langkah: 0,
+  lompatan: 0,
+  mag_rata: 9.81,
+  mag_std: 0.1,
+  frek_dominan: 0,
+  puncak_g: 1,
+  min_g: 1,
+  baterai: 0.5,
+  bytes_mentah: 0,
+  bytes_terkirim: 100,
+  latensi_ms: 20,
+  ...o,
+});
+const siapkan = () => {
+  repo.buatSesi(sesiBaru());
+  repo.tambahPerangkat(perangkatBaru());
+};
+const jumlah = (tabel: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${tabel}`).get() as { n: number }).n;
+
+describe("repositori: sesi", () => {
+  it("membuat lalu mengambil sesi dengan status aktif", () => {
+    repo.buatSesi(sesiBaru());
+    expect(repo.ambilSesi("sesi0001")).toEqual({
+      id: "sesi0001",
+      kode: "ABC123",
+      judul: "Kelas IoT",
+      status: "aktif",
+      dibuat_pada: 1000,
+      selesai_pada: null,
+    });
+  });
+  it("mengambil sesi yang tidak ada menghasilkan undefined", () => {
+    expect(repo.ambilSesi("tidakada")).toBeUndefined();
+  });
+  it("ambilSesiAktifMenurutKode menemukan sesi aktif", () => {
+    repo.buatSesi(sesiBaru());
+    expect(repo.ambilSesiAktifMenurutKode("ABC123")?.id).toBe("sesi0001");
+    expect(repo.ambilSesiAktifMenurutKode("ZZZZZZ")).toBeUndefined();
+  });
+  it("ambilSesiAktifMenurutKode tidak mengembalikan sesi yang sudah selesai", () => {
+    repo.buatSesi(sesiBaru());
+    repo.akhiriSesi("sesi0001", 5000);
+    expect(repo.ambilSesiAktifMenurutKode("ABC123")).toBeUndefined();
+  });
+  it("sesiAktifTerbaru kosong bila tidak ada sesi", () => {
+    expect(repo.sesiAktifTerbaru()).toBeUndefined();
+  });
+  it("sesiAktifTerbaru memilih yang dibuat paling baru dan melewati sesi selesai", () => {
+    repo.buatSesi(sesiBaru("a", "AAAAAA", "A", 100));
+    repo.buatSesi(sesiBaru("b", "BBBBBB", "B", 200));
+    repo.buatSesi(sesiBaru("c", "CCCCCC", "C", 300));
+    repo.akhiriSesi("c", 400);
+    expect(repo.sesiAktifTerbaru()?.id).toBe("b");
+  });
+  it("sesiAktifTerbaru dengan waktu dibuat sama memilih yang dimasukkan terakhir", () => {
+    repo.buatSesi(sesiBaru("a", "AAAAAA", "A", 100));
+    repo.buatSesi(sesiBaru("b", "BBBBBB", "B", 100));
+    expect(repo.sesiAktifTerbaru()?.id).toBe("b");
+  });
+  it("daftarSesi urut dari yang terbaru dan termasuk sesi selesai", () => {
+    repo.buatSesi(sesiBaru("a", "AAAAAA", "A", 100));
+    repo.buatSesi(sesiBaru("b", "BBBBBB", "B", 300));
+    repo.buatSesi(sesiBaru("c", "CCCCCC", "C", 200));
+    repo.akhiriSesi("a", 500);
+    expect(repo.daftarSesi().map((s) => s.id)).toEqual(["b", "c", "a"]);
+  });
+  it("daftarSesi kosong pada DB baru", () => {
+    expect(repo.daftarSesi()).toEqual([]);
+  });
+  it("kodeDipakai true untuk sesi aktif maupun selesai, false untuk kode baru", () => {
+    repo.buatSesi(sesiBaru());
+    expect(repo.kodeDipakai("ABC123")).toBe(true);
+    repo.akhiriSesi("sesi0001", 1);
+    expect(repo.kodeDipakai("ABC123")).toBe(true);
+    expect(repo.kodeDipakai("QQQQQQ")).toBe(false);
+  });
+  it("akhiriSesi hanya berhasil sekali dan mengisi selesai_pada", () => {
+    repo.buatSesi(sesiBaru());
+    expect(repo.akhiriSesi("sesi0001", 5000)).toBe(true);
+    expect(repo.akhiriSesi("sesi0001", 9000)).toBe(false);
+    const s = repo.ambilSesi("sesi0001")!;
+    expect(s.status).toBe("selesai");
+    expect(s.selesai_pada).toBe(5000);
+  });
+  it("akhiriSesi pada sesi yang tidak ada menghasilkan false", () => {
+    expect(repo.akhiriSesi("tidakada", 1)).toBe(false);
+  });
+  it("hapusSesi menghapus sesi dan seluruh datanya (CASCADE), false bila tidak ada", () => {
+    siapkan();
+    repo.sisipkanBanyakJendela([jendela()]);
+    repo.catatPeristiwa({ sesi_id: "sesi0001", perangkat_id: "perang0001", waktu: 1, jenis: "gabung" });
+    db.prepare("INSERT INTO tantangan (id, sesi_id, jenis, target, mulai_pada, berakhir_pada) VALUES ('t1','sesi0001','lompat_n',5,1,2)").run();
+    db.prepare("INSERT INTO hasil_tantangan (tantangan_id, perangkat_id) VALUES ('t1','perang0001')").run();
+    expect(repo.hapusSesi("sesi0001")).toBe(true);
+    for (const t of ["sesi", "perangkat", "jendela_aktivitas", "peristiwa", "tantangan", "hasil_tantangan"]) {
+      expect(jumlah(t)).toBe(0);
+    }
+    expect(repo.hapusSesi("sesi0001")).toBe(false);
+  });
+  it("hapusSesi tidak menyentuh sesi lain", () => {
+    siapkan();
+    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    repo.hapusSesi("lain");
+    expect(repo.ambilSesi("sesi0001")).toBeDefined();
+    expect(jumlah("perangkat")).toBe(1);
+  });
+});
+
+describe("repositori: perangkat", () => {
+  beforeEach(() => repo.buatSesi(sesiBaru()));
+
+  it("menambah dan mengambil perangkat dengan nilai bawaan", () => {
+    repo.tambahPerangkat(perangkatBaru());
+    expect(repo.ambilPerangkat("perang0001")).toEqual({
+      ...perangkatBaru(),
+      terakhir_terlihat: null,
+      status: "offline",
+      dicabut_pada: null,
+    });
+    expect(repo.ambilPerangkat("tidakada")).toBeUndefined();
+  });
+  it("daftarPerangkatSesi urut menurut waktu bergabung dan hanya milik sesi itu", () => {
+    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Dua", bergabung_pada: 20 }));
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Satu", bergabung_pada: 10 }));
+    repo.tambahPerangkat(perangkatBaru({ id: "p3", sesi_id: "lain", nama_panggilan: "Tiga" }));
+    expect(repo.daftarPerangkatSesi("sesi0001").map((p) => p.id)).toEqual(["p1", "p2"]);
+  });
+  it("hitungPerangkat menghitung per jenis, termasuk yang sudah dicabut", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "h1", nama_panggilan: "Hp1" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "h2", nama_panggilan: "Hp2" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "v1", nama_panggilan: "Vir1", jenis: "virtual", platform: "sim" }));
+    repo.cabutPerangkat("h1", 99);
+    expect(repo.hitungPerangkat("sesi0001", "hp")).toBe(2);
+    expect(repo.hitungPerangkat("sesi0001", "virtual")).toBe(1);
+    expect(repo.hitungPerangkat("kosong", "hp")).toBe(0);
+  });
+  it("namaDiSesi mengembalikan semua nama di sesi itu saja", () => {
+    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    repo.tambahPerangkat(perangkatBaru({ id: "a", nama_panggilan: "Ani" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "b", nama_panggilan: "Budi" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "c", sesi_id: "lain", nama_panggilan: "Cici" }));
+    expect(repo.namaDiSesi("sesi0001").sort()).toEqual(["Ani", "Budi"]);
+    expect(repo.namaDiSesi("kosong")).toEqual([]);
+  });
+  it("perbaruiStatusPerangkat mengubah status dan terakhir_terlihat", () => {
+    repo.tambahPerangkat(perangkatBaru());
+    expect(repo.perbaruiStatusPerangkat("perang0001", "online", 7000)).toBe(true);
+    const p = repo.ambilPerangkat("perang0001")!;
+    expect(p.status).toBe("online");
+    expect(p.terakhir_terlihat).toBe(7000);
+    expect(repo.perbaruiStatusPerangkat("tidakada", "online", 1)).toBe(false);
+  });
+  it("perbaruiStatusPerangkat menolak status tak dikenal", () => {
+    repo.tambahPerangkat(perangkatBaru());
+    expect(() => repo.perbaruiStatusPerangkat("perang0001", "zombi" as never, 1)).toThrow();
+  });
+  it("perbaruiTerakhirTerlihat hanya mengubah waktu, bukan status", () => {
+    repo.tambahPerangkat(perangkatBaru());
+    expect(repo.perbaruiTerakhirTerlihat("perang0001", 8000)).toBe(true);
+    const p = repo.ambilPerangkat("perang0001")!;
+    expect(p.terakhir_terlihat).toBe(8000);
+    expect(p.status).toBe("offline");
+    expect(repo.perbaruiTerakhirTerlihat("tidakada", 1)).toBe(false);
+  });
+  it("cabutPerangkat true hanya pertama kali, mengisi dicabut_pada, dan membuat offline", () => {
+    repo.tambahPerangkat(perangkatBaru());
+    repo.perbaruiStatusPerangkat("perang0001", "online", 1);
+    expect(repo.cabutPerangkat("perang0001", 3000)).toBe(true);
+    expect(repo.cabutPerangkat("perang0001", 4000)).toBe(false);
+    const p = repo.ambilPerangkat("perang0001")!;
+    expect(p.dicabut_pada).toBe(3000);
+    expect(p.status).toBe("offline");
+    expect(repo.cabutPerangkat("tidakada", 1)).toBe(false);
+  });
+  it("gantiNama mengubah nama; false bila perangkat tidak ada", () => {
+    repo.tambahPerangkat(perangkatBaru());
+    expect(repo.gantiNama("perang0001", "Budi2")).toBe(true);
+    expect(repo.ambilPerangkat("perang0001")!.nama_panggilan).toBe("Budi2");
+    expect(repo.gantiNama("tidakada", "Xx")).toBe(false);
+  });
+  it("gantiNama menolak nama yang sudah dipakai di sesi yang sama atau di luar panjang", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "a", nama_panggilan: "Ani" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "b", nama_panggilan: "Budi" }));
+    expect(() => repo.gantiNama("b", "Ani")).toThrow(/UNIQUE/);
+    expect(() => repo.gantiNama("b", "X")).toThrow(/CHECK/);
+    expect(repo.ambilPerangkat("b")!.nama_panggilan).toBe("Budi");
+  });
+});
+
+describe("repositori: sisipkanBanyakJendela", () => {
+  beforeEach(siapkan);
+
+  it("daftar kosong menghasilkan 0 dan tidak menyisipkan apa pun", () => {
+    expect(repo.sisipkanBanyakJendela([])).toBe(0);
+    expect(jumlah("jendela_aktivitas")).toBe(0);
+  });
+  it("menyisipkan satu dan banyak jendela, mengembalikan jumlahnya", () => {
+    expect(repo.sisipkanBanyakJendela([jendela()])).toBe(1);
+    expect(repo.sisipkanBanyakJendela([jendela({ seq: 2 }), jendela({ seq: 3 }), jendela({ seq: 4 })])).toBe(3);
+    expect(jumlah("jendela_aktivitas")).toBe(4);
+  });
+  it("menerima baterai dan latensi null", () => {
+    repo.sisipkanBanyakJendela([jendela({ baterai: null, latensi_ms: null })]);
+    const b = db.prepare("SELECT baterai, latensi_ms FROM jendela_aktivitas").get();
+    expect(b).toEqual({ baterai: null, latensi_ms: null });
+  });
+  it("satu baris rusak (aktivitas tak dikenal) membatalkan seluruh batch", () => {
+    const batch = [jendela({ seq: 1 }), jendela({ seq: 2 }), jendela({ seq: 3, aktivitas: "terbang" as never })];
+    expect(() => repo.sisipkanBanyakJendela(batch)).toThrow(/CHECK/);
+    expect(jumlah("jendela_aktivitas")).toBe(0);
+  });
+  it("baris rusak di awal batch juga membatalkan semuanya", () => {
+    expect(() => repo.sisipkanBanyakJendela([jendela({ aktivitas: "x" as never }), jendela({ seq: 2 })])).toThrow();
+    expect(jumlah("jendela_aktivitas")).toBe(0);
+  });
+  it("menolak jendela untuk perangkat yang tidak ada (FK)", () => {
+    expect(() => repo.sisipkanBanyakJendela([jendela({ perangkat_id: "hantu" })])).toThrow(/FOREIGN KEY/);
+  });
+  it("menerima kelima nilai aktivitas yang sah", () => {
+    const akt = ["diam", "jalan", "lari", "lompat", "tidak_diketahui"] as const;
+    expect(repo.sisipkanBanyakJendela(akt.map((a, i) => jendela({ seq: i, aktivitas: a })))).toBe(5);
+  });
+});
+
+describe("repositori: peristiwa", () => {
+  beforeEach(siapkan);
+
+  it("menyimpan detail sebagai JSON", () => {
+    repo.catatPeristiwa({
+      sesi_id: "sesi0001",
+      perangkat_id: "perang0001",
+      waktu: 1,
+      jenis: "tolak_skema",
+      detail: { kode: "terlalu_besar", ukuran: 5000, ok: false, kosong: null },
+    });
+    const [p] = repo.peristiwaTerbaru("sesi0001", 10);
+    expect(JSON.parse(p!.detail!)).toEqual({ kode: "terlalu_besar", ukuran: 5000, ok: false, kosong: null });
+  });
+  it("detail tidak diberikan, null, atau undefined disimpan sebagai null", () => {
+    const dasar = { sesi_id: "sesi0001", perangkat_id: null, jenis: "gabung" as const };
+    repo.catatPeristiwa({ ...dasar, waktu: 1 });
+    repo.catatPeristiwa({ ...dasar, waktu: 2, detail: null });
+    repo.catatPeristiwa({ ...dasar, waktu: 3, detail: undefined });
+    expect(repo.peristiwaTerbaru("sesi0001", 10).map((p) => p.detail)).toEqual([null, null, null]);
+  });
+  it("peristiwaTerbaru urut dari yang terbaru dan menghormati batas", () => {
+    for (let i = 1; i <= 5; i++) {
+      repo.catatPeristiwa({ sesi_id: "sesi0001", perangkat_id: null, waktu: i * 10, jenis: "online" });
+    }
+    expect(repo.peristiwaTerbaru("sesi0001", 3).map((p) => p.waktu)).toEqual([50, 40, 30]);
+    expect(repo.peristiwaTerbaru("sesi0001", 100)).toHaveLength(5);
+    expect(repo.peristiwaTerbaru("sesi0001", 0)).toEqual([]);
+  });
+  it("waktu sama diurut dengan yang dicatat belakangan di depan", () => {
+    repo.catatPeristiwa({ sesi_id: "sesi0001", perangkat_id: null, waktu: 5, jenis: "online", detail: { n: 1 } });
+    repo.catatPeristiwa({ sesi_id: "sesi0001", perangkat_id: null, waktu: 5, jenis: "offline", detail: { n: 2 } });
+    expect(repo.peristiwaTerbaru("sesi0001", 10).map((p) => p.jenis)).toEqual(["offline", "online"]);
+  });
+  it("hanya mengembalikan peristiwa milik sesi yang diminta", () => {
+    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    repo.catatPeristiwa({ sesi_id: "lain", perangkat_id: null, waktu: 1, jenis: "gabung" });
+    expect(repo.peristiwaTerbaru("sesi0001", 10)).toEqual([]);
+  });
+  it("menerima semua 13 jenis peristiwa yang sah", () => {
+    expect(JENIS_PERISTIWA).toHaveLength(13);
+    for (const j of JENIS_PERISTIWA) {
+      repo.catatPeristiwa({ sesi_id: "sesi0001", perangkat_id: null, waktu: 1, jenis: j });
+    }
+    expect(jumlah("peristiwa")).toBe(13);
+  });
+  it("menolak jenis peristiwa tak dikenal", () => {
+    expect(() =>
+      repo.catatPeristiwa({ sesi_id: "sesi0001", perangkat_id: null, waktu: 1, jenis: "retas" as JenisPeristiwa }),
+    ).toThrow(/CHECK/);
+  });
+  it("menolak peristiwa untuk sesi yang tidak ada (FK)", () => {
+    expect(() => repo.catatPeristiwa({ sesi_id: "hantu", perangkat_id: null, waktu: 1, jenis: "gabung" })).toThrow(
+      /FOREIGN KEY/,
+    );
+  });
+  it("peristiwa tetap ada dengan perangkat_id null bila perangkatnya dihapus (SET NULL)", () => {
+    repo.catatPeristiwa({ sesi_id: "sesi0001", perangkat_id: "perang0001", waktu: 1, jenis: "gabung" });
+    db.prepare("DELETE FROM perangkat WHERE id = 'perang0001'").run();
+    const [p] = repo.peristiwaTerbaru("sesi0001", 10);
+    expect(p!.perangkat_id).toBeNull();
+  });
+});
+
+describe("repositori: batasan CHECK, UNIQUE, dan FK di DDL", () => {
+  it("menolak judul kosong dan 81 karakter, menerima 1 dan 80", () => {
+    expect(() => repo.buatSesi(sesiBaru("a", "AAAAAA", ""))).toThrow(/CHECK/);
+    expect(() => repo.buatSesi(sesiBaru("b", "BBBBBB", "x".repeat(81)))).toThrow(/CHECK/);
+    expect(() => repo.buatSesi(sesiBaru("c", "CCCCCC", "x"))).not.toThrow();
+    expect(() => repo.buatSesi(sesiBaru("d", "DDDDDD", "x".repeat(80)))).not.toThrow();
+  });
+  it("menolak kode sesi ganda dan id sesi ganda", () => {
+    repo.buatSesi(sesiBaru("a", "AAAAAA"));
+    expect(() => repo.buatSesi(sesiBaru("b", "AAAAAA"))).toThrow(/UNIQUE/);
+    expect(() => repo.buatSesi(sesiBaru("a", "BBBBBB"))).toThrow(/UNIQUE|PRIMARY/);
+  });
+  it("menolak kode ganda walau sesi pertama sudah selesai", () => {
+    repo.buatSesi(sesiBaru("a", "AAAAAA"));
+    repo.akhiriSesi("a", 1);
+    expect(() => repo.buatSesi(sesiBaru("b", "AAAAAA"))).toThrow(/UNIQUE/);
+  });
+  it("menolak nama panggilan 1 dan 21 karakter, menerima 2 dan 20", () => {
+    repo.buatSesi(sesiBaru());
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "A" }))).toThrow(/CHECK/);
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "A".repeat(21) }))).toThrow(/CHECK/);
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p3", nama_panggilan: "Ab" }))).not.toThrow();
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p4", nama_panggilan: "A".repeat(20) }))).not.toThrow();
+  });
+  it("menolak nama ganda di sesi yang sama tetapi boleh sama di sesi lain", () => {
+    repo.buatSesi(sesiBaru());
+    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    repo.tambahPerangkat(perangkatBaru({ id: "p1" }));
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p2" }))).toThrow(/UNIQUE/);
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p3", sesi_id: "lain" }))).not.toThrow();
+  });
+  it("menolak jenis dan platform perangkat tak dikenal", () => {
+    repo.buatSesi(sesiBaru());
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p1", jenis: "robot" as never }))).toThrow(/CHECK/);
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Dua", platform: "windows" as never }))).toThrow(
+      /CHECK/,
+    );
+  });
+  it("menolak status sesi tak dikenal", () => {
+    repo.buatSesi(sesiBaru());
+    expect(() => db.prepare("UPDATE sesi SET status = 'ditunda' WHERE id = 'sesi0001'").run()).toThrow(/CHECK/);
+  });
+  it("menolak perangkat untuk sesi yang tidak ada (FK)", () => {
+    expect(() => repo.tambahPerangkat(perangkatBaru({ sesi_id: "hantu" }))).toThrow(/FOREIGN KEY/);
+  });
+  it("menolak target tantangan 0 dan 201, menerima 1 dan 200", () => {
+    repo.buatSesi(sesiBaru());
+    const sisip = (id: string, target: number) =>
+      db
+        .prepare("INSERT INTO tantangan (id, sesi_id, jenis, target, mulai_pada, berakhir_pada) VALUES (?,?,?,?,1,2)")
+        .run(id, "sesi0001", "lompat_n", target);
+    expect(() => sisip("t0", 0)).toThrow(/CHECK/);
+    expect(() => sisip("t201", 201)).toThrow(/CHECK/);
+    expect(() => sisip("t1", 1)).not.toThrow();
+    expect(() => sisip("t200", 200)).not.toThrow();
+  });
+  it("menolak jenis tantangan tak dikenal dan tantangan untuk sesi yang tidak ada", () => {
+    repo.buatSesi(sesiBaru());
+    expect(() =>
+      db
+        .prepare("INSERT INTO tantangan (id, sesi_id, jenis, target, mulai_pada, berakhir_pada) VALUES ('t','sesi0001','lari_n',5,1,2)")
+        .run(),
+    ).toThrow(/CHECK/);
+    expect(() =>
+      db
+        .prepare("INSERT INTO tantangan (id, sesi_id, jenis, target, mulai_pada, berakhir_pada) VALUES ('t','hantu','lompat_n',5,1,2)")
+        .run(),
+    ).toThrow(/FOREIGN KEY/);
+  });
+});
+
+describe("repositori: keamanan masukan SQL", () => {
+  it("judul berisi SQL tersimpan apa adanya dan tabel sesi tetap ada", () => {
+    const jahat = "x'); DROP TABLE sesi;--";
+    repo.buatSesi(sesiBaru("a", "AAAAAA", jahat));
+    expect(repo.ambilSesi("a")!.judul).toBe(jahat);
+    expect(jumlah("sesi")).toBe(1);
+  });
+  it("kode dan nama berisi SQL diperlakukan sebagai teks biasa", () => {
+    repo.buatSesi(sesiBaru());
+    const nama = "a' OR '1'='1";
+    repo.tambahPerangkat(perangkatBaru({ nama_panggilan: nama }));
+    expect(repo.namaDiSesi("sesi0001")).toEqual([nama]);
+    expect(repo.ambilSesiAktifMenurutKode("' OR '1'='1")).toBeUndefined();
+    expect(repo.kodeDipakai("ABC123' OR '1'='1")).toBe(false);
+    expect(repo.ambilSesi("x' OR 1=1 --")).toBeUndefined();
+    expect(jumlah("perangkat")).toBe(1);
+  });
+  it("detail peristiwa berisi SQL tersimpan sebagai teks", () => {
+    siapkan();
+    repo.catatPeristiwa({
+      sesi_id: "sesi0001",
+      perangkat_id: null,
+      waktu: 1,
+      jenis: "perintah",
+      detail: { k: "'); DROP TABLE peristiwa;--" },
+    });
+    expect(jumlah("peristiwa")).toBe(1);
+  });
+});

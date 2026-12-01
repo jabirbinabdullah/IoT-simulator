@@ -2,8 +2,13 @@ import { Writable } from "node:stream";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { bukaBasisData } from "./db/basisdata.js";
+import { buatRepositori } from "./db/repositori.js";
 import { BATAS_BODY, OPSI_LOGGER, bangunAplikasi } from "./aplikasi.js";
 import { bacaKonfigurasi } from "./konfigurasi.js";
+
+/** Database kosong di memori untuk tiap aplikasi uji (ditambahkan di tugas 3.1). */
+const repoUji = () => buatRepositori(bukaBasisData(":memory:"));
 
 const konfigurasi = bacaKonfigurasi({ TEACHER_PASSWORD: "kata-sandi-dosen-kuat" });
 
@@ -25,14 +30,14 @@ function alirTulis(): { stream: Writable; ambil: () => string } {
 
 describe("bangunAplikasi - 404 dan galat", () => {
   it("rute tak dikenal menjawab 404 dengan JSON seragam", async () => {
-    app = bangunAplikasi({ konfigurasi });
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
     const res = await app.inject({ method: "GET", url: "/tidak/ada" });
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({ error: "tidak_ditemukan" });
   });
 
   it("galat 5xx tidak membocorkan detail internal", async () => {
-    app = bangunAplikasi({ konfigurasi });
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
     app.get("/rusak", async () => {
       throw new Error("kunci rahasia db di /etc/sandi");
     });
@@ -44,7 +49,7 @@ describe("bangunAplikasi - 404 dan galat", () => {
   });
 
   it("galat berstatus 503 juga disamarkan menjadi kesalahan_server", async () => {
-    app = bangunAplikasi({ konfigurasi });
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
     app.get("/sibuk", async () => {
       throw Object.assign(new Error("detail internal"), { statusCode: 503 });
     });
@@ -55,7 +60,7 @@ describe("bangunAplikasi - 404 dan galat", () => {
   });
 
   it("galat 4xx dari rute diteruskan dengan kode status aslinya", async () => {
-    app = bangunAplikasi({ konfigurasi });
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
     app.get("/ditolak", async () => {
       throw Object.assign(new Error("x"), { statusCode: 403, code: "dilarang" });
     });
@@ -72,7 +77,7 @@ describe("bangunAplikasi - batas body", () => {
   it("BATAS_BODY bernilai 4 KB", () => expect(BATAS_BODY).toBe(4096));
 
   it("body tepat di batas diterima", async () => {
-    app = bangunAplikasi({ konfigurasi });
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
     app.post("/uji", async () => ({ ok: true }));
     await app.ready();
     const isi = JSON.stringify({ a: "x".repeat(BATAS_BODY - 8) });
@@ -82,7 +87,7 @@ describe("bangunAplikasi - batas body", () => {
   });
 
   it("body lebih dari 4 KB ditolak dengan 413", async () => {
-    app = bangunAplikasi({ konfigurasi });
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
     app.post("/uji", async () => ({ ok: true }));
     await app.ready();
     const isi = JSON.stringify({ a: "x".repeat(BATAS_BODY + 10) });
@@ -92,7 +97,7 @@ describe("bangunAplikasi - batas body", () => {
   });
 
   it("JSON rusak ditolak dengan 400, bukan 500", async () => {
-    app = bangunAplikasi({ konfigurasi });
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
     app.post("/uji", async () => ({ ok: true }));
     await app.ready();
     const res = await app.inject({ method: "POST", url: "/uji", payload: "{rusak", headers: json });
@@ -144,7 +149,7 @@ describe("OPSI_LOGGER - sensor rahasia", () => {
 
   it("bangunAplikasi dengan logger tidak mencatat kata sandi atau token permintaan", async () => {
     const { stream, ambil } = alirTulis();
-    app = bangunAplikasi({ konfigurasi, logger: { ...OPSI_LOGGER, stream } });
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi, logger: { ...OPSI_LOGGER, stream } });
     await app.inject({ method: "GET", url: "/api/info", headers: { authorization: "Bearer TOKEN-ABC" } });
     expect(ambil()).not.toContain("kata-sandi-dosen-kuat");
     expect(ambil()).not.toContain("TOKEN-ABC");
@@ -152,7 +157,7 @@ describe("OPSI_LOGGER - sensor rahasia", () => {
 
   it("galat 5xx tercatat di log tanpa bocor ke klien", async () => {
     const { stream, ambil } = alirTulis();
-    app = bangunAplikasi({ konfigurasi, logger: { ...OPSI_LOGGER, stream } });
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi, logger: { ...OPSI_LOGGER, stream } });
     app.get("/rusak", async () => {
       throw new Error("detail-internal-123");
     });
