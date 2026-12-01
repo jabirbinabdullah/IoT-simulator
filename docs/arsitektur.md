@@ -209,6 +209,12 @@ seperti jalan/lari; yang membedakan adalah irama yang teratur (`dom_kejelasan`).
 disadari: frekuensi > 2,3 Hz dengan std 0,8–3,0 (jalan sangat cepat) dan frekuensi < 1,2 Hz
 menjadi `tidak_diketahui` sampai dikalibrasi dengan HP asli di Fase 5.
 
+Hasil uji menyeluruh tugas 2.9 (sinyal sintetis, 50 benih × 5 aktivitas, laju 30–100 Hz,
+jendela 1–5 dtk): akurasi 100%, dan hitungan langkah/lompatan tepat. Keterbatasan yang tercatat:
+HP dikocok dengan derau dua kali lipat kadang (2,4% jendela) menjadi `lompat` lewat aturan
+cadangan "min_g < 0,4 dan peak_g > 2,0 dalam satu jendela". Aturan cadangan ini dikalibrasi
+dengan data HP asli di Fase 5 (mis. menambah syarat lama melayang).
+
 `confidence` = "seberapa jauh dari garis batas":
 
 1. Tiap syarat diberi skor margin s = (nilai − ambang) ÷ skala, dibatasi ke [−1, 1]; s ≥ 0 berarti
@@ -329,8 +335,10 @@ flowchart LR
   pernah nilai masukan (jangan aktifkan `reportInput` zod).
 - [ ] **B3 Rate limit join:** dibatasi per IP (`CF-Connecting-IP` hanya dari tunnel lokal) dan
   per kode yang sudah dinormalisasi. Jumlah perangkat per sesi juga dibatasi (mis. 100).
-- [ ] **B4 Nama:** keunikan nama dan saringan kata kasar dicek pada bentuk yang sudah
-  dinormalisasi (NFKC → huruf kecil), bukan pada string mentah.
+- [ ] **B4 Nama:** keunikan nama dan saringan kata kasar dicek pada **"kerangka" nama**, bukan
+  pada string mentah: NFKC → huruf kecil → buang aksen (NFD lalu hapus `\p{M}`) → petakan
+  huruf Latin yang mirip (mis. `ı`→`i`, `ʙ`→`b`, `ɑ`→`a`). Jadi "Budı", "ʙudi", dan "Búdi"
+  dianggap sama dengan "Budi" (review 2.9, C7).
 - [ ] **B5 Aktuator:** jumlah perintah dibatasi, mis. 1 per detik per tujuan dan 30 per menit.
   HP memberi jeda minimal 1 detik antar perintah warna, warna tidak berkedip lebih dari
   3×/detik (risiko kejang fotosensitif), dan ada tombol "matikan aktuator".
@@ -338,6 +346,28 @@ flowchart LR
   `v-html`), dan nama memakai CSS `unicode-bidi: isolate`.
 - [ ] **B7 Endpoint dosen:** semua `/api/dosen/*` mewajibkan cookie sesi (`httpOnly`, `Secure`,
   `SameSite=Strict`), dan endpoint yang mengubah data mengecek header `Origin` (pertahanan CSRF).
+
+Butir tambahan dari review keamanan Fase 2 (tugas 2.9, temuan C2):
+
+- [ ] **B8 ACL MQTT:** perangkat hanya boleh publish ke `…/perangkat/{dirinya}/telemetri` dan
+  `…/status`. Publish ke `…/perintah` miliknya sendiri ditolak, flag `retain` dari perangkat
+  ditolak, dan topik Last Will ikut dicek dengan aturan yang sama. Subscribe hanya ke string
+  topik yang persis milik sesinya; filter berisi `+`, `#`, atau `$SYS` ditolak. `{sesi}` di
+  topik wajib sama dengan sesi pemilik token. Jenis topik diambil dari `uraiTopik()`, lalu
+  skema dari `skemaUntukJenis()`.
+- [ ] **B9 Ukuran pesan:** server WebSocket memakai `maxPayload` ±4 KB. Panjang byte payload
+  dicek (≤ `UKURAN_MAKS_PAYLOAD`) **sebelum** `toString()`/`JSON.parse`; pelanggaran → koneksi
+  diputus. `bodyLimit` Fastify kecil (mis. 4 KB).
+- [ ] **B10 Waktu:** urutan pesan, rate limit, total langkah/lompatan untuk tantangan, dan
+  `received_at` memakai **jam server**. `ts` dari HP hanya untuk menghitung latensi dan ditolak
+  bila selisihnya dengan jam server lebih dari ±1 hari. Total langkah per perangkat dibatasi
+  menurut waktu server sejak pesan sebelumnya (mis. ≤ 4 langkah/detik), karena edge tidak bisa
+  dipercaya penuh. `clock_offset_ms` dari pesan status hanya untuk tampilan; server menghitung
+  selisih jamnya sendiri (C14).
+
+Catatan untuk Fase 4/5: panggil `PipelineEdge.tambah()` di dalam `try/catch` di handler
+`devicemotion` dan di loop simulator, supaya galat tak terduga tidak menghentikan pengiriman.
+Laju sampel perangkat virtual divalidasi zod (mis. 10–100 Hz).
 
 ## 11. Kapasitas yang ditargetkan
 
