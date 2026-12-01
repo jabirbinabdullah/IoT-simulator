@@ -8,6 +8,7 @@
  * Query untuk tantangan (tugas 3.8) serta riwayat/ekspor (3.9) ditambahkan di tugasnya masing-masing.
  */
 import type { Aktivitas } from "@iot/shared";
+import { kerangkaNama } from "../keamanan/nama.js";
 import type { BasisData } from "./basisdata.js";
 
 // ---------------------------------------------------------------------------
@@ -49,6 +50,8 @@ export interface BarisPerangkat {
   id: string;
   sesi_id: string;
   nama_panggilan: string;
+  /** kerangka nama (keamanan/nama.ts), unik per sesi; diisi otomatis oleh repositori (migrasi 002) */
+  nama_kerangka: string;
   jenis: JenisPerangkat;
   platform: PlatformPerangkat;
   token_hash: string;
@@ -134,9 +137,9 @@ export function buatRepositori(db: BasisData) {
     hapusSesi: db.prepare<[string]>("DELETE FROM sesi WHERE id = ?"),
 
     // perangkat
-    tambahPerangkat: db.prepare<[PerangkatBaru]>(
-      `INSERT INTO perangkat (id, sesi_id, nama_panggilan, jenis, platform, token_hash, bergabung_pada)
-       VALUES (@id, @sesi_id, @nama_panggilan, @jenis, @platform, @token_hash, @bergabung_pada)`,
+    tambahPerangkat: db.prepare<[PerangkatBaru & { nama_kerangka: string }]>(
+      `INSERT INTO perangkat (id, sesi_id, nama_panggilan, nama_kerangka, jenis, platform, token_hash, bergabung_pada)
+       VALUES (@id, @sesi_id, @nama_panggilan, @nama_kerangka, @jenis, @platform, @token_hash, @bergabung_pada)`,
     ),
     ambilPerangkat: db.prepare<[string], BarisPerangkat>("SELECT * FROM perangkat WHERE id = ?"),
     daftarPerangkatSesi: db.prepare<[string], BarisPerangkat>(
@@ -148,6 +151,9 @@ export function buatRepositori(db: BasisData) {
     namaDiSesi: db.prepare<[string], { nama_panggilan: string }>(
       "SELECT nama_panggilan FROM perangkat WHERE sesi_id = ?",
     ),
+    kerangkaDipakai: db.prepare<[string, string], { ada: number }>(
+      "SELECT 1 AS ada FROM perangkat WHERE sesi_id = ? AND nama_kerangka = ?",
+    ),
     perbaruiStatusPerangkat: db.prepare<[StatusPerangkat, number, string]>(
       "UPDATE perangkat SET status = ?, terakhir_terlihat = ? WHERE id = ?",
     ),
@@ -157,8 +163,8 @@ export function buatRepositori(db: BasisData) {
     cabutPerangkat: db.prepare<[number, string]>(
       "UPDATE perangkat SET dicabut_pada = ?, status = 'offline' WHERE id = ? AND dicabut_pada IS NULL",
     ),
-    gantiNama: db.prepare<[string, string]>(
-      "UPDATE perangkat SET nama_panggilan = ? WHERE id = ?",
+    gantiNama: db.prepare<[string, string, string]>(
+      "UPDATE perangkat SET nama_panggilan = ?, nama_kerangka = ? WHERE id = ?",
     ),
 
     // jendela_aktivitas
@@ -210,8 +216,12 @@ export function buatRepositori(db: BasisData) {
     hapusSesi: (id: string): boolean => s.hapusSesi.run(id).changes === 1,
 
     // --- perangkat ---
+    /**
+     * Menambah perangkat. Kerangka nama dihitung di sini. Nama yang kerangkanya sudah dipakai
+     * di sesi yang sama ditolak DB (SqliteError SQLITE_CONSTRAINT_UNIQUE).
+     */
     tambahPerangkat(p: PerangkatBaru): void {
-      s.tambahPerangkat.run(p);
+      s.tambahPerangkat.run({ ...p, nama_kerangka: kerangkaNama(p.nama_panggilan) });
     },
     ambilPerangkat: (id: string): BarisPerangkat | undefined => s.ambilPerangkat.get(id),
     daftarPerangkatSesi: (sesiId: string): BarisPerangkat[] => s.daftarPerangkatSesi.all(sesiId),
@@ -219,6 +229,9 @@ export function buatRepositori(db: BasisData) {
     hitungPerangkat: (sesiId: string, jenis: JenisPerangkat): number =>
       s.hitungPerangkat.get(sesiId, jenis)?.jumlah ?? 0,
     namaDiSesi: (sesiId: string): string[] => s.namaDiSesi.all(sesiId).map((r) => r.nama_panggilan),
+    /** Apakah sudah ada nama yang tampak sama (kerangka sama) di sesi ini? Untuk pesan galat ramah. */
+    namaMiripDipakai: (sesiId: string, nama: string): boolean =>
+      s.kerangkaDipakai.get(sesiId, kerangkaNama(nama)) !== undefined,
     perbaruiStatusPerangkat: (id: string, status: StatusPerangkat, waktu: number): boolean =>
       s.perbaruiStatusPerangkat.run(status, waktu, id).changes === 1,
     perbaruiTerakhirTerlihat: (id: string, waktu: number): boolean =>
@@ -226,7 +239,9 @@ export function buatRepositori(db: BasisData) {
     /** Cabut token (dikeluarkan dosen). true hanya pada pencabutan pertama. */
     cabutPerangkat: (id: string, waktu: number): boolean =>
       s.cabutPerangkat.run(waktu, id).changes === 1,
-    gantiNama: (id: string, nama: string): boolean => s.gantiNama.run(nama, id).changes === 1,
+    /** Ganti nama (dosen). Kerangka ikut diperbarui; bentrok kerangka → SqliteError UNIQUE. */
+    gantiNama: (id: string, nama: string): boolean =>
+      s.gantiNama.run(nama, kerangkaNama(nama), id).changes === 1,
 
     // --- jendela_aktivitas ---
     sisipkanBanyakJendela: (daftar: readonly BarisJendela[]): number =>

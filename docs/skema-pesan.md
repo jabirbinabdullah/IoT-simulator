@@ -165,10 +165,12 @@ dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim ber
 - `nickname`: 2–20 karakter, terdiri dari huruf **Latin** (huruf beraksen seperti `é`/`ñ` boleh),
   angka 0–9, spasi, atau `-_.`. Nama dinormalisasi NFKC dulu (`Ｂｕｄｉ` → `Budi`). Nama dari aksara
   lain (Sirilik, Han, Jawa, dll.) ditolak, supaya tidak ada nama kembar yang tampak sama
-  (`Вudi` vs `Budi`). Deret 5 angka atau lebih ditolak supaya NIM tidak dipakai sebagai nama.
-  Nama juga disaring dari daftar kata tidak pantas dan harus unik dalam satu sesi (jika
-  bentrok, server menambahkan angka, mis. `Rina2`). *(Diperketat setelah review keamanan
-  tugas 2.3.)*
+  (`Вudi` vs `Budi`). Huruf dibatasi ke daftar putih ASCII + Latin-1 + Latin Extended-A
+  (U+00C0–U+017F tanpa `×` `÷`); huruf Latin lain seperti `ǀ`, `ꞵ`, `ǝ`, `ʙ` ditolak karena
+  tampak sama dengan huruf biasa (review 3.2). Deret 5 angka atau lebih ditolak supaya NIM
+  tidak dipakai sebagai nama. Nama juga disaring dari daftar kata tidak pantas dan harus unik
+  dalam satu sesi menurut **kerangka**-nya (lihat arsitektur.md B4; jika bentrok, server
+  menambahkan angka, mis. `Rina2`). *(Diperketat setelah review keamanan tugas 2.3 dan 3.2.)*
 - `platform`: `android` | `ios` | `lainnya`.
 - Galat: `400` (input salah), `404` (kode tidak ada/sesi selesai), `429` (terlalu sering).
 

@@ -279,3 +279,52 @@ describe("hapusSesiKedaluwarsa", () => {
     }
   });
 });
+
+// Review 3.2 T2: migrasi 002 pada database lama yang sudah berisi perangkat.
+describe("migrasi 002_nama_kerangka.sql (review 3.2 T2)", () => {
+  it("DB hasil migrasi 001 yang sudah berisi perangkat: baris lama mendapat 'lama:'+id dan versi menjadi 2", () => {
+    const semua = bacaMigrasi();
+    expect(semua.length).toBeGreaterThanOrEqual(2);
+    expect(semua[1]!.nama).toBe("002_nama_kerangka.sql");
+
+    const db = dbKosong();
+    db.pragma("foreign_keys = ON");
+    expect(jalankanMigrasi(db, [semua[0]!])).toEqual(["001_awal.sql"]);
+    expect(db.pragma("user_version", { simple: true })).toBe(1);
+
+    db.prepare("INSERT INTO sesi (id, kode, judul, dibuat_pada) VALUES ('s1','ABC123','Kelas',1)").run();
+    const sisip = db.prepare(
+      "INSERT INTO perangkat (id, sesi_id, nama_panggilan, jenis, platform, token_hash, bergabung_pada) VALUES (?,?,?,?,?,?,?)",
+    );
+    sisip.run("p1", "s1", "Budi", "hp", "android", "h", 1);
+    sisip.run("p2", "s1", "Ani", "hp", "android", "h", 1);
+
+    expect(jalankanMigrasi(db, semua.slice(0, 2))).toEqual(["002_nama_kerangka.sql"]);
+    expect(db.pragma("user_version", { simple: true })).toBe(2);
+
+    const baris = db.prepare("SELECT id, nama_panggilan, nama_kerangka FROM perangkat ORDER BY id").all();
+    expect(baris).toEqual([
+      { id: "p1", nama_panggilan: "Budi", nama_kerangka: "lama:p1" },
+      { id: "p2", nama_panggilan: "Ani", nama_kerangka: "lama:p2" },
+    ]);
+  });
+
+  it("setelah migrasi, indeks UNIQUE (sesi_id, nama_kerangka) aktif", () => {
+    const db = buka(":memory:");
+    db.prepare("INSERT INTO sesi (id, kode, judul, dibuat_pada) VALUES ('s1','ABC123','Kelas',1)").run();
+    const sisip = db.prepare(
+      "INSERT INTO perangkat (id, sesi_id, nama_panggilan, nama_kerangka, jenis, platform, token_hash, bergabung_pada) VALUES (?,?,?,?,?,?,?,?)",
+    );
+    sisip.run("p1", "s1", "Budi", "budi", "hp", "android", "h", 1);
+    expect(() => sisip.run("p2", "s1", "Budı", "budi", "hp", "android", "h", 1)).toThrow(/UNIQUE/);
+  });
+
+  it("migrasi 002 dijalankan sekali saja pada DB yang sudah versi 2", () => {
+    const f = buatFolder();
+    const lokasi = join(f, "data.db");
+    buka(lokasi).close();
+    const db2 = buka(lokasi);
+    expect(jalankanMigrasi(db2)).toEqual([]);
+    expect(db2.pragma("user_version", { simple: true })).toBe(bacaMigrasi().length);
+  });
+});

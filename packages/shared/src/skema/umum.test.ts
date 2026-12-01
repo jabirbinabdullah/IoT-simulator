@@ -201,3 +201,31 @@ describe("teksTampil (review 2.9 C11, C12)", () => {
     expect(performance.now() - t0).toBeLessThan(1000);
   });
 });
+
+// Review 3.2 T1: daftar putih huruf nama dipersempit ke ASCII + Latin-1 + Latin Extended-A.
+describe("namaPanggilan: daftar putih huruf (review 3.2 T1)", () => {
+  const ok = (s: string) => namaPanggilan.safeParse(s).success;
+
+  it.each([
+    ["Budǀ", "ǀ (U+01C0) mirip garis tegak"],
+    ["Ꞵudi", "Ꞵ kapital (U+A7B4)"],
+    ["ꞵudi", "ꞵ kecil (U+A7B5)"],
+    ["Bǝdi", "ǝ (U+01DD) mirip e terbalik"],
+    ["ʙudi", "ʙ small caps"],
+    ["ᴅewi", "ᴅ small caps"],
+    ["Bꭓ", "ꭓ (U+AB53)"],
+    ["Buꞃi", "ꞃ (U+A783)"],
+    ["Buꝺi", "ꝺ (U+A77A)"],
+    ["Buꞅi", "ꞅ (U+A785)"],
+  ])("menolak huruf Latin di luar daftar putih: %s (%s)", (s) => expect(ok(s)).toBe(false));
+
+  it.each(["Ñoño", "José", "Zoë", "Łukasz", "Đorđe", "Ærø", "Øyvind", "Straße", "Şükrü", "Œuvre", "Ğül"])(
+    "menerima nama Eropa beraksen yang wajar: %s",
+    (s) => expect(ok(s)).toBe(true),
+  );
+
+  it("menolak tanda kali dan bagi di dalam nama", () => {
+    expect(ok("Bu×di")).toBe(false);
+    expect(ok("Bu÷di")).toBe(false);
+  });
+});

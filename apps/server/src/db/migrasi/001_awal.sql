@@ -4,7 +4,7 @@
 -- transaksi migrasi.
 
 CREATE TABLE sesi (
-  id            TEXT PRIMARY KEY,                       -- 8 karakter [a-z0-9] acak
+  id            TEXT PRIMARY KEY,                       -- 12 karakter [a-z0-9] acak
   kode          TEXT NOT NULL UNIQUE,                   -- kode join 6 karakter
   judul         TEXT NOT NULL CHECK (length(judul) BETWEEN 1 AND 80),
   status        TEXT NOT NULL DEFAULT 'aktif' CHECK (status IN ('aktif','selesai')),
@@ -13,7 +13,7 @@ CREATE TABLE sesi (
 );
 
 CREATE TABLE perangkat (
-  id                 TEXT PRIMARY KEY,                  -- 10 karakter [a-z0-9] acak
+  id                 TEXT PRIMARY KEY,                  -- 12 karakter [a-z0-9] acak
   sesi_id            TEXT NOT NULL REFERENCES sesi(id) ON DELETE CASCADE,
   nama_panggilan     TEXT NOT NULL CHECK (length(nama_panggilan) BETWEEN 2 AND 20),
   jenis              TEXT NOT NULL CHECK (jenis IN ('hp','virtual')),

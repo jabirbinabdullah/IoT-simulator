@@ -4,10 +4,12 @@
  * Nama yang tampil di proyektor tetap PERSIS seperti isian mahasiswa (B6). Kerangka hanya
  * dipakai di balik layar untuk dua hal:
  *  1. Keunikan: dua nama yang tampak sama di layar dianggap sama, mis. "Budi", "Budı" (i tanpa
- *     titik), "ʙudi" (B kapital kecil), "Búdi", dan "BUDI" → kerangka "budi".
+ *     titik), "Búdi", "BUDI", dan "Bu-di" → kerangka "budi".
  *  2. Saringan kata kasar, yang memakai bentuk yang lebih agresif lagi ("bentuk saring").
  *
- * Nama diasumsikan sudah lolos skema `namaPanggilan` (Latin, angka, spasi, - _ .).
+ * Nama diasumsikan sudah lolos skema `namaPanggilan` (huruf Latin daftar putih, angka, spasi,
+ * - _ .). Pemetaan huruf di bawah sengaja lebih luas dari daftar putih itu, sebagai pengaman
+ * kedua bila suatu saat ada pemanggil yang lupa memvalidasi.
  */
 import { KATA_KASAR_SUBSTRING, KATA_KASAR_UTUH } from "./kata-kasar.js";
 
@@ -29,6 +31,8 @@ const HURUF_MIRIP: Readonly<Record<string, string>> = {
   ʏ: "y", ᴢ: "z", ꞯ: "q",
   // ligatur yang tidak dipecah NFKC
   ß: "ss", ẞ: "ss", æ: "ae", œ: "oe", ĳ: "ij",
+  // sisa Latin-1 / Latin Extended-A yang tidak punya bentuk dasar
+  ĸ: "k", ŧ: "t", þ: "p",
 };
 
 /**
@@ -50,10 +54,11 @@ function dasar(nama: string): string {
 /**
  * Kerangka nama untuk cek keunikan dalam satu sesi:
  * NFKC → huruf kecil → buang aksen → petakan huruf mirip → satukan I/l/1, O/0, rn/m, vv/w
- * → ringkas spasi berulang.
+ * → buang spasi dan tanda - _ . (di proyektor "Budi." dan "Budi" nyaris sama; review 3.2, T3).
+ * Satukan bentuk mirip dijalankan setelah pemisah dibuang, jadi "r n" juga menjadi "m".
  */
 export function kerangkaNama(nama: string): string {
-  return satukanBentukMirip(dasar(nama)).replace(/\s+/g, " ").trim();
+  return satukanBentukMirip(dasar(nama).replace(/[\s._-]/g, ""));
 }
 
 /** Angka yang sering dipakai menggantikan huruf ("leetspeak"). */
@@ -61,35 +66,98 @@ const ANGKA_HURUF: Readonly<Record<string, string>> = {
   "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "6": "g", "7": "t", "8": "b", "9": "g",
 };
 
-/** Satu kata → bentuk saring: hanya huruf a–z, angka-huruf dipetakan, huruf berulang diringkas. */
+/**
+ * Satu kata → bentuk saring: hanya huruf a–z dan angka, huruf berulang diringkas
+ * ("anjiiing" → "anjing"), lalu angka-huruf dipetakan ("k0nt0l" → "kontol").
+ * Daftar kata kasar diubah dengan cara yang sama.
+ *
+ * Huruf i dan l TIDAK dilebur di sini (review ulang 3.2, R1: peleburan lalu peringkasan membuat
+ * "dildo" menjadi "dido" sehingga nama "Dido" ikut ditolak). Kemiripan i/l ditangani saat
+ * membandingkan (lihat `samaLonggar`).
+ */
 function bentukSaring(kata: string): string {
   return dasar(kata)
-    .replace(/[0-9]/g, (d) => ANGKA_HURUF[d] ?? d)
-    .replace(/[^a-z]/g, "")
-    .replace(/(.)\1+/g, "$1");
+    .replace(/[^a-z0-9]/g, "")
+    .replace(/(.)\1+/g, "$1")
+    .replace(/[0-9]/g, (d) => ANGKA_HURUF[d] ?? d);
 }
 
 const DAFTAR_SUBSTRING = [...new Set(KATA_KASAR_SUBSTRING.map(bentukSaring))].filter(Boolean);
-const DAFTAR_UTUH = new Set(KATA_KASAR_UTUH.map(bentukSaring).filter(Boolean));
+const DAFTAR_UTUH = [...new Set(KATA_KASAR_UTUH.map(bentukSaring))].filter(Boolean);
+const DAFTAR_SEMUA = [...DAFTAR_SUBSTRING, ...DAFTAR_UTUH];
 
-/** Apakah nama memuat kata kasar dari daftar? */
-export function mengandungKataKasar(nama: string): boolean {
-  // Seluruh nama tanpa pemisah: "k.o.n.t.o.l" → "kontol", "a s u" → "asu".
-  for (const rapat of varian(bentukSaring(nama))) {
-    if (DAFTAR_SUBSTRING.some((k) => rapat.includes(k))) return true;
-    if (DAFTAR_UTUH.has(rapat)) return true;
+/**
+ * Sama, dengan i dan l dianggap huruf yang sama, karena "1" dan "I" kapital bisa dibaca
+ * keduanya ("k0nt01", "KONTOI", "co1i"). Panjang harus sama persis.
+ */
+function samaLonggar(a: string, b: string, mulai = 0): boolean {
+  for (let j = 0; j < b.length; j++) {
+    const x = a[mulai + j];
+    const y = b[j];
+    if (x === y) continue;
+    if ((x === "i" || x === "l") && (y === "i" || y === "l")) continue;
+    return false;
   }
-  return nama
-    .split(/[\s._-]+/)
-    .some((kata) => varian(bentukSaring(kata)).some((v) => DAFTAR_UTUH.has(v)));
+  return true;
+}
+
+/** `jerami.includes(jarum)` dengan aturan i/l dari `samaLonggar`. */
+function memuatLonggar(jerami: string, jarum: string): boolean {
+  for (let m = 0; m + jarum.length <= jerami.length; m++) {
+    if (samaLonggar(jerami, jarum, m)) return true;
+  }
+  return false;
 }
 
 /**
- * "1" dan "I" kapital bisa berarti i atau l ("k0nt01", "KONTOI"). Bentuk saring memetakannya
- * ke i; varian kedua mengganti semua i menjadi l supaya kemungkinan itu ikut dicek.
+ * Memecah nama menjadi kata-kata yang dicek. Kata satu huruf yang berurutan digabung, supaya
+ * kata yang dieja per huruf tetap tertangkap: "Budi a.s.u" → ["budi", "asu"],
+ * "k.o.n.t.o.l" → ["kontol"]. Kata biasa TIDAK digabung dengan tetangganya, supaya
+ * "Pepe Kurnia" atau "Meme Kartika" tidak terbaca sebagai kata kasar (review 3.2, T5–T6).
  */
-function varian(s: string): string[] {
-  return s.includes("i") ? [s, s.replace(/i/g, "l")] : [s];
+function kataUntukDicek(nama: string): string[] {
+  const hasil: string[] = [];
+  let ejaan = "";
+  for (const token of nama.split(/[\s._-]+/)) {
+    const k = bentukSaring(token);
+    if (k.length === 1) {
+      ejaan += k;
+      continue;
+    }
+    if (ejaan) hasil.push(ejaan);
+    ejaan = "";
+    if (k) hasil.push(k);
+  }
+  if (ejaan) hasil.push(ejaan);
+  return hasil;
+}
+
+/** Berapa kata bertetangga yang boleh digabung saat mencari kata kasar yang dipotong. */
+const GABUNG_MAKS = 3;
+
+/**
+ * Apakah nama memuat kata kasar dari daftar?
+ *  1. Per kata: kata UTUH harus sama persis; kata SUBSTRING boleh ada di mana pun di dalam kata.
+ *  2. Kata kasar yang dipotong ("Kon-tol", "Anj ing", "Budi As u"): gabungan 2–3 kata
+ *     bertetangga ditolak bila SAMA PERSIS dengan kata kasar, jadi kata kasar itu mulai di awal
+ *     sebuah kata dan berakhir tepat di akhir kata lain. "Pepe Kurnia" lolos karena "pepek"
+ *     berakhir di tengah "kurnia" (review ulang 3.2, S1).
+ */
+export function mengandungKataKasar(nama: string): boolean {
+  const kata = kataUntukDicek(nama);
+  for (let i = 0; i < kata.length; i++) {
+    const k = kata[i]!;
+    if (DAFTAR_UTUH.some((w) => w.length === k.length && samaLonggar(k, w))) return true;
+    if (DAFTAR_SUBSTRING.some((w) => memuatLonggar(k, w))) return true;
+
+    let gabungan = k;
+    for (let j = i + 1; j < Math.min(kata.length, i + GABUNG_MAKS); j++) {
+      gabungan += kata[j];
+      const g = gabungan;
+      if (DAFTAR_SEMUA.some((w) => w.length === g.length && samaLonggar(g, w))) return true;
+    }
+  }
+  return false;
 }
 
 export type HasilCekNama =

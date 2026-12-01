@@ -159,6 +159,7 @@ describe("repositori: perangkat", () => {
     repo.tambahPerangkat(perangkatBaru());
     expect(repo.ambilPerangkat("perang0001")).toEqual({
       ...perangkatBaru(),
+      nama_kerangka: "budi", // dihitung repositori (migrasi 002)
       terakhir_terlihat: null,
       status: "offline",
       dicabut_pada: null,
@@ -431,5 +432,66 @@ describe("repositori: keamanan masukan SQL", () => {
       detail: { k: "'); DROP TABLE peristiwa;--" },
     });
     expect(jumlah("peristiwa")).toBe(1);
+  });
+});
+
+// Review 3.2 T2: keunikan nama memakai kerangka nama (nama yang tampak sama dianggap sama).
+describe("repositori: kerangka nama (review 3.2 T2)", () => {
+  beforeEach(() => {
+    repo.buatSesi(sesiBaru());
+    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+  });
+
+  it("'Budi' dan 'Budı' (i tanpa titik) di sesi yang sama: insert kedua ditolak UNIQUE", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Budi" }));
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Budı" }))).toThrow(/UNIQUE/);
+    expect(jumlah("perangkat")).toBe(1);
+  });
+  it("'Budi' dan 'Bu-di' juga bentrok di sesi yang sama", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Budi" }));
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Bu-di" }))).toThrow(/UNIQUE/);
+  });
+  it("nama yang tampak sama boleh dipakai di sesi berbeda", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Budi" }));
+    expect(() =>
+      repo.tambahPerangkat(perangkatBaru({ id: "p2", sesi_id: "lain", nama_panggilan: "Budı" })),
+    ).not.toThrow();
+    expect(repo.ambilPerangkat("p2")!.nama_kerangka).toBe("budi");
+  });
+  it("tambahPerangkat mengisi nama_kerangka otomatis dan nama asli tetap utuh", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Búdı.X" }));
+    const p = repo.ambilPerangkat("p1")!;
+    expect(p.nama_panggilan).toBe("Búdı.X");
+    expect(p.nama_kerangka).toBe("budix");
+  });
+  it("gantiNama memperbarui nama_kerangka", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Budi" }));
+    expect(repo.gantiNama("p1", "Ani Putri")).toBe(true);
+    const p = repo.ambilPerangkat("p1")!;
+    expect(p.nama_panggilan).toBe("Ani Putri");
+    expect(p.nama_kerangka).toBe("aniputri");
+  });
+  it("gantiNama ke nama yang kerangkanya bentrok melempar galat dan data lama tetap", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "a", nama_panggilan: "Ani" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "b", nama_panggilan: "Budi" }));
+    expect(() => repo.gantiNama("b", "Anı")).toThrow(/UNIQUE/);
+    expect(() => repo.gantiNama("b", "A.n.i")).toThrow(/UNIQUE/);
+    const b = repo.ambilPerangkat("b")!;
+    expect(b.nama_panggilan).toBe("Budi");
+    expect(b.nama_kerangka).toBe("budi");
+  });
+  it("gantiNama ke nama yang sama dengan miliknya sendiri tidak bentrok", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "a", nama_panggilan: "Budi" }));
+    expect(() => repo.gantiNama("a", "BUDI")).not.toThrow();
+    expect(repo.ambilPerangkat("a")!.nama_panggilan).toBe("BUDI");
+  });
+  it("namaMiripDipakai: true untuk nama mirip di sesi yang sama, false untuk nama lain atau sesi lain", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Budi" }));
+    expect(repo.namaMiripDipakai("sesi0001", "Budi")).toBe(true);
+    expect(repo.namaMiripDipakai("sesi0001", "Budı")).toBe(true);
+    expect(repo.namaMiripDipakai("sesi0001", "B.u.d.i")).toBe(true);
+    expect(repo.namaMiripDipakai("sesi0001", "Budo")).toBe(false);
+    expect(repo.namaMiripDipakai("lain", "Budi")).toBe(false);
+    expect(repo.namaMiripDipakai("tidakada", "Budi")).toBe(false);
   });
 });

@@ -335,10 +335,29 @@ flowchart LR
   pernah nilai masukan (jangan aktifkan `reportInput` zod).
 - [ ] **B3 Rate limit join:** dibatasi per IP (`CF-Connecting-IP` hanya dari tunnel lokal) dan
   per kode yang sudah dinormalisasi. Jumlah perangkat per sesi juga dibatasi (mis. 100).
+  Desain pemasangan (review 3.2 T7–T9, disetujui lead 01-12-2026; dikerjakan di 3.3/3.4):
+  - ±60 HP sering keluar lewat satu NAT kampus, jadi ember join per IP dibuat **longgar**
+    (kapasitas 150, isi ulang 2/detik), ditambah **ember global untuk join gagal** (kode salah).
+    Ember kedua per `sesi_id` dipakai hanya setelah kode ditemukan di DB.
+  - Login dosen: permintaan dari `localhost` (soket loopback tanpa header CF) tidak kena batas
+    per IP; ditambah **ember global untuk login gagal**, supaya mahasiswa tidak bisa mengunci
+    login dosen dari IP NAT yang sama.
+  - Kunci ember hanya dari nilai yang sudah divalidasi atau berasal dari server (IP dari
+    `ipKlien`, `sesi_id` dari DB, `device_id` setelah autentikasi) — jangan pernah string
+    mentah dari klien. `bersihkan()` dipanggil tiap menit (`setInterval(...).unref()`).
+    `tungguMs` bisa `Infinity`; ubah dulu sebelum dipakai di header `Retry-After`.
+  - Jangan memakai `trustProxy` / `X-Forwarded-For` Fastify. README Fase 7: jangan menjalankan
+    proxy dev atau penerus port ke LAN saat kelas berlangsung, karena koneksi lewat proxy
+    tampak dari loopback dan header CF palsu ikut dipercaya.
 - [ ] **B4 Nama:** keunikan nama dan saringan kata kasar dicek pada **"kerangka" nama**, bukan
   pada string mentah: NFKC → huruf kecil → buang aksen (NFD lalu hapus `\p{M}`) → petakan
   huruf Latin yang mirip (mis. `ı`→`i`, `ʙ`→`b`, `ɑ`→`a`). Jadi "Budı", "ʙudi", dan "Búdi"
   dianggap sama dengan "Budi" (review 2.9, C7).
+  Tambahan review 3.2 (disetujui 01-12-2026): huruf nama dibatasi ke daftar putih ASCII +
+  Latin-1 + Latin Extended-A di skema `namaPanggilan`; kerangka juga menyatukan I/l/1, O/0,
+  rn/m, vv/w dan membuang spasi serta `- _ .`; kerangka disimpan di kolom `nama_kerangka`
+  dengan UNIQUE per sesi (migrasi 002). Saringan kata kasar mengecek per kata, dengan kata
+  satu huruf berurutan digabung dulu ("a.s.u" → "asu"). Kodenya ada di `keamanan/nama.ts`.
 - [ ] **B5 Aktuator:** jumlah perintah dibatasi, mis. 1 per detik per tujuan dan 30 per menit.
   HP memberi jeda minimal 1 detik antar perintah warna, warna tidak berkedip lebih dari
   3×/detik (risiko kejang fotosensitif), dan ada tombol "matikan aktuator".

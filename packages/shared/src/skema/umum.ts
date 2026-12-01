@@ -45,8 +45,13 @@ export function teksTampil(maks: number, nama: string) {
     .refine((s) => s.trim().length > 0, `${nama} tidak boleh kosong`);
 }
 
-/** Satu karakter nama (huruf Latin, termasuk beraksen, atau angka 0–9) dan pemisah yang boleh. */
-const KAR_NAMA = String.raw`[\p{Script=Latin}&&\p{L}]|[0-9._\-]`;
+/**
+ * Satu karakter nama dan pemisah yang boleh. Huruf dibatasi ke daftar putih: ASCII, Latin-1
+ * (À–ÿ tanpa × dan ÷), dan Latin Extended-A (Ā–ſ). Itu sudah cukup untuk nama Indonesia dan
+ * Eropa. Huruf Latin lain (IPA, small caps, huruf insular, mis. ǀ ꞵ ǝ ʙ) ditolak karena banyak
+ * yang tampak sama dengan huruf biasa dan bisa dipakai menyamar (review 3.2, T1).
+ */
+const KAR_NAMA = String.raw`[A-Za-zÀ-ÖØ-öø-ſ]|[0-9._\-]`;
 const POLA_NAMA = new RegExp(String.raw`^(?:${KAR_NAMA})(?:(?:${KAR_NAMA}| ){0,18}(?:${KAR_NAMA}))$`, "v");
 
 /**
@@ -55,9 +60,9 @@ const POLA_NAMA = new RegExp(String.raw`^(?:${KAR_NAMA})(?:(?:${KAR_NAMA}| ){0,1
  *
  * Keamanan (review tugas 2.3):
  * - Nama dinormalisasi NFKC dulu, jadi huruf lebar "Ｂｕｄｉ" menjadi "Budi".
- * - Hanya aksara Latin, supaya tidak ada nama kembar yang tampak sama, mis. "Вudi"
- *   (B Sirilik) yang menyamar sebagai "Budi". Akibatnya nama beraksara lain (Jawa, Arab,
- *   Sirilik, Han) ditolak. Ini keputusan sadar untuk MVP.
+ * - Hanya huruf Latin dari daftar putih (lihat KAR_NAMA), supaya tidak ada nama kembar yang
+ *   tampak sama, mis. "Вudi" (B Sirilik) atau "ʙudi" (small caps) yang menyamar sebagai "Budi".
+ *   Akibatnya nama beraksara lain (Jawa, Arab, Sirilik, Han) ditolak. Keputusan sadar untuk MVP.
  * - Nama dengan lima angka atau lebih (di mana pun letaknya) ditolak, supaya NIM tidak dipakai
  *   sebagai nama, termasuk NIM yang dipecah seperti "Budi 2101 2345 67" (review 2.9, C6).
  * - Nama wajib memuat minimal satu huruf, jadi "..." atau "--" ditolak (review 2.9, C7).

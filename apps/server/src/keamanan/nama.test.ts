@@ -21,15 +21,19 @@ describe("kerangkaNama: nama yang tampak sama disatukan", () => {
     expect(kerangkaNama("Maya")).toBe(kerangkaNama("Rnaya"));
     expect(kerangkaNama("Wawan")).toBe(kerangkaNama("Vvavvan"));
   });
-  it("spasi berulang diringkas dan ujung dipangkas", () => {
-    expect(kerangkaNama("Budi    Santoso")).toBe("budi santoso");
-    expect(kerangkaNama("\tBudi \n Santoso ")).toBe("budi santoso");
+  // Review 3.2 (T3): spasi dan tanda - _ . dibuang seluruhnya dari kerangka.
+  it("spasi dan tanda - _ . dibuang", () => {
+    for (const n of ["Budi.", "Budi_", "B.udi", "Bu-di", "B u d i"]) {
+      expect(kerangkaNama(n), n).toBe("budi");
+    }
+    expect(kerangkaNama("Budi    Santoso")).toBe("budisantoso");
+    expect(kerangkaNama("\tBudi \n Santoso ")).toBe("budisantoso");
   });
   it("nama berbeda tetap berbeda", () => {
     expect(kerangkaNama("Budi")).not.toBe(kerangkaNama("Budo"));
     expect(kerangkaNama("Budi")).not.toBe(kerangkaNama("Bud"));
     expect(kerangkaNama("Ani")).not.toBe(kerangkaNama("Ana"));
-    expect(kerangkaNama("Budi Santoso")).not.toBe(kerangkaNama("BudiSantoso"));
+    expect(kerangkaNama("Budi Santoso")).not.toBe(kerangkaNama("Budi Susanto"));
   });
   it("string kosong menghasilkan string kosong", () => {
     expect(kerangkaNama("")).toBe("");
@@ -97,4 +101,67 @@ describe("cekNama", () => {
     expect(cekNama("k0nt0l")).toEqual({ ok: false, alasan: "nama_tidak_pantas" });
     expect(cekNama("Budi Asu")).toEqual({ ok: false, alasan: "nama_tidak_pantas" });
   });
+});
+
+// Review 3.2 T3: pemisah dibuang seluruhnya dari kerangka; huruf ĸ ŧ þ dipetakan.
+describe("kerangkaNama: pemisah dan huruf khusus (review 3.2 T3)", () => {
+  it("Budi, Budi., Budi_, B.udi, Bu-di, 'B u d i' berkerangka sama", () => {
+    for (const n of ["Budi", "Budi.", "Budi_", "B.udi", "Bu-di", "B u d i"]) {
+      expect(kerangkaNama(n), n).toBe("budi");
+    }
+  });
+  it("ĸ menjadi k, ŧ menjadi t, þ menjadi p", () => {
+    expect(kerangkaNama("ĸ")).toBe("k");
+    expect(kerangkaNama("ŧ")).toBe("t");
+    expect(kerangkaNama("þ")).toBe("p");
+  });
+});
+
+// Review 3.2 T5: kata kasar dengan ejaan singkat, leetspeak, atau dieja per huruf harus tertangkap.
+describe("mengandungKataKasar: regresi review 3.2 T5", () => {
+  const harusTertangkap = [
+    "Budi a.s.u", "Si b-a-b-i", "1TI1", "co1i", "kntl", "anjg", "ajg", "bgst", "ngentod",
+    "jembud", "bangsad", "anjeng", "goblk", "fvck", "phuck", "pantek", "bullshit", "Shit",
+    "Budi Shit",
+  ];
+  for (const n of harusTertangkap) {
+    it(`menangkap "${n}"`, () => expect(mengandungKataKasar(n)).toBe(true));
+  }
+});
+
+// Review 3.2 T6: saringan per kata tidak boleh salah tangkap nama wajar.
+describe("mengandungKataKasar: tidak salah tangkap (review 3.2 T6)", () => {
+  const wajar = [
+    "Pepe Kurnia", "Meme Kartika", "Asep Enis", "Melon Teguh", "Hiroshi Takeda", "Ashita",
+    "Yoshito", "Shita", "Cok", "Cok Gede",
+    // tambahan: nama Bali, Batak, Jawa, Tionghoa-Indonesia, dan lainnya
+    "Wayan Sudarsana", "Ketut Arya", "Komang Ayu", "Nyoman Sari", "Gede Putra", "Cokorda Raka",
+    "Anak Agung", "Made Dwi", "Putu Ayu", "Ni Luh Sekar",
+    "Horas Siregar", "Sitorus", "Hutapea", "Parlindungan", "Nainggolan", "Butar Butar",
+    "Sutrisno", "Slamet Riyadi", "Wulandari", "Tri Wahyuni", "Bambang", "Joko Susilo",
+    "Hendra Wijaya", "Kevin Tan", "Lie Mei Ling", "Tjandra", "Budianto Lim", "Amelia Chen",
+    "Sasmita", "Agung Pratama", "Titi Kamal", "Tito", "Dita Anggraini", "Pandu", "Kontawan",
+    "Dwi Analis", "Ayu Titis",
+  ];
+  for (const n of wajar) {
+    it(`tidak menangkap "${n}"`, () => expect(mengandungKataKasar(n)).toBe(false));
+  }
+});
+
+// Review ulang 3.2 S1: kata kasar yang dipotong menjadi 2–3 kata tetap tertangkap.
+describe("mengandungKataKasar: kata kasar dipotong (review ulang 3.2 S1)", () => {
+  const dipotong = [
+    "Kon-tol", "Kon tol", "K.ontol", "Anj ing", "a su", "as.u", "Ngen.tot", "ko.nt.ol",
+    "Bang sat", "Me.mek", "f.uck", "Fu ck", "Lon te", "Bi tch", "Budi As u", "Ass hole",
+  ];
+  for (const n of dipotong) {
+    it(`menangkap "${n}"`, () => expect(mengandungKataKasar(n)).toBe(true));
+  }
+});
+
+// Review ulang 3.2 R1: i/l tidak dilebur sebelum huruf berulang diringkas.
+describe("mengandungKataKasar: tidak salah tangkap (review ulang 3.2 R1)", () => {
+  for (const n of ["Dido", "Didot", "Iti", "Itti", "Col", "Siti Dido"]) {
+    it(`tidak menangkap "${n}"`, () => expect(mengandungKataKasar(n)).toBe(false));
+  }
 });

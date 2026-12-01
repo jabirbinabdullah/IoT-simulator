@@ -107,7 +107,7 @@ PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE sesi (
-  id            TEXT PRIMARY KEY,                       -- 8 karakter [a-z0-9] acak
+  id            TEXT PRIMARY KEY,                       -- 12 karakter [a-z0-9] acak
   kode          TEXT NOT NULL UNIQUE,                   -- kode join 6 karakter
   judul         TEXT NOT NULL CHECK (length(judul) BETWEEN 1 AND 80),
   status        TEXT NOT NULL DEFAULT 'aktif' CHECK (status IN ('aktif','selesai')),
@@ -116,7 +116,7 @@ CREATE TABLE sesi (
 );
 
 CREATE TABLE perangkat (
-  id                 TEXT PRIMARY KEY,                  -- 10 karakter [a-z0-9] acak
+  id                 TEXT PRIMARY KEY,                  -- 12 karakter [a-z0-9] acak
   sesi_id            TEXT NOT NULL REFERENCES sesi(id) ON DELETE CASCADE,
   nama_panggilan     TEXT NOT NULL CHECK (length(nama_panggilan) BETWEEN 2 AND 20),
   jenis              TEXT NOT NULL CHECK (jenis IN ('hp','virtual')),
@@ -186,6 +186,19 @@ CREATE TABLE peristiwa (
   detail        TEXT                                    -- JSON kecil, tanpa data pribadi
 );
 CREATE INDEX idx_peristiwa_sesi_waktu ON peristiwa (sesi_id, waktu);
+```
+
+### Migrasi 002: kerangka nama (review keamanan 3.2, disetujui 01-12-2026)
+
+Keunikan nama dalam satu sesi dicek pada **kerangka** nama (arsitektur.md B4), bukan pada
+nama mentah, supaya "Budi", "Budı", dan "Bu-di" tidak bisa dipakai bersamaan. Kerangka
+dihitung oleh repositori (`kerangkaNama` di `keamanan/nama.ts`), lalu UNIQUE di DB menjaga
+dari dua join yang hampir bersamaan. Nama yang tampil tetap `nama_panggilan` apa adanya.
+
+```sql
+ALTER TABLE perangkat ADD COLUMN nama_kerangka TEXT NOT NULL DEFAULT '';
+UPDATE perangkat SET nama_kerangka = 'lama:' || id;   -- baris lama: nilai unik sementara
+CREATE UNIQUE INDEX perangkat_sesi_kerangka ON perangkat (sesi_id, nama_kerangka);
 ```
 
 ## Volume data yang diperkirakan (satu kuliah 100 menit)
