@@ -236,8 +236,16 @@ describe("PipelineEdge: bacaBaterai", () => {
     expect(satuPesan()).toBeNull();
   });
 
-  it("nilai dibulatkan ke 2 desimal", () => {
-    expect(satuPesan(() => 0.456)).toBe(0.46);
+  // Diubah di review 2.9 (C13, disetujui lead): 1 desimal demi privasi (bukan sidik jari HP).
+  it("nilai dibulatkan ke 1 desimal", () => {
+    expect(satuPesan(() => 0.456)).toBe(0.5);
+    expect(satuPesan(() => 0.71)).toBe(0.7);
+    expect(satuPesan(() => 0.04)).toBe(0);
+    expect(satuPesan(() => 0.96)).toBe(1);
+  });
+
+  it("dua level baterai yang berdekatan tidak bisa dibedakan (review 2.9, C13)", () => {
+    expect(satuPesan(() => 0.731)).toBe(satuPesan(() => 0.689));
   });
 
   it("nilai di atas 1 dipotong ke 1, di bawah 0 dipotong ke 0", () => {

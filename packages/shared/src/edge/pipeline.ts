@@ -127,7 +127,11 @@ export class PipelineEdge {
     this.lompatan.reset();
   }
 
-  /** Level baterai yang aman untuk skema: 0–1 dengan 2 desimal, atau null. */
+  /**
+   * Level baterai 0–1 yang dibulatkan ke 0,1, atau null. Pembulatan kasar disengaja (privasi,
+   * review 2.9 C13): angka baterai yang presisi bisa menjadi "sidik jari" untuk mengenali HP
+   * yang sama antar sesi.
+   */
   private baterai(): number | null {
     let b: number | null;
     try {
@@ -136,6 +140,6 @@ export class PipelineEdge {
       return null; // pembaca baterai gagal tidak boleh menghentikan pengiriman telemetri
     }
     if (typeof b !== "number" || !Number.isFinite(b)) return null;
-    return bulat(batasi(b, 0, 1), 2);
+    return bulat(batasi(b, 0, 1), 1);
   }
 }

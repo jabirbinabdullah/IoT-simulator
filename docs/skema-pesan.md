@@ -32,7 +32,7 @@
   "dom_freq_hz": 1.84,
   "peak_g": 1.42,
   "min_g": 0.71,
-  "battery": 0.71,
+  "battery": 0.7,
   "bytes_raw": 4992
 }
 ```
@@ -50,8 +50,13 @@
 | `mag_mean`, `mag_std` | number | 0–200 | statistik \|a\| (m/s²) |
 | `dom_freq_hz` | number | 0–25 | frekuensi dominan gerakan |
 | `peak_g`, `min_g` | number | 0–20 | \|a\| maksimum/minimum dalam satuan g |
-| `battery` | number \| null | 0–1 | level baterai, `null` bila browser tidak mendukung (iOS) |
+| `battery` | number \| null | 0–1 | level baterai **dibulatkan ke 0,1** (privasi), `null` bila browser tidak mendukung (iOS) |
 | `bytes_raw` | int | ≥ 0 | perkiraan ukuran data mentah jendela ini, jika dikirim apa adanya |
+
+**Privasi baterai** (review 2.9, C13): level baterai yang presisi bisa dipakai sebagai "sidik
+jari" untuk mengenali HP yang sama antar sesi. Karena itu nilainya dibulatkan ke 0,1 di HP,
+**tidak ditampilkan di proyektor**, dan **tidak ikut ekspor CSV**. Dashboard cukup menampilkan
+ringkasan kelas (mis. jumlah HP dengan baterai ≤ 0,2).
 
 **Aturan kewajaran** (review keamanan 2.9). HP yang curang lewat klien MQTT buatan sendiri tidak
 bisa mengklaim angka yang mustahil. Aturan ini sama dengan perilaku pipeline edge:
