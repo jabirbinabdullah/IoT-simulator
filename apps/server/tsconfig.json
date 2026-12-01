@@ -1,0 +1,11 @@
+{
+  // Server berjalan di Node.js 24, jadi boleh memakai tipe Node (process, Buffer, crypto).
+  // Berkas tes diperiksa oleh tsconfig akar.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"]
+}

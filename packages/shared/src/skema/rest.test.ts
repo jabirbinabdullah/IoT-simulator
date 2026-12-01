@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as indeks from "../index.js";
 import {
+  skemaInfoJawaban,
   skemaJoinJawaban,
   skemaJoinPermintaan,
   skemaPerintahDosen,
@@ -497,5 +498,47 @@ describe("teks pesan dosen dan judul sesi (review 2.9)", () => {
   it("pesan dosen maksimal 120 karakter", () => {
     expect(pesan("a".repeat(120))).toBe(true);
     expect(pesan("a".repeat(121))).toBe(false);
+  });
+});
+
+describe("skemaInfoJawaban (GET /api/info)", () => {
+  const lolosInfo = (x: unknown) => skemaInfoJawaban.safeParse(x).success;
+  const INFO = {
+    session_title: "IoT - Pertemuan 5",
+    public_url: "https://abc.trycloudflare.com",
+    server_time: 1764480000000,
+  };
+
+  it("menerima jawaban valid", () => expect(lolosInfo(INFO)).toBe(true));
+  it("menerima session_title null (belum ada sesi)", () =>
+    expect(lolosInfo({ ...INFO, session_title: null })).toBe(true));
+  it("menerima public_url null (belum diatur)", () =>
+    expect(lolosInfo({ ...INFO, public_url: null })).toBe(true));
+  it("menerima public_url http", () =>
+    expect(lolosInfo({ ...INFO, public_url: "http://192.168.1.5:3000" })).toBe(true));
+  it("menolak public_url non-http", () => {
+    for (const u of ["javascript:alert(1)", "ftp://x.com", "data:text/html,hi", "file:///etc/passwd"]) {
+      expect(lolosInfo({ ...INFO, public_url: u })).toBe(false);
+    }
+  });
+  it("menolak public_url yang bukan URL", () =>
+    expect(lolosInfo({ ...INFO, public_url: "bukan url" })).toBe(false));
+  it("menolak field tambahan (mis. kode join bocor)", () => {
+    expect(lolosInfo({ ...INFO, join_code: "K7P2QX" })).toBe(false);
+    expect(lolosInfo({ ...INFO, session_id: "s4n8w2p6" })).toBe(false);
+  });
+  it("menolak field yang hilang", () => {
+    const { server_time: _s, ...tanpaWaktu } = INFO;
+    expect(lolosInfo(tanpaWaktu)).toBe(false);
+    expect(lolosInfo({})).toBe(false);
+  });
+  it("menolak server_time negatif, pecahan, atau teks", () => {
+    expect(lolosInfo({ ...INFO, server_time: -1 })).toBe(false);
+    expect(lolosInfo({ ...INFO, server_time: 1.5 })).toBe(false);
+    expect(lolosInfo({ ...INFO, server_time: "123" })).toBe(false);
+  });
+  it("menolak session_title kosong atau terlalu panjang", () => {
+    expect(lolosInfo({ ...INFO, session_title: "" })).toBe(false);
+    expect(lolosInfo({ ...INFO, session_title: "a".repeat(81) })).toBe(false);
   });
 });

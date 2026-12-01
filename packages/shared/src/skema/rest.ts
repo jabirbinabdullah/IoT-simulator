@@ -19,6 +19,22 @@ import {
 export const idEntitas = z.string().regex(POLA_ID, "ID harus 8–16 karakter [a-z0-9]");
 
 // ---------------------------------------------------------------------------
+// GET /api/info (publik)
+// ---------------------------------------------------------------------------
+
+/**
+ * Info publik server. Sengaja minim: TIDAK memuat kode join atau ID sesi,
+ * karena endpoint ini bisa dibuka siapa saja yang tahu URL tunnel.
+ */
+export const skemaInfoJawaban = z.strictObject({
+  /** judul sesi yang sedang aktif; null bila belum ada sesi */
+  session_title: teksTampil(80, "judul").nullable(),
+  /** URL publik (tunnel) untuk QR; null bila belum diatur di .env */
+  public_url: z.url({ protocol: /^https?$/ }).nullable(),
+  server_time: waktu,
+});
+
+// ---------------------------------------------------------------------------
 // POST /api/join
 // ---------------------------------------------------------------------------
 
@@ -107,6 +123,7 @@ export const skemaPerintahDosen = z.discriminatedUnion("type", [
   z.strictObject({ to: tujuanPerintah, type: z.literal("pesan"), text: teksSingkat }),
 ]);
 
+export type InfoJawaban = z.infer<typeof skemaInfoJawaban>;
 export type JoinPermintaan = z.infer<typeof skemaJoinPermintaan>;
 export type JoinJawaban = z.infer<typeof skemaJoinJawaban>;
 export type TantanganPermintaan = z.infer<typeof skemaTantanganPermintaan>;

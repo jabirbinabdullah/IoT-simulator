@@ -1,0 +1,55 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { skemaInfoJawaban } from "@iot/shared";
+import type { FastifyInstance } from "fastify";
+import { bangunAplikasi } from "../aplikasi.js";
+import { bacaKonfigurasi } from "../konfigurasi.js";
+
+const konfig = (env: Record<string, string> = {}) =>
+  bacaKonfigurasi({ TEACHER_PASSWORD: "kata-sandi-dosen-kuat", ...env });
+
+let app: FastifyInstance;
+afterEach(async () => {
+  await app?.close();
+});
+
+describe("GET /api/info", () => {
+  it("menjawab 200 dengan jam palsu dan lolos skemaInfoJawaban", async () => {
+    app = bangunAplikasi({ konfigurasi: konfig(), jam: () => 1_764_480_000_000 });
+    const res = await app.inject({ method: "GET", url: "/api/info" });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toContain("application/json");
+    const badan = res.json();
+    expect(badan).toEqual({ session_title: null, public_url: null, server_time: 1_764_480_000_000 });
+    expect(skemaInfoJawaban.safeParse(badan).success).toBe(true);
+  });
+  it("memakai header Cache-Control no-store", async () => {
+    app = bangunAplikasi({ konfigurasi: konfig() });
+    const res = await app.inject({ method: "GET", url: "/api/info" });
+    expect(res.headers["cache-control"]).toBe("no-store");
+  });
+  it("menampilkan URL publik tanpa garis miring akhir dari konfigurasi", async () => {
+    app = bangunAplikasi({ konfigurasi: konfig({ PUBLIC_URL: "https://a.example.com/" }), jam: () => 5 });
+    const badan = (await app.inject({ method: "GET", url: "/api/info" })).json();
+    expect(badan.public_url).toBe("https://a.example.com");
+    expect(skemaInfoJawaban.safeParse(badan).success).toBe(true);
+  });
+  it("server_time mengikuti jam pada setiap permintaan", async () => {
+    let t = 100;
+    app = bangunAplikasi({ konfigurasi: konfig(), jam: () => t++ });
+    const a = (await app.inject({ method: "GET", url: "/api/info" })).json();
+    const b = (await app.inject({ method: "GET", url: "/api/info" })).json();
+    expect(b.server_time).toBeGreaterThan(a.server_time);
+  });
+  it("tidak membocorkan kata sandi dosen dan hanya berisi tiga field", async () => {
+    app = bangunAplikasi({ konfigurasi: konfig() });
+    const teks = (await app.inject({ method: "GET", url: "/api/info" })).body;
+    expect(teks).not.toContain("kata-sandi-dosen-kuat");
+    expect(Object.keys(JSON.parse(teks)).sort()).toEqual(["public_url", "server_time", "session_title"]);
+  });
+  it("metode POST ke /api/info ditolak (404 JSON)", async () => {
+    app = bangunAplikasi({ konfigurasi: konfig() });
+    const res = await app.inject({ method: "POST", url: "/api/info", payload: {} });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "tidak_ditemukan" });
+  });
+});
