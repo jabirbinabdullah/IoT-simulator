@@ -495,3 +495,40 @@ describe("repositori: kerangka nama (review 3.2 T2)", () => {
     expect(repo.namaMiripDipakai("tidakada", "Budi")).toBe(false);
   });
 });
+
+// Review ulang 3.2 R2 (migrasi 003): nama milik perangkat yang dicabut tidak lagi terkunci.
+describe("repositori: nama perangkat yang dicabut bebas dipakai lagi (review ulang 3.2 R2)", () => {
+  beforeEach(() => repo.buatSesi(sesiBaru()));
+
+  it("si iseng 'Budi' dicabut → Budi asli bisa join dengan 'Budi'", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "iseng", nama_panggilan: "Budi" }));
+    expect(repo.namaMiripDipakai("sesi0001", "Budi")).toBe(true);
+    expect(repo.cabutPerangkat("iseng", 50)).toBe(true);
+    expect(repo.namaMiripDipakai("sesi0001", "Budi")).toBe(false);
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "asli", nama_panggilan: "Budi" }))).not.toThrow();
+    // baris lama tetap ada untuk riwayat
+    expect(repo.ambilPerangkat("iseng")!.dicabut_pada).toBe(50);
+  });
+  it("dosen bisa mengganti 'Budi2' menjadi 'Budi' setelah si iseng dicabut", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "iseng", nama_panggilan: "Budi" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "asli", nama_panggilan: "Budi2" }));
+    expect(() => repo.gantiNama("asli", "Budi")).toThrow(/UNIQUE/);
+    repo.cabutPerangkat("iseng", 50);
+    expect(repo.gantiNama("asli", "Budi")).toBe(true);
+  });
+  it("dua perangkat aktif dengan nama sama persis tetap ditolak", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Budi" }));
+    expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Budi" }))).toThrow(/UNIQUE/);
+  });
+});
+
+describe("repositori: gantiNama hanya untuk perangkat aktif (review 3.2 R2-b)", () => {
+  beforeEach(() => repo.buatSesi(sesiBaru()));
+  it("perangkat yang dicabut tidak bisa diganti namanya (mencegah dua 'Budi' di riwayat)", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "aktif", nama_panggilan: "Budi" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "dicabut", nama_panggilan: "Ani" }));
+    repo.cabutPerangkat("dicabut", 50);
+    expect(repo.gantiNama("dicabut", "Budi")).toBe(false);
+    expect(repo.ambilPerangkat("dicabut")!.nama_panggilan).toBe("Ani");
+  });
+});

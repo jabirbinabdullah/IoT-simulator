@@ -201,6 +201,32 @@ UPDATE perangkat SET nama_kerangka = 'lama:' || id;   -- baris lama: nilai unik 
 CREATE UNIQUE INDEX perangkat_sesi_kerangka ON perangkat (sesi_id, nama_kerangka);
 ```
 
+### Migrasi 003: nama milik perangkat yang dicabut bebas dipakai lagi (review ulang 3.2 R2, disetujui 01-12-2026)
+
+Kalau si iseng join lebih dulu sebagai "Budi" lalu dikeluarkan dosen, barisnya tetap ada untuk
+riwayat. Sebelum migrasi ini, baris itu tetap memegang nama "Budi". Perbaikannya:
+
+- `UNIQUE (sesi_id, nama_panggilan)` dari migrasi 001 dibuang dengan **membangun ulang tabel**
+  `perangkat` (prosedur 12 langkah SQLite). Nama mentah yang sama pasti berkerangka sama, jadi
+  aturan ini tidak dibutuhkan lagi.
+- UNIQUE kerangka hanya berlaku untuk perangkat yang **belum dicabut** (indeks parsial).
+- Pengganti indeks pencarian per sesi: `idx_perangkat_sesi`.
+- Selama migrasi, `db/basisdata.ts` mematikan foreign key sementara, supaya `DROP TABLE` tidak
+  memicu `ON DELETE CASCADE`/`SET NULL` ke `jendela_aktivitas`, `hasil_tantangan`, dan
+  `peristiwa`. Sebelum transaksi selesai, `PRAGMA foreign_key_check` memastikan tidak ada rujukan
+  yang rusak; bila ada, migrasi dibatalkan seluruhnya.
+
+```sql
+-- isi lengkap: apps/server/src/db/migrasi/003_nama_dicabut_bebas.sql
+CREATE TABLE perangkat_baru (... kolom sama, tanpa UNIQUE (sesi_id, nama_panggilan) ...);
+INSERT INTO perangkat_baru SELECT ... FROM perangkat;
+DROP TABLE perangkat;
+ALTER TABLE perangkat_baru RENAME TO perangkat;
+CREATE INDEX idx_perangkat_sesi ON perangkat (sesi_id);
+CREATE UNIQUE INDEX perangkat_sesi_kerangka_aktif
+  ON perangkat (sesi_id, nama_kerangka) WHERE dicabut_pada IS NULL;
+```
+
 ## Volume data yang diperkirakan (satu kuliah 100 menit)
 
 | Tabel | Baris | Perkiraan ukuran |

@@ -53,6 +53,7 @@ describe("migrasi 001_awal.sql", () => {
     expect(indeks).toEqual([
       "idx_jendela_perangkat_waktu",
       "idx_jendela_sesi_waktu",
+      "idx_perangkat_sesi", // migrasi 003 (pengganti UNIQUE sesi_id+nama_panggilan)
       "idx_peristiwa_sesi_waktu",
       "idx_tantangan_sesi",
     ]);
@@ -326,5 +327,69 @@ describe("migrasi 002_nama_kerangka.sql (review 3.2 T2)", () => {
     const db2 = buka(lokasi);
     expect(jalankanMigrasi(db2)).toEqual([]);
     expect(db2.pragma("user_version", { simple: true })).toBe(bacaMigrasi().length);
+  });
+});
+
+// Review ulang 3.2 R2: migrasi 003 membangun ulang tabel perangkat tanpa merusak data anak.
+describe("migrasi 003_nama_dicabut_bebas.sql (review ulang 3.2 R2)", () => {
+  it("data anak tetap utuh, foreign key kembali aktif, dan versi menjadi 3", () => {
+    const semua = bacaMigrasi();
+    expect(semua[2]!.nama).toBe("003_nama_dicabut_bebas.sql");
+
+    const db = dbKosong();
+    db.pragma("foreign_keys = ON");
+    jalankanMigrasi(db, semua.slice(0, 2));
+    db.prepare("INSERT INTO sesi (id, kode, judul, dibuat_pada) VALUES ('s1','ABC123','Kelas',1)").run();
+    db.prepare(
+      "INSERT INTO perangkat (id, sesi_id, nama_panggilan, nama_kerangka, jenis, platform, token_hash, bergabung_pada, dicabut_pada) VALUES ('p1','s1','Budi','budi','hp','android','h',1,9)",
+    ).run();
+    db.prepare("INSERT INTO peristiwa (sesi_id, perangkat_id, waktu, jenis) VALUES ('s1','p1',2,'gabung')").run();
+
+    expect(jalankanMigrasi(db, semua.slice(0, 3))).toEqual(["003_nama_dicabut_bebas.sql"]);
+    expect(db.pragma("user_version", { simple: true })).toBe(3);
+    expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
+    // DROP TABLE tidak memicu ON DELETE SET NULL / CASCADE
+    expect(db.prepare("SELECT perangkat_id FROM peristiwa").get()).toEqual({ perangkat_id: "p1" });
+    expect(db.prepare("SELECT nama_panggilan, dicabut_pada FROM perangkat").get()).toEqual({
+      nama_panggilan: "Budi",
+      dicabut_pada: 9,
+    });
+    // nama perangkat yang dicabut boleh dipakai lagi (UNIQUE nama mentah sudah dibuang)
+    expect(() =>
+      db.prepare(
+        "INSERT INTO perangkat (id, sesi_id, nama_panggilan, nama_kerangka, jenis, platform, token_hash, bergabung_pada) VALUES ('p2','s1','Budi','budi','hp','android','h',3)",
+      ).run(),
+    ).not.toThrow();
+    // foreign key benar-benar aktif lagi
+    expect(() =>
+      db.prepare("INSERT INTO peristiwa (sesi_id, perangkat_id, waktu, jenis) VALUES ('s1','tidakada',4,'gabung')").run(),
+    ).toThrow(/FOREIGN KEY/);
+  });
+
+  it("migrasi yang merusak rujukan foreign key dibatalkan seluruhnya", () => {
+    const db = dbKosong();
+    db.pragma("foreign_keys = ON");
+    jalankanMigrasi(db, bacaMigrasi().slice(0, 1));
+    const rusak = {
+      nomor: 2,
+      nama: "002_rusak.sql",
+      sql: "INSERT INTO peristiwa (sesi_id, waktu, jenis) VALUES ('tidakada', 1, 'gabung');",
+    };
+    expect(() => jalankanMigrasi(db, [bacaMigrasi()[0]!, rusak])).toThrow(/foreign key/);
+    expect(db.pragma("user_version", { simple: true })).toBe(1);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM peristiwa").get()).toEqual({ n: 0 });
+    expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
+  });
+});
+
+describe("jalankanMigrasi di dalam transaksi (review 3.2 R2-a)", () => {
+  it("menolak berjalan, supaya DROP TABLE tidak memicu CASCADE", () => {
+    const db = dbKosong();
+    db.pragma("foreign_keys = ON");
+    db.exec("BEGIN");
+    expect(() => jalankanMigrasi(db, bacaMigrasi().slice(0, 1))).toThrow(/transaksi/);
+    db.exec("ROLLBACK");
+    expect(db.pragma("user_version", { simple: true })).toBe(0);
+    expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
   });
 });

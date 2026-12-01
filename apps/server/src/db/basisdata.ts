@@ -51,14 +51,36 @@ export function jalankanMigrasi(db: BasisData, daftar: Migrasi[] = bacaMigrasi()
     );
   }
   const dijalankan: string[] = [];
-  for (const m of daftar) {
-    if (m.nomor <= versiSekarang) continue;
-    // Satu migrasi = satu transaksi: kalau gagal di tengah, database tidak setengah jadi.
-    db.transaction(() => {
-      db.exec(m.sql);
-      db.pragma(`user_version = ${m.nomor}`);
-    })();
-    dijalankan.push(m.nama);
+  const tertunda = daftar.filter((m) => m.nomor > versiSekarang);
+  if (tertunda.length === 0) return dijalankan;
+
+  // Prosedur resmi SQLite untuk mengubah tabel (https://sqlite.org/lang_altertable.html):
+  // foreign key dimatikan selama migrasi, supaya membangun ulang tabel (DROP lalu RENAME) tidak
+  // memicu ON DELETE CASCADE ke tabel anak. PRAGMA ini harus di luar transaksi. Sebelum tiap
+  // transaksi selesai, foreign_key_check memastikan tidak ada rujukan yang rusak.
+  const fkSemula = db.pragma("foreign_keys", { simple: true }) as number;
+  db.pragma("foreign_keys = OFF");
+  // Di dalam transaksi yang sudah terbuka, PRAGMA di atas diam-diam diabaikan, dan DROP TABLE
+  // akan menghapus data anak lewat CASCADE. Lebih baik gagal keras (review 3.2, R2-a).
+  if (db.inTransaction || db.pragma("foreign_keys", { simple: true }) !== 0) {
+    db.pragma(`foreign_keys = ${fkSemula ? "ON" : "OFF"}`);
+    throw new Error("Migrasi tidak boleh dijalankan di dalam transaksi (foreign key tidak bisa dimatikan)");
+  }
+  try {
+    for (const m of tertunda) {
+      // Satu migrasi = satu transaksi: kalau gagal di tengah, database tidak setengah jadi.
+      db.transaction(() => {
+        db.exec(m.sql);
+        const rusak = db.pragma("foreign_key_check") as unknown[];
+        if (rusak.length > 0) {
+          throw new Error(`Migrasi ${m.nama} merusak ${rusak.length} rujukan foreign key`);
+        }
+        db.pragma(`user_version = ${m.nomor}`);
+      })();
+      dijalankan.push(m.nama);
+    }
+  } finally {
+    db.pragma(`foreign_keys = ${fkSemula ? "ON" : "OFF"}`);
   }
   return dijalankan;
 }

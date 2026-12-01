@@ -50,7 +50,7 @@ export interface BarisPerangkat {
   id: string;
   sesi_id: string;
   nama_panggilan: string;
-  /** kerangka nama (keamanan/nama.ts), unik per sesi; diisi otomatis oleh repositori (migrasi 002) */
+  /** kerangka nama (keamanan/nama.ts), unik per sesi di antara perangkat aktif (migrasi 003); diisi otomatis oleh repositori (migrasi 002) */
   nama_kerangka: string;
   jenis: JenisPerangkat;
   platform: PlatformPerangkat;
@@ -152,7 +152,7 @@ export function buatRepositori(db: BasisData) {
       "SELECT nama_panggilan FROM perangkat WHERE sesi_id = ?",
     ),
     kerangkaDipakai: db.prepare<[string, string], { ada: number }>(
-      "SELECT 1 AS ada FROM perangkat WHERE sesi_id = ? AND nama_kerangka = ?",
+      "SELECT 1 AS ada FROM perangkat WHERE sesi_id = ? AND nama_kerangka = ? AND dicabut_pada IS NULL",
     ),
     perbaruiStatusPerangkat: db.prepare<[StatusPerangkat, number, string]>(
       "UPDATE perangkat SET status = ?, terakhir_terlihat = ? WHERE id = ?",
@@ -164,7 +164,7 @@ export function buatRepositori(db: BasisData) {
       "UPDATE perangkat SET dicabut_pada = ?, status = 'offline' WHERE id = ? AND dicabut_pada IS NULL",
     ),
     gantiNama: db.prepare<[string, string, string]>(
-      "UPDATE perangkat SET nama_panggilan = ?, nama_kerangka = ? WHERE id = ?",
+      "UPDATE perangkat SET nama_panggilan = ?, nama_kerangka = ? WHERE id = ? AND dicabut_pada IS NULL",
     ),
 
     // jendela_aktivitas
@@ -218,7 +218,7 @@ export function buatRepositori(db: BasisData) {
     // --- perangkat ---
     /**
      * Menambah perangkat. Kerangka nama dihitung di sini. Nama yang kerangkanya sudah dipakai
-     * di sesi yang sama ditolak DB (SqliteError SQLITE_CONSTRAINT_UNIQUE).
+     * perangkat AKTIF (belum dicabut) di sesi yang sama ditolak DB (SqliteError SQLITE_CONSTRAINT_UNIQUE).
      */
     tambahPerangkat(p: PerangkatBaru): void {
       s.tambahPerangkat.run({ ...p, nama_kerangka: kerangkaNama(p.nama_panggilan) });
@@ -229,7 +229,7 @@ export function buatRepositori(db: BasisData) {
     hitungPerangkat: (sesiId: string, jenis: JenisPerangkat): number =>
       s.hitungPerangkat.get(sesiId, jenis)?.jumlah ?? 0,
     namaDiSesi: (sesiId: string): string[] => s.namaDiSesi.all(sesiId).map((r) => r.nama_panggilan),
-    /** Apakah sudah ada nama yang tampak sama (kerangka sama) di sesi ini? Untuk pesan galat ramah. */
+    /** Apakah perangkat aktif di sesi ini sudah memakai nama yang tampak sama (kerangka sama)? Untuk pesan galat ramah. */
     namaMiripDipakai: (sesiId: string, nama: string): boolean =>
       s.kerangkaDipakai.get(sesiId, kerangkaNama(nama)) !== undefined,
     perbaruiStatusPerangkat: (id: string, status: StatusPerangkat, waktu: number): boolean =>
@@ -239,7 +239,10 @@ export function buatRepositori(db: BasisData) {
     /** Cabut token (dikeluarkan dosen). true hanya pada pencabutan pertama. */
     cabutPerangkat: (id: string, waktu: number): boolean =>
       s.cabutPerangkat.run(waktu, id).changes === 1,
-    /** Ganti nama (dosen). Kerangka ikut diperbarui; bentrok kerangka → SqliteError UNIQUE. */
+    /**
+     * Ganti nama (dosen). Kerangka ikut diperbarui; bentrok kerangka → SqliteError UNIQUE.
+     * false bila perangkat tidak ada atau sudah dicabut (review 3.2, R2-b).
+     */
     gantiNama: (id: string, nama: string): boolean =>
       s.gantiNama.run(nama, kerangkaNama(nama), id).changes === 1,
 

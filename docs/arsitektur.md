@@ -346,6 +346,14 @@ flowchart LR
     `ipKlien`, `sesi_id` dari DB, `device_id` setelah autentikasi) — jangan pernah string
     mentah dari klien. `bersihkan()` dipanggil tiap menit (`setInterval(...).unref()`).
     `tungguMs` bisa `Infinity`; ubah dulu sebelum dipakai di header `Retry-After`.
+  - Tambahan review ulang 3.2 (disetujui lead 01-12-2026):
+    - Ember global join gagal hanya berkurang setelah kode **terbukti salah**, dan tidak pernah
+      menghalangi kode yang benar. Kalau menghalangi, banjir kode salah bisa memblokir semua join.
+    - Login dosen dari `localhost` juga lolos dari ember global login gagal, supaya dosen di
+      laptop tidak pernah terkunci.
+    - Batas per IP yang longgar berarti satu mahasiswa bisa mengisi penuh sesi (100 perangkat)
+      dalam satu ledakan. Penangkalnya ada di panel dosen: **kunci join**, **ganti kode join**,
+      dan **keluarkan perangkat secara massal** (mis. semua yang join dalam rentang waktu tertentu).
   - Jangan memakai `trustProxy` / `X-Forwarded-For` Fastify. README Fase 7: jangan menjalankan
     proxy dev atau penerus port ke LAN saat kelas berlangsung, karena koneksi lewat proxy
     tampak dari loopback dan header CF palsu ikut dipercaya.
@@ -356,7 +364,7 @@ flowchart LR
   Tambahan review 3.2 (disetujui 01-12-2026): huruf nama dibatasi ke daftar putih ASCII +
   Latin-1 + Latin Extended-A di skema `namaPanggilan`; kerangka juga menyatukan I/l/1, O/0,
   rn/m, vv/w dan membuang spasi serta `- _ .`; kerangka disimpan di kolom `nama_kerangka`
-  dengan UNIQUE per sesi (migrasi 002). Saringan kata kasar mengecek per kata, dengan kata
+  dengan UNIQUE per sesi di antara perangkat yang belum dicabut (migrasi 002 dan 003). Saringan kata kasar mengecek per kata, dengan kata
   satu huruf berurutan digabung dulu ("a.s.u" → "asu"). Kodenya ada di `keamanan/nama.ts`.
 - [ ] **B5 Aktuator:** jumlah perintah dibatasi, mis. 1 per detik per tujuan dan 30 per menit.
   HP memberi jeda minimal 1 detik antar perintah warna, warna tidak berkedip lebih dari
