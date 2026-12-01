@@ -198,13 +198,27 @@ konstanta di `packages/shared` agar mudah diubah dan didiskusikan di kelas):
 
 | Urutan cek | Aktivitas | Syarat (draf) |
 |---|---|---|
-| 1 | `lompat` | ada ≥ 1 lompatan (min_g < 0,4 lalu peak_g > 2,0) |
+| 1 | `lompat` | detektor menghitung ≥ 1 lompatan (melayang < 0,4 g selama ≥ 100 ms, lalu > 2,0 g dalam 400 ms), **atau** di jendela itu min_g < 0,4 dan peak_g > 2,0 (pendaratan jatuh di jendela berikutnya) |
 | 2 | `diam` | std \|a\| < 0,6 m/s² |
-| 3 | `lari` | frekuensi dominan ≥ 2,3 Hz dan std > 3,0 m/s² |
-| 4 | `jalan` | frekuensi dominan 1,2–2,3 Hz dan std > 0,8 m/s² |
-| 5 | `tidak_diketahui` | selain di atas (mis. HP dikocok di tangan) |
+| 3 | `lari` | berirama (kejelasan ≥ 0,5) dan frekuensi dominan ≥ 2,3 Hz dan std > 3,0 m/s² |
+| 4 | `jalan` | berirama (kejelasan ≥ 0,5) dan frekuensi dominan 1,2–2,3 Hz dan std > 0,8 m/s² |
+| 5 | `tidak_diketahui` | selain di atas (mis. HP dikocok di tangan: tidak berirama, kejelasan ≤ 0,1) |
 
-`confidence` dihitung dari jarak fitur ke ambang terdekat (0–1). Pengembangan lanjutan (di luar
+Syarat "berirama" ditambahkan di Fase 2 karena HP yang dikocok bisa punya std dan frekuensi
+seperti jalan/lari; yang membedakan adalah irama yang teratur (`dom_kejelasan`). Celah yang
+disadari: frekuensi > 2,3 Hz dengan std 0,8–3,0 (jalan sangat cepat) dan frekuensi < 1,2 Hz
+menjadi `tidak_diketahui` sampai dikalibrasi dengan HP asli di Fase 5.
+
+`confidence` = "seberapa jauh dari garis batas":
+
+1. Tiap syarat diberi skor margin s = (nilai − ambang) ÷ skala, dibatasi ke [−1, 1]; s ≥ 0 berarti
+   terpenuhi (tepat di ambang dianggap lolos). Skala ada di `SKALA_KEYAKINAN` (`konstanta.ts`).
+2. Skor kelas = skor syarat paling lemah. Lompatan yang sudah dihitung detektor memberi skor 1.
+3. Kelas pertama (menurut urutan cek) dengan skor ≥ 0 dipilih: `confidence = 0,5 + 0,5 × skor`
+   (0,5 tepat di ambang, 1 bila jauh).
+4. `tidak_diketahui`: `confidence = 0,5 + 0,5 × jarak kelas terdekat dari lolos`.
+
+Pengembangan lanjutan (di luar
 MVP): mengganti aturan dengan model ML kecil (mis. k-NN) yang dilatih dari data kelas yang
 diekspor.
 

@@ -68,6 +68,33 @@ export const AMBANG = {
     frek_maks: 2.3,
     std_min: 0.8,
   },
+  irama: {
+    /**
+     * syarat tambahan jalan/lari: gerak harus berirama (dom_kejelasan minimal ini).
+     * Sinyal sintetis: jalan/lari ≥ 0,85, HP dikocok ≤ 0,08.
+     */
+    kejelasan_min: 0.5,
+  },
+} as const;
+
+/**
+ * Skala untuk menghitung `confidence` (seberapa jauh fitur dari ambang).
+ * Skor margin satu syarat = (nilai − ambang) ÷ skala, dibatasi ke [−1, 1].
+ * Contoh: std 1,8 dengan ambang jalan 0,8 dan skala 0,8 → skor 1 (jauh dari batas).
+ */
+export const SKALA_KEYAKINAN = {
+  /** m/s²; diam memakai ambangnya sendiri (0,6) */
+  std_diam: 0.6,
+  std_jalan: 0.8,
+  /** 1 m/s² (bukan ambangnya, 3,0): lari khas std ±3,5 sudah jelas berbeda dari jalan */
+  std_lari: 1.0,
+  /** Hz */
+  frek: 0.5,
+  /** tanpa satuan (0–1) */
+  kejelasan: 0.5,
+  /** satuan g */
+  melayang_g: 0.4,
+  puncak_g: 2.0,
 } as const;
 
 /**
