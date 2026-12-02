@@ -167,3 +167,61 @@ describe("EmberToken: validasi konstruktor", () => {
     expect(e.ambil("a").boleh).toBe(true);
   });
 });
+
+describe("EmberToken.tersedia: mengintip tanpa mengambil", () => {
+  it("kunci baru dianggap penuh dan tidak ditambahkan ke ingatan", () => {
+    const { ember } = buat({ kapasitas: 5 });
+    const h = ember.tersedia("baru");
+    expect(h).toEqual({ boleh: true, sisa: 5, tungguMs: 0 });
+    expect(ember.ukuran).toBe(0);
+  });
+
+  it("mengintip berkali-kali tidak mengurangi token", () => {
+    const { ember } = buat({ kapasitas: 3 });
+    for (let i = 0; i < 10; i++) expect(ember.tersedia("a").boleh).toBe(true);
+    for (let i = 0; i < 3; i++) expect(ember.ambil("a").boleh).toBe(true);
+    expect(ember.ambil("a").boleh).toBe(false);
+  });
+
+  it("melaporkan sisa token sesudah pengambilan, tanpa mengubahnya", () => {
+    const { ember } = buat({ kapasitas: 5 });
+    ember.ambil("a");
+    ember.ambil("a");
+    expect(ember.tersedia("a").sisa).toBe(3);
+    expect(ember.tersedia("a").sisa).toBe(3);
+  });
+
+  it("ember kosong: tidak boleh dan memberi waktu tunggu", () => {
+    const { ember } = buat({ kapasitas: 2, isiPerDetik: 2 });
+    ember.ambil("a");
+    ember.ambil("a");
+    const h = ember.tersedia("a");
+    expect(h.boleh).toBe(false);
+    expect(h.sisa).toBe(0);
+    expect(h.tungguMs).toBe(500);
+  });
+
+  it("memperhitungkan isi ulang seiring waktu", () => {
+    const { ember, jam } = buat({ kapasitas: 2, isiPerDetik: 1 });
+    ember.ambil("a");
+    ember.ambil("a");
+    expect(ember.tersedia("a").boleh).toBe(false);
+    jam.t += 1000;
+    expect(ember.tersedia("a").boleh).toBe(true);
+  });
+
+  it("jumlah lebih besar dari kapasitas tidak pernah tersedia (Infinity)", () => {
+    const { ember } = buat({ kapasitas: 3 });
+    const h = ember.tersedia("a", 4);
+    expect(h.boleh).toBe(false);
+    expect(h.tungguMs).toBe(Infinity);
+  });
+
+  it("jam mundur tidak mengubah hasil intipan", () => {
+    const { ember, jam } = buat({ kapasitas: 2, isiPerDetik: 1 });
+    ember.ambil("a");
+    ember.ambil("a");
+    jam.t -= 5000;
+    expect(ember.tersedia("a").boleh).toBe(false);
+  });
+});

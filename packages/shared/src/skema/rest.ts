@@ -123,7 +123,42 @@ export const skemaPerintahDosen = z.discriminatedUnion("type", [
   z.strictObject({ to: tujuanPerintah, type: z.literal("pesan"), text: teksSingkat }),
 ]);
 
+// ---------------------------------------------------------------------------
+// Panel dosen: login dan pengelolaan sesi (tugas 3.3)
+// ---------------------------------------------------------------------------
+
+/** POST /api/dosen/login. Kata sandi dibandingkan dalam waktu tetap di server. */
+export const skemaLoginDosen = z.strictObject({
+  password: z.string().min(1).max(200),
+});
+
+/** POST /api/dosen/sesi — membuat sesi baru (hanya satu sesi aktif sekaligus). */
+export const skemaBuatSesi = z.strictObject({
+  title: teksTampil(80, "judul"),
+});
+
+/** POST /api/dosen/sesi/{id}/kunci-join — kunci atau buka join sesi (review 3.2, P4). */
+export const skemaKunciJoin = z.strictObject({
+  locked: z.boolean(),
+});
+
+/** Satu sesi seperti yang dilihat panel dosen (memuat kode join, jadi HANYA untuk dosen). */
+export const skemaSesiDosen = z.strictObject({
+  id: idEntitas,
+  code: z.string().regex(POLA_KODE),
+  title: teksTampil(80, "judul"),
+  status: z.enum(["aktif", "selesai"]),
+  created_at: waktu,
+  ended_at: waktu.nullable(),
+  /** true = join ditutup sementara oleh dosen (disimpan di memori server) */
+  join_locked: z.boolean(),
+});
+
 export type InfoJawaban = z.infer<typeof skemaInfoJawaban>;
+export type LoginDosen = z.infer<typeof skemaLoginDosen>;
+export type BuatSesi = z.infer<typeof skemaBuatSesi>;
+export type KunciJoin = z.infer<typeof skemaKunciJoin>;
+export type SesiDosen = z.infer<typeof skemaSesiDosen>;
 export type JoinPermintaan = z.infer<typeof skemaJoinPermintaan>;
 export type JoinJawaban = z.infer<typeof skemaJoinJawaban>;
 export type TantanganPermintaan = z.infer<typeof skemaTantanganPermintaan>;

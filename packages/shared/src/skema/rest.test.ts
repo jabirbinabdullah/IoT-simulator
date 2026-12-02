@@ -3,7 +3,11 @@ import * as indeks from "../index.js";
 import {
   skemaInfoJawaban,
   skemaJoinJawaban,
+  skemaBuatSesi,
   skemaJoinPermintaan,
+  skemaKunciJoin,
+  skemaLoginDosen,
+  skemaSesiDosen,
   skemaPerintahDosen,
   skemaTantanganPermintaan,
 } from "./rest.js";
@@ -540,5 +544,77 @@ describe("skemaInfoJawaban (GET /api/info)", () => {
   it("menolak session_title kosong atau terlalu panjang", () => {
     expect(lolosInfo({ ...INFO, session_title: "" })).toBe(false);
     expect(lolosInfo({ ...INFO, session_title: "a".repeat(81) })).toBe(false);
+  });
+});
+
+describe("skema panel dosen (tugas 3.3)", () => {
+  const SESI = {
+    id: "s4n8w2p6",
+    code: "K7P2QX",
+    title: "IoT - Pertemuan 5",
+    status: "aktif",
+    created_at: 1764480000000,
+    ended_at: null,
+    join_locked: false,
+  };
+  const ok = (skema: { safeParse: (x: unknown) => { success: boolean } }, x: unknown) =>
+    skema.safeParse(x).success;
+
+  it("skemaLoginDosen menerima kata sandi 1 sampai 200 karakter", () => {
+    expect(ok(skemaLoginDosen, { password: "a" })).toBe(true);
+    expect(ok(skemaLoginDosen, { password: "x".repeat(200) })).toBe(true);
+  });
+
+  it("skemaLoginDosen menolak kosong, terlalu panjang, bukan teks, hilang, atau ada field lain", () => {
+    expect(ok(skemaLoginDosen, { password: "" })).toBe(false);
+    expect(ok(skemaLoginDosen, { password: "x".repeat(201) })).toBe(false);
+    expect(ok(skemaLoginDosen, { password: 123 })).toBe(false);
+    expect(ok(skemaLoginDosen, {})).toBe(false);
+    expect(ok(skemaLoginDosen, { password: "abc", extra: 1 })).toBe(false);
+    expect(ok(skemaLoginDosen, null)).toBe(false);
+  });
+
+  it("skemaBuatSesi menerima judul biasa dan menolak judul kosong, spasi saja, terlalu panjang, atau tersembunyi", () => {
+    expect(ok(skemaBuatSesi, { title: "Pertemuan 5" })).toBe(true);
+    expect(ok(skemaBuatSesi, { title: "x".repeat(80) })).toBe(true);
+    expect(ok(skemaBuatSesi, { title: "" })).toBe(false);
+    expect(ok(skemaBuatSesi, { title: "    " })).toBe(false);
+    expect(ok(skemaBuatSesi, { title: "x".repeat(81) })).toBe(false);
+    expect(ok(skemaBuatSesi, { title: "a\nb" })).toBe(false);
+    expect(ok(skemaBuatSesi, { title: "a​b" })).toBe(false);
+  });
+
+  it("skemaBuatSesi menolak field hilang atau berlebih", () => {
+    expect(ok(skemaBuatSesi, {})).toBe(false);
+    expect(ok(skemaBuatSesi, { title: "ok", status: "selesai" })).toBe(false);
+  });
+
+  it("skemaKunciJoin hanya menerima locked berupa boolean", () => {
+    expect(ok(skemaKunciJoin, { locked: true })).toBe(true);
+    expect(ok(skemaKunciJoin, { locked: false })).toBe(true);
+    expect(ok(skemaKunciJoin, {})).toBe(false);
+    expect(ok(skemaKunciJoin, { locked: "true" })).toBe(false);
+    expect(ok(skemaKunciJoin, { locked: 1 })).toBe(false);
+    expect(ok(skemaKunciJoin, { locked: true, lain: 1 })).toBe(false);
+  });
+
+  it("skemaSesiDosen menerima sesi aktif dan sesi selesai", () => {
+    expect(ok(skemaSesiDosen, SESI)).toBe(true);
+    expect(ok(skemaSesiDosen, { ...SESI, status: "selesai", ended_at: 1764480060000, join_locked: true })).toBe(true);
+  });
+
+  it("skemaSesiDosen menolak id, kode, status, waktu, atau field yang salah", () => {
+    expect(ok(skemaSesiDosen, { ...SESI, id: "BAD" })).toBe(false);
+    expect(ok(skemaSesiDosen, { ...SESI, code: "K7P2Q" })).toBe(false); // 5 karakter
+    expect(ok(skemaSesiDosen, { ...SESI, code: "K7P2QO" })).toBe(false); // O di luar alfabet
+    expect(ok(skemaSesiDosen, { ...SESI, code: "k7p2qx" })).toBe(false); // huruf kecil
+    expect(ok(skemaSesiDosen, { ...SESI, status: "dihapus" })).toBe(false);
+    expect(ok(skemaSesiDosen, { ...SESI, created_at: -1 })).toBe(false);
+    expect(ok(skemaSesiDosen, { ...SESI, created_at: 1.5 })).toBe(false);
+    expect(ok(skemaSesiDosen, { ...SESI, ended_at: undefined })).toBe(false);
+    expect(ok(skemaSesiDosen, { ...SESI, join_locked: "ya" })).toBe(false);
+    expect(ok(skemaSesiDosen, { ...SESI, rahasia: 1 })).toBe(false);
+    const { join_locked: _hapus, ...tanpaKunci } = SESI;
+    expect(ok(skemaSesiDosen, tanpaKunci)).toBe(false);
   });
 });

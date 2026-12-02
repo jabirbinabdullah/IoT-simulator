@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dariLoopback, ipKlien, kunciLajuIp } from "./ip-klien.js";
+import { dariLoopback, ipKlien, kunciLajuIp, permintaanLokal } from "./ip-klien.js";
 
 describe("dariLoopback", () => {
   it("mengenali alamat loopback", () => {
@@ -84,5 +84,37 @@ describe("kunciLajuIp", () => {
   it("'::' dan '::1' tidak error", () => {
     expect(kunciLajuIp("::1")).toBe("0000:0000:0000:0000::/64");
     expect(kunciLajuIp("::")).toBe("0000:0000:0000:0000::/64");
+  });
+});
+
+describe("permintaanLokal", () => {
+  it("soket loopback tanpa header CF-Connecting-IP dianggap lokal", () => {
+    for (const soket of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+      expect(permintaanLokal(soket, {})).toBe(true);
+    }
+  });
+
+  it("soket loopback dengan header CF-Connecting-IP (lewat tunnel) bukan lokal", () => {
+    expect(permintaanLokal("127.0.0.1", { "cf-connecting-ip": "203.0.113.9" })).toBe(false);
+  });
+
+  it("header yang ada tetapi kosong atau rusak tetap membuat permintaan bukan lokal", () => {
+    expect(permintaanLokal("127.0.0.1", { "cf-connecting-ip": "" })).toBe(false);
+    expect(permintaanLokal("127.0.0.1", { "cf-connecting-ip": "bukan-ip" })).toBe(false);
+  });
+
+  it("soket non-loopback bukan lokal, dengan atau tanpa header", () => {
+    expect(permintaanLokal("192.168.1.5", {})).toBe(false);
+    expect(permintaanLokal("8.8.8.8", { "cf-connecting-ip": "127.0.0.1" })).toBe(false);
+    expect(permintaanLokal("::ffff:10.0.0.1", {})).toBe(false);
+  });
+
+  it("alamat soket tidak diketahui bukan lokal", () => {
+    expect(permintaanLokal(undefined, {})).toBe(false);
+    expect(permintaanLokal("", {})).toBe(false);
+  });
+
+  it("header lain tidak memengaruhi", () => {
+    expect(permintaanLokal("127.0.0.1", { "x-forwarded-for": "8.8.8.8" })).toBe(true);
   });
 });

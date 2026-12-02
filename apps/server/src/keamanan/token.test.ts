@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { BYTE_TOKEN, bentukTokenSah, buatToken, cocokToken, hashToken } from "./token.js";
 
 describe("buatToken", () => {
-  it("menghasilkan 43 karakter base64url", () => {
+  it("menghasilkan 64 karakter hex huruf kecil (sesuai skemaJoinJawaban)", () => {
     const t = buatToken();
-    expect(t).toHaveLength(43);
-    expect(t).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(t).toHaveLength(64);
+    expect(t).toMatch(/^[0-9a-f]{64}$/);
     expect(BYTE_TOKEN).toBe(32);
   });
 
@@ -24,9 +24,12 @@ describe("bentukTokenSah", () => {
     expect(bentukTokenSah(undefined)).toBe(false);
     expect(bentukTokenSah(123)).toBe(false);
     expect(bentukTokenSah(null)).toBe(false);
-    expect(bentukTokenSah("a".repeat(42))).toBe(false);
-    expect(bentukTokenSah("a".repeat(44))).toBe(false);
-    expect(bentukTokenSah("a".repeat(42) + "=")).toBe(false);
+    expect(bentukTokenSah("a".repeat(63))).toBe(false);
+    expect(bentukTokenSah("a".repeat(65))).toBe(false);
+    expect(bentukTokenSah("A".repeat(64))).toBe(false); // hanya huruf kecil
+    expect(bentukTokenSah("g".repeat(64))).toBe(false); // bukan hex
+    expect(bentukTokenSah("a".repeat(63) + "=")).toBe(false);
+    expect(bentukTokenSah("a".repeat(64))).toBe(true);
     expect(bentukTokenSah("")).toBe(false);
   });
 });

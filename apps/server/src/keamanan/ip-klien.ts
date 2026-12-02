@@ -50,6 +50,19 @@ export function ipKlien(
 }
 
 /**
+ * Permintaan dari laptop dosen sendiri (mis. panel di http://localhost:3000): soket loopback
+ * DAN tanpa header CF-Connecting-IP. Permintaan lewat tunnel juga datang dari loopback, tetapi
+ * selalu membawa header itu, jadi tidak dianggap lokal. Dipakai untuk membebaskan dosen dari
+ * batas login (B3, review 3.2 P4).
+ */
+export function permintaanLokal(
+  alamatSoket: string | undefined,
+  headers: Record<string, string | string[] | undefined>,
+): boolean {
+  return dariLoopback(alamatSoket) && headers[NAMA_HEADER] === undefined;
+}
+
+/**
  * Kunci rate limit dari sebuah IP. IPv6: satu pelanggan biasanya mendapat satu blok /64,
  * jadi yang dipakai adalah 64 bit pertamanya — kalau tidak, penyerang cukup berganti alamat
  * di dalam bloknya sendiri untuk mendapat ember baru. IPv4 dipakai apa adanya.

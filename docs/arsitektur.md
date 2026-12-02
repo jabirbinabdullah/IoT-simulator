@@ -279,7 +279,10 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `GET /api/info` | publik | nama sesi aktif, URL publik (untuk QR), waktu server |
 | `POST /api/join` | publik, rate limit | gabung sesi dengan kode + nama panggilan → token |
 | `POST /api/dosen/login` · `/logout` | publik (dibatasi 5×/menit) | login panel dosen → cookie |
-| `POST /api/dosen/sesi` | dosen | buat sesi baru (kode 6 karakter otomatis) |
+| `GET /api/dosen/sesi` | dosen | daftar sesi (termasuk kode join dan status kunci join) |
+| `POST /api/dosen/sesi` | dosen | buat sesi baru (kode 6 karakter otomatis); 409 bila masih ada sesi aktif |
+| `POST /api/dosen/sesi/{id}/kunci-join` | dosen | kunci/buka join `{locked}` (disimpan di memori) |
+| `POST /api/dosen/sesi/{id}/ganti-kode` | dosen | kode join baru; HP yang sudah bergabung tidak terpengaruh |
 | `POST /api/dosen/sesi/{id}/akhiri` | dosen | akhiri sesi → siaran `sesi_berakhir` |
 | `DELETE /api/dosen/sesi/{id}` | dosen | hapus sesi beserta seluruh datanya |
 | `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai / batalkan tantangan |

@@ -135,6 +135,9 @@ export function buatRepositori(db: BasisData) {
       "UPDATE sesi SET status = 'selesai', selesai_pada = ? WHERE id = ? AND status = 'aktif'",
     ),
     hapusSesi: db.prepare<[string]>("DELETE FROM sesi WHERE id = ?"),
+    gantiKode: db.prepare<[string, string]>(
+      "UPDATE sesi SET kode = ? WHERE id = ? AND status = 'aktif'",
+    ),
 
     // perangkat
     tambahPerangkat: db.prepare<[PerangkatBaru & { nama_kerangka: string }]>(
@@ -214,6 +217,8 @@ export function buatRepositori(db: BasisData) {
     akhiriSesi: (id: string, waktu: number): boolean => s.akhiriSesi.run(waktu, id).changes === 1,
     /** Hapus sesi beserta seluruh datanya (CASCADE). true bila ada yang dihapus. */
     hapusSesi: (id: string): boolean => s.hapusSesi.run(id).changes === 1,
+    /** Ganti kode join sesi aktif (dosen). Kode bentrok → SqliteError UNIQUE. */
+    gantiKode: (id: string, kode: string): boolean => s.gantiKode.run(kode, id).changes === 1,
 
     // --- perangkat ---
     /**

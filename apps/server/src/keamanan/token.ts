@@ -1,7 +1,8 @@
 /**
  * Token perangkat dan monitor (B2).
  *
- * - Token = 32 byte acak dari crypto.randomBytes (256 bit), ditulis base64url (43 karakter).
+ * - Token = 32 byte acak dari crypto.randomBytes (256 bit), ditulis hex huruf kecil (64 karakter),
+ *   sesuai skemaJoinJawaban di @iot/shared.
  * - Database HANYA menyimpan hash SHA-256 token (hex, 64 karakter). Token asli dikirim sekali
  *   ke HP saat join, lalu dilupakan server.
  * - Pembandingan memakai timingSafeEqual pada dua hash yang panjangnya selalu sama, sehingga
@@ -12,12 +13,12 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 /** Jumlah byte acak per token: 32 byte = 256 bit. */
 export const BYTE_TOKEN = 32;
 
-/** Token sah: tepat 43 karakter base64url (32 byte tanpa padding "="). */
-const POLA_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+/** Token sah: tepat 64 karakter hex huruf kecil (32 byte). */
+const POLA_TOKEN = /^[0-9a-f]{64}$/;
 
 /** Membuat token baru. Simpan `hashToken(token)` ke DB; token asli hanya untuk HP. */
 export function buatToken(): string {
-  return randomBytes(BYTE_TOKEN).toString("base64url");
+  return randomBytes(BYTE_TOKEN).toString("hex");
 }
 
 /** Apakah string berbentuk token yang sah? (pagar murah sebelum hashing) */

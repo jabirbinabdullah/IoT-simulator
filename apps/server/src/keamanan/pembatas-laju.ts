@@ -78,6 +78,21 @@ export class EmberToken {
     return { boleh: false, sisa: Math.floor(e.token), tungguMs };
   }
 
+  /**
+   * Mengintip tanpa mengambil: apakah `jumlah` token tersedia sekarang? Dipakai untuk ember
+   * "hanya yang gagal": cek dulu, dan baru `ambil()` setelah permintaan terbukti gagal.
+   * Tidak menambah kunci baru ke ingatan.
+   */
+  tersedia(kunci: string, jumlah = 1): HasilAmbil {
+    const kini = this.jam();
+    const e = this.ember.get(kunci);
+    const token = e ? this.tokenSaatIni(e, kini) : this.kapasitas;
+    if (token >= jumlah) return { boleh: true, sisa: Math.floor(token), tungguMs: 0 };
+    const tungguMs =
+      jumlah > this.kapasitas ? Infinity : Math.ceil((jumlah - token) / this.isiPerMs);
+    return { boleh: false, sisa: Math.floor(token), tungguMs };
+  }
+
   /** Mengosongkan ingatan untuk satu kunci (mis. setelah login dosen berhasil). */
   lupakan(kunci: string): void {
     this.ember.delete(kunci);

@@ -174,6 +174,22 @@ dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim ber
 - `platform`: `android` | `ios` | `lainnya`.
 - Galat: `400` (input salah), `404` (kode tidak ada/sesi selesai), `429` (terlalu sering).
 
+**`POST /api/dosen/login`** → `{ "password": "…" }`. Berhasil: `204` + cookie `dosen`
+(`HttpOnly; Secure; SameSite=Strict; Path=/api/dosen`, 8 jam). Salah: `401`. Terlalu sering:
+`429` + `Retry-After` (5×/menit per IP dan 20 gagal per 10 menit untuk semua IP; login dari
+laptop dosen sendiri lewat `localhost` bebas batas). Semua `POST/PATCH/DELETE` ke
+`/api/dosen/*` wajib membawa header `Origin` dari URL tunnel atau `localhost` (`403` bila tidak).
+
+**`POST /api/dosen/sesi`** → `{ "title": "IoT — Pertemuan 5" }`. Jawaban (juga untuk
+`GET /api/dosen/sesi`, `…/akhiri`, `…/kunci-join`, `…/ganti-kode`):
+```json
+{ "id": "k3x9q2m7a0bz", "code": "K7P2QX", "title": "IoT — Pertemuan 5", "status": "aktif",
+  "created_at": 1764480000000, "ended_at": null, "join_locked": false }
+```
+Hanya satu sesi aktif sekaligus (`409 sesi_aktif_masih_ada`). `…/kunci-join` menerima
+`{ "locked": true }`. Galat memakai bentuk `{ "error": "<kode>" }`; galat validasi menambah
+`fields` berisi nama field saja, tanpa nilai masukan.
+
 **`POST /api/dosen/sesi/{id}/tantangan`**
 ```json
 { "action": "mulai", "kind": "lompat_n", "target": 10, "duration_s": 60 }
