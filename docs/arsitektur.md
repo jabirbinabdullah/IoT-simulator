@@ -281,11 +281,14 @@ Pemasangan (tugas 3.5, disetujui lead 02-12-2026), kode di `apps/server/src/mqtt
   sah cukup ditolak (granted `0x80`).
 - **Batas koneksi:** upgrade WebSocket per IP 150 (+2/detik, ramah NAT kampus; semula 30),
   maks 300 koneksi sekaligus, maks 60 koneksi yang **belum login**, dan CONNECT harus selesai
-  dalam 10 detik (review 3.5 S1/S2). `Origin` tidak dicek karena autentikasi memakai token,
+  dalam 10 detik (review 3.5 S1/S2). Bila 60 koneksi belum-login sudah penuh, yang **paling lama**
+  digusur, bukan koneksi baru yang ditolak; HP sah login dalam < 1 detik, jadi soket penyerang
+  yang menggantung selalu tergusur lebih dulu (review ulang 3.5 S-A). `Origin` tidak dicek karena autentikasi memakai token,
   bukan cookie.
 - **Ukuran paket:** penjaga `mqtt/penjaga-paket.ts` membaca header setiap paket MQTT dan memutus
   koneksi bila panjangnya > 2 KB, **sebelum** pengurai Aedes menampungnya (review 3.5 T1).
-- **Catatan peristiwa:** `tolak_auth` paling banyak 1× per menit per perangkat per alasan;
+- **Catatan peristiwa:** `tolak_auth` paling banyak 1× per menit per perangkat per alasan, dengan
+  `berulang: n` = jumlah percobaan yang diredam sejak baris sebelumnya (review ulang 3.5 R-B);
   Last Will dari klien yang sudah dinonaktifkan server tidak dicatat sebagai `tolak_acl`.
 - **Keluarkan / sesi berakhir:** server mengirim `dikeluarkan` / `sesi_berakhir` (QoS 1), lalu
   memutus klien ±2 detik kemudian. Publish setelah itu (termasuk Last Will) ditolak. Token

@@ -72,9 +72,9 @@ export class LayananMqtt {
   private readonly klienAktif = new Map<string, Client>();
   private readonly soket = new Set<Duplex>();
   /** soket yang belum login (belum clientReady), untuk batas MAKS_BELUM_LOGIN */
-  private readonly belumLogin = new Set<unknown>();
-  /** waktu terakhir tolak_auth dicatat per "perangkat:alasan" */
-  private readonly tolakTerakhir = new Map<string, number>();
+  private readonly belumLogin = new Set<Duplex>();
+  /** tolak_auth terakhir yang dicatat per "perangkat:alasan", dan berapa yang diredam sejak itu */
+  private readonly tolakTerakhir = new Map<string, { waktu: number; diredam: number }>();
   private log: FastifyInstance["log"] | null = null;
   private readonly timer = new Set<NodeJS.Timeout>();
   private readonly emberIp: EmberToken;
@@ -173,7 +173,10 @@ export class LayananMqtt {
         this.opsi.tokenMonitor.bersihkan();
         const kini = this.opsi.jam();
         for (const [k, t] of this.tolakTerakhir) {
-          if (kini - t >= SELANG_CATAT_TOLAK_MS || kini < t) this.tolakTerakhir.delete(k);
+          // Entri dengan percobaan yang diredam disimpan sampai dicatat pada percobaan berikutnya.
+          if (t.diredam === 0 && (kini - t.waktu >= SELANG_CATAT_TOLAK_MS || kini < t.waktu)) {
+            this.tolakTerakhir.delete(k);
+          }
         }
       }, 60_000);
       pembersih.unref();
@@ -190,6 +193,16 @@ export class LayananMqtt {
   /** Jumlah klien MQTT yang sedang tersambung (untuk tes dan metrik). */
   get jumlahKlien(): number {
     return this.klienAktif.size;
+  }
+
+  /** Jumlah soket WebSocket MQTT yang terbuka, login maupun belum (untuk tes dan metrik). */
+  get jumlahSoket(): number {
+    return this.soket.size;
+  }
+
+  /** Jumlah soket yang belum menyelesaikan login (untuk tes dan metrik). */
+  get jumlahBelumLogin(): number {
+    return this.belumLogin.size;
   }
 
   /**
@@ -285,21 +298,31 @@ export class LayananMqtt {
     const kunci = `${ktx.peran === "perangkat" ? ktx.perangkatId : ktx.monitorId}:${alasan}`;
     const kini = this.opsi.jam();
     const terakhir = this.tolakTerakhir.get(kunci);
-    if (terakhir === undefined || kini - terakhir >= SELANG_CATAT_TOLAK_MS || kini < terakhir) {
-      this.tolakTerakhir.set(kunci, kini);
-      this.catatTolak(ktx, "tolak_auth", alasan);
+    if (terakhir === undefined || kini - terakhir.waktu >= SELANG_CATAT_TOLAK_MS || kini < terakhir.waktu) {
+      // `berulang` = percobaan yang diredam sejak baris sebelumnya, supaya dosen tetap melihat
+      // seberapa gencar percobaannya (review ulang 3.5 R-B).
+      const berulang = terakhir?.diredam ?? 0;
+      this.tolakTerakhir.set(kunci, { waktu: kini, diredam: 0 });
+      this.catatTolak(ktx, "tolak_auth", alasan, berulang > 0 ? { berulang } : {});
+    } else {
+      terakhir.diredam++;
     }
     return null;
   }
 
-  private catatTolak(ktx: KonteksKlien, jenis: "tolak_acl" | "tolak_auth", alasan: string): void {
+  private catatTolak(
+    ktx: KonteksKlien,
+    jenis: "tolak_acl" | "tolak_auth",
+    alasan: string,
+    tambahan: Record<string, number> = {},
+  ): void {
     try {
       this.opsi.repo.catatPeristiwa({
         sesi_id: ktx.sesiId,
         perangkat_id: ktx.peran === "perangkat" ? ktx.perangkatId : null,
         waktu: this.opsi.jam(),
         jenis,
-        detail: { alasan },
+        detail: { alasan, ...tambahan },
       });
     } catch {
       // Sesi bisa saja baru dihapus; mencatat peristiwa tidak boleh menggagalkan broker.
@@ -325,10 +348,19 @@ export class LayananMqtt {
     if (req.url !== PATH_MQTT) return tolak(404, "Not Found");
     const ip = kunciLajuIp(ipKlien(req.socket.remoteAddress, req.headers));
     if (!this.emberIp.ambil(ip).boleh) return tolak(429, "Too Many Requests");
+    // Koneksi yang belum login dibatasi tersendiri (review 3.5 S1). Bila penuh, koneksi belum-login
+    // yang PALING LAMA digusur, bukan koneksi baru yang ditolak (review ulang 3.5 S-A): HP sah
+    // menyelesaikan CONNECT dalam < 1 detik, jadi soket penyerang yang menggantung selalu
+    // tergusur lebih dulu dan HP yang menyambung ulang tetap bisa masuk. Set JavaScript menyimpan
+    // urutan masuk, jadi elemen pertama adalah yang tertua.
+    if (this.belumLogin.size >= MAKS_BELUM_LOGIN) {
+      const tertua = this.belumLogin.values().next().value;
+      if (tertua) {
+        this.belumLogin.delete(tertua);
+        tertua.destroy();
+      }
+    }
     if (this.soket.size >= MAKS_KONEKSI) return tolak(503, "Service Unavailable");
-    // Koneksi yang belum login dibatasi tersendiri, supaya soket "menggantung" tanpa CONNECT
-    // tidak bisa memenuhi jatah 300 dan menghalangi HP sah menyambung ulang (review 3.5 S1).
-    if (this.belumLogin.size >= MAKS_BELUM_LOGIN) return tolak(503, "Service Unavailable");
 
     this.wss.handleUpgrade(req, soket, kepala, (ws) => {
       const aliran = createWebSocketStream(ws);

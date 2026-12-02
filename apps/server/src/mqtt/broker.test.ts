@@ -564,7 +564,7 @@ describe("broker: penjaga ukuran paket (T1)", () => {
 });
 
 describe("broker: batas soket belum-login dan waktu CONNECT (S1)", () => {
-  it("60 soket tanpa CONNECT penuh: upgrade ke-61 dijawab 503; setelah satu ditutup, bisa lagi; klien login tidak dihitung", async () => {
+  it("60 soket tanpa CONNECT penuh: upgrade ke-61 tetap diterima (101), soket belum-login tertua ditutup server, jumlah belum-login tidak lebih dari 60", async () => {
     const env = await siapkan();
     const sah = await sambungSah(env, A); // sudah login sebelum soket menggantung
     await vi_waitFor(() => env.app.mqtt.jumlahKlien === 1);
@@ -574,33 +574,37 @@ describe("broker: batas soket belum-login dan waktu CONNECT (S1)", () => {
       await new Promise<void>((s) => w.once("open", () => s()));
       ws.push(w);
     }
-    expect(await kodeUpgrade(env.url, { "cf-connecting-ip": "203.0.113.200" })).toBe(503);
-    expect(sah.c.connected).toBe(true);
-    ws[0]!.close();
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(60);
+    expect(await kodeUpgrade(env.url, { "cf-connecting-ip": "203.0.113.200" })).toBe(101);
+    // soket tertua ditutup oleh server, bukan oleh klien
     await vi_waitFor(() => ws[0]!.readyState === WebSocket.CLOSED);
-    let kode = 0;
-    // Server perlu sesaat untuk menyadari soket tertutup; ulangi sampai 101.
-    for (let i = 0; i < 50 && kode !== 101; i++) {
-      kode = await kodeUpgrade(env.url, { "cf-connecting-ip": `203.0.113.${201 + (i % 50)}` });
-      if (kode !== 101) await tunggu(20);
-    }
-    expect(kode).toBe(101);
+    expect(ws[1]!.readyState).toBe(WebSocket.OPEN);
+    expect(env.app.mqtt.jumlahBelumLogin).toBeLessThanOrEqual(60);
+    // tidak boleh menggusur berlebihan (review ulang 3.5 R-4)
+    expect(env.app.mqtt.jumlahBelumLogin).toBeGreaterThanOrEqual(59);
     expect(sah.c.connected).toBe(true);
+    expect(env.app.mqtt.jumlahKlien).toBe(1);
   }, 20000);
 
-  it("klien yang sudah login tidak dihitung: 60 soket menggantung + klien sah baru tetap bisa connect", async () => {
+  it("klien yang sudah login tidak dihitung sebagai belum-login, dan klien sah baru tetap bisa connect walau 60 soket menggantung", async () => {
     const env = await siapkan();
-    const w = bukaMentah(env, "203.0.113.1");
-    await new Promise<void>((s) => w.once("open", () => s()));
-    // klien sah yang login dulu, lalu 59 soket menggantung lagi (total belum-login = 60)
     const sah = await sambungSah(env, A);
-    for (let i = 1; i < 60; i++) {
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 1);
+    await vi_waitFor(() => env.app.mqtt.jumlahBelumLogin === 0);
+    expect(env.app.mqtt.jumlahSoket).toBe(1);
+    for (let i = 0; i < 60; i++) {
       const x = bukaMentah(env, `203.0.113.${i + 1}`);
       await new Promise<void>((s) => x.once("open", () => s()));
     }
-    expect(await kodeUpgrade(env.url, { "cf-connecting-ip": "203.0.113.200" })).toBe(503);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(60);
+    expect(env.app.mqtt.jumlahSoket).toBe(61);
+    const b = await sambungSah(env, B);
+    expect(b.c.connected).toBe(true);
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 2);
     expect(sah.c.connected).toBe(true);
-    expect(env.app.mqtt.jumlahKlien).toBe(1);
+    expect(env.app.mqtt.jumlahBelumLogin).toBeLessThanOrEqual(60);
+    // tidak boleh menggusur berlebihan (review ulang 3.5 R-4)
+    expect(env.app.mqtt.jumlahBelumLogin).toBeGreaterThanOrEqual(59);
   }, 20000);
 
   it("soket tanpa CONNECT diputus setelah batas waktu connect (nilai kecil di tes)", async () => {
@@ -712,6 +716,203 @@ describe("broker: ketahanan Aedes (R2)", () => {
     expect(() => (env.app.mqtt.aedes as unknown as EventEmitter).emit("error", new Error("x"))).not.toThrow();
     const k = await sambungSah(env, A);
     expect(k.c.connected).toBe(true);
+  });
+});
+
+describe("broker: soket belum-login tertua digusur (S-A)", () => {
+  it("60 soket menggantung: klien MQTT sah tetap bisa connect dan publish; yang diputus soket tertua, bukan terbaru; klien login tidak digusur", async () => {
+    const env = await siapkan();
+    const t = await tokenMonitor(env);
+    const mon = await sambung(env, { clientId: t.monitor_id, password: t.token });
+    expect(await langganan(mon, `kelas/${SESI}/#`)).toBe(1);
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 1);
+    const ws: WebSocket[] = [];
+    const buka = async (i: number) => {
+      const w = bukaMentah(env, `203.0.113.${i + 1}`);
+      await new Promise<void>((s) => w.once("open", () => s()));
+      ws.push(w);
+    };
+    for (let i = 0; i < 60; i++) await buka(i);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(60);
+
+    const k = await sambungSah(env, A);
+    k.c.publish(topikTelemetri(A), '{"x":1}', { qos: 0 });
+    await vi_waitFor(() => mon.pesan.length === 1);
+    expect(mon.pesan[0]!.topic).toBe(topikTelemetri(A));
+    // Hanya soket tertua (indeks 0) yang diputus.
+    await vi_waitFor(() => ws[0]!.readyState === WebSocket.CLOSED);
+    for (let i = 1; i < 60; i++) expect(ws[i]!.readyState, `soket ke-${i}`).toBe(WebSocket.OPEN);
+
+    // Klien A sudah login (tidak dihitung): 59 menggantung. Tambah dua; yang kedua menggusur indeks 1.
+    await buka(60);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(60);
+    await buka(61);
+    await vi_waitFor(() => ws[1]!.readyState === WebSocket.CLOSED);
+    expect(ws[2]!.readyState).toBe(WebSocket.OPEN);
+    expect(ws[61]!.readyState).toBe(WebSocket.OPEN);
+    expect(env.app.mqtt.jumlahBelumLogin).toBeLessThanOrEqual(60);
+    // tidak boleh menggusur berlebihan (review ulang 3.5 R-4)
+    expect(env.app.mqtt.jumlahBelumLogin).toBeGreaterThanOrEqual(59);
+
+    // Klien yang sudah login tidak pernah digusur.
+    expect(k.c.connected).toBe(true);
+    expect(mon.c.connected).toBe(true);
+    expect(env.app.mqtt.jumlahKlien).toBe(2);
+  }, 30000);
+});
+
+describe("broker: hitungan soket kembali ke 0 di setiap jalur penutupan (R-A)", () => {
+  const nol = async (env: Lingkungan) => {
+    await vi_waitFor(
+      () =>
+        env.app.mqtt.jumlahSoket === 0 && env.app.mqtt.jumlahBelumLogin === 0 && env.app.mqtt.jumlahKlien === 0,
+    );
+  };
+
+  it("gagal auth (token salah)", async () => {
+    const env = await siapkan();
+    expect((await sambung(env, { clientId: A, password: "f".repeat(64) })).berhasil).toBe(false);
+    await nol(env);
+  });
+
+  it("penjaga memutus paket besar", async () => {
+    const env = await siapkan();
+    const w = bukaMentah(env, "198.51.100.21");
+    await new Promise<void>((s) => w.once("open", () => s()));
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(1);
+    w.send(Buffer.concat([Buffer.from([0x10]), varintMqtt(10_000_000)]));
+    await nol(env);
+  });
+
+  it("connectTimeout kecil memutus soket tanpa CONNECT", async () => {
+    const env = await siapkan({ batasWaktuConnectMs: 200 });
+    const w = bukaMentah(env, "198.51.100.22");
+    await new Promise<void>((s) => w.once("open", () => s()));
+    expect(env.app.mqtt.jumlahSoket).toBe(1);
+    await nol(env);
+  });
+
+  it("DISCONNECT normal", async () => {
+    const env = await siapkan();
+    const k = await sambungSah(env, A);
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 1);
+    expect(env.app.mqtt.jumlahSoket).toBe(1);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(0);
+    k.c.end();
+    await nol(env);
+  });
+
+  it("putus mendadak (soket dihancurkan)", async () => {
+    const env = await siapkan();
+    const k = await sambungSah(env, A);
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 1);
+    (k.c as unknown as { stream: { destroy(): void } }).stream.destroy();
+    await nol(env);
+  });
+
+  it("perangkat dikeluarkan dosen", async () => {
+    const env = await siapkan();
+    const call = await dosen(env);
+    await sambungSah(env, A);
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 1);
+    expect((await call("POST", `/api/dosen/perangkat/${A}/keluarkan`)).statusCode).toBe(204);
+    await nol(env);
+  });
+
+  it("sesi berakhir", async () => {
+    const env = await siapkan();
+    const call = await dosen(env);
+    await sambungSah(env, A);
+    await sambungSah(env, B);
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 2);
+    expect((await call("POST", `/api/dosen/sesi/${SESI}/akhiri`)).statusCode).toBe(200);
+    await nol(env);
+  });
+
+  it("soket belum-login yang digusur S-A", async () => {
+    const env = await siapkan();
+    const ws: WebSocket[] = [];
+    for (let i = 0; i < 61; i++) {
+      const w = bukaMentah(env, `203.0.113.${i + 1}`);
+      await new Promise<void>((s) => w.once("open", () => s()));
+      ws.push(w);
+    }
+    await vi_waitFor(() => ws[0]!.readyState === WebSocket.CLOSED);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(60);
+    // Soket yang digusur juga harus hilang dari daftar soket server (review ulang 3.5 R-2),
+    // diperiksa SEBELUM soket lain ditutup supaya kebocoran tidak tertutupi.
+    await vi_waitFor(() => env.app.mqtt.jumlahSoket === 60);
+    for (const w of ws) w.terminate();
+    await nol(env);
+  }, 20000);
+});
+
+describe("broker: CONNECT sah terbesar tetap lolos batas 2048 byte", () => {
+  it("clientId/username 16 karakter, token 64 karakter, Last Will 1024 byte ke topik status sendiri: tersambung", async () => {
+    const env = await siapkan();
+    const id = "perangkat0123456";
+    expect(id).toHaveLength(16);
+    const token = buatToken();
+    expect(token).toHaveLength(64);
+    tokenPerangkat[id] = token;
+    env.repo.tambahPerangkat({
+      id,
+      sesi_id: SESI,
+      nama_panggilan: "Panjang",
+      jenis: "hp",
+      platform: "android",
+      token_hash: hashToken(token),
+      bergabung_pada: AWAL,
+    });
+    const k = await sambung(env, {
+      clientId: id,
+      will: { topic: topikStatus(id), payload: "w".repeat(1024), qos: 1, retain: false },
+    });
+    expect(k.berhasil).toBe(true);
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 1);
+    expect(k.c.connected).toBe(true);
+  });
+});
+
+describe("broker: tolak_auth yang diredam dihitung (R-B)", () => {
+  const detailTolak = (env: Lingkungan) =>
+    peristiwa(env.repo, "tolak_auth")
+      .slice()
+      .sort((x, y) => x.waktu - y.waktu)
+      .map((e) => JSON.parse(e.detail!) as Record<string, unknown>);
+
+  it("6 percobaan dalam semenit: 1 baris tanpa 'berulang'; baris berikutnya berulang 5; lalu tanpa berulang lagi", async () => {
+    const env = await siapkan();
+    env.repo.cabutPerangkat(A, AWAL + 1);
+    for (let i = 0; i < 6; i++) expect((await sambung(env, { clientId: A })).berhasil).toBe(false);
+    expect(detailTolak(env)).toEqual([{ alasan: "dicabut" }]);
+
+    env.jam.t += 60_000;
+    expect((await sambung(env, { clientId: A })).berhasil).toBe(false);
+    expect(detailTolak(env)).toEqual([{ alasan: "dicabut" }, { alasan: "dicabut", berulang: 5 }]);
+
+    // Tanpa percobaan di antaranya: tidak ada yang diredam, jadi tanpa field berulang.
+    env.jam.t += 60_000;
+    expect((await sambung(env, { clientId: A })).berhasil).toBe(false);
+    const d = detailTolak(env);
+    expect(d).toHaveLength(3);
+    expect(d[2]).toEqual({ alasan: "dicabut" });
+    expect("berulang" in d[2]!).toBe(false);
+  });
+
+  it("hitungan diredam dipisah per perangkat", async () => {
+    const env = await siapkan();
+    for (let i = 0; i < 3; i++) await sambung(env, { clientId: A, password: "f".repeat(64) });
+    for (let i = 0; i < 2; i++) await sambung(env, { clientId: B, password: "f".repeat(64) });
+    env.jam.t += 60_000;
+    await sambung(env, { clientId: A, password: "f".repeat(64) });
+    await sambung(env, { clientId: B, password: "f".repeat(64) });
+    const per = peristiwa(env.repo, "tolak_auth").map((e) => ({
+      p: e.perangkat_id,
+      b: (JSON.parse(e.detail!) as { berulang?: number }).berulang,
+    }));
+    expect(per.filter((x) => x.p === A).map((x) => x.b ?? 0).sort()).toEqual([0, 2]);
+    expect(per.filter((x) => x.p === B).map((x) => x.b ?? 0).sort()).toEqual([0, 1]);
   });
 });
 
