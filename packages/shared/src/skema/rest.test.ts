@@ -26,6 +26,7 @@ const JAWABAN = {
   token: TOKEN,
   session_id: "s4n8w2p6",
   session_title: "IoT — Pertemuan 5",
+  nickname: "Rina",
   server_time: 1764480000000,
   mqtt_path: "/mqtt",
 };

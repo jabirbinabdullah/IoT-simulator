@@ -135,6 +135,7 @@ describe("waktu (review 2.9)", () => {
       token: "0123456789abcdef".repeat(4),
       session_id: "s4n8w2p6",
       session_title: "IoT",
+      nickname: "Rina",
       mqtt_path: "/mqtt",
     };
     expect(skemaJoinJawaban.safeParse({ ...j, server_time: WAKTU_MAKS }).success).toBe(true);

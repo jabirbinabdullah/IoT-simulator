@@ -21,13 +21,13 @@ import {
   skemaLoginDosen,
   type SesiDosen,
 } from "@iot/shared";
-import type { z } from "zod";
 import type { BarisSesi, Repositori } from "../db/repositori.js";
 import { buatId, buatKodeJoin } from "../keamanan/acak.js";
 import { ipKlien, kunciLajuIp, permintaanLokal } from "../keamanan/ip-klien.js";
 import { cocokKataSandi, DaftarLoginDosen, LAMA_LOGIN_MS } from "../keamanan/login-dosen.js";
-import { EmberToken, type HasilAmbil } from "../keamanan/pembatas-laju.js";
+import { EmberToken } from "../keamanan/pembatas-laju.js";
 import type { StatusJoin } from "../status-join.js";
+import { parse, tolakTerlaluSering } from "./bantu.js";
 
 export const NAMA_COOKIE = "dosen";
 export const PREFIX_DOSEN = "/api/dosen";
@@ -154,35 +154,11 @@ export function originDiizinkan(urlPublik: string | null, port: number): Set<str
   return izin;
 }
 
-function detikTunggu(h: HasilAmbil): string {
-  // tungguMs bisa Infinity (lihat pembatas-laju.ts); header Retry-After harus angka wajar.
-  return String(Number.isFinite(h.tungguMs) ? Math.max(1, Math.ceil(h.tungguMs / 1000)) : 3600);
-}
-
 /** Galat SQLite dari indeks unik satu_sesi_aktif (migrasi 004)? */
 function melanggarSatuSesiAktif(galat: unknown): boolean {
   if (!(galat instanceof Error)) return false;
   const kode = (galat as { code?: unknown }).code;
   return kode === "SQLITE_CONSTRAINT_UNIQUE" && galat.message.includes("sesi.status");
-}
-
-function tolakTerlaluSering(balas: FastifyReply, h: HasilAmbil) {
-  return balas.status(429).header("Retry-After", detikTunggu(h)).send({ error: "terlalu_sering" });
-}
-
-/** Validasi zod; bila gagal kirim 400 berisi path field saja (tanpa nilai masukan, B2). */
-function parse<T extends z.ZodType>(
-  skema: T,
-  data: unknown,
-  balas: FastifyReply,
-): z.infer<T> | undefined {
-  const hasil = skema.safeParse(data);
-  if (hasil.success) return hasil.data;
-  void balas.status(400).send({
-    error: "permintaan_tidak_valid",
-    fields: hasil.error.issues.map((i) => i.path.join(".") || "(body)"),
-  });
-  return undefined;
 }
 
 export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {

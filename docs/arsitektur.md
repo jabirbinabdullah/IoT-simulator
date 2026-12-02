@@ -357,6 +357,17 @@ flowchart LR
     - Batas per IP yang longgar berarti satu mahasiswa bisa mengisi penuh sesi (100 perangkat)
       dalam satu ledakan. Penangkalnya ada di panel dosen: **kunci join**, **ganti kode join**,
       dan **keluarkan perangkat secara massal** (mis. semua yang join dalam rentang waktu tertentu).
+  - **Pemasangan join (tugas 3.4, disetujui lead 02-12-2026), kode di `rute/join.ts`:**
+    ember per IP 150 (+2/detik); ember global join gagal 300 (+1/detik); ember per `sesi_id`
+    120 (+1/detik); kuota 100 HP aktif dan 300 baris HP per sesi (`403 sesi_penuh`). Join
+    tidak memerlukan header `Origin` (tanpa cookie, jadi tidak ada risiko CSRF), dan
+    `localhost` tidak dibebaskan dari batas (perangkat virtual dibuat di server, bukan lewat join).
+  - **Catatan jujur tentang ember global join gagal:** karena ember ini tidak pernah menghalangi
+    kode yang benar, saat ember habis penyerang tetap bisa membedakan kode benar (201) dari kode
+    salah (429). Jadi ember ini hanya meredam banjir tebakan dan memberi peringatan di log
+    ("pertimbangkan ganti kode join"). Pelindung utamanya adalah ruang kode ±887 juta ditambah
+    ember per IP: satu IP selama 2 jam kuliah hanya bisa mencoba ±14.400 kode (peluang tepat
+    ±0,002%). Disetujui lead 02-12-2026 tanpa ember gagal per IP.
   - Jangan memakai `trustProxy` / `X-Forwarded-For` Fastify. README Fase 7: jangan menjalankan
     proxy dev atau penerus port ke LAN saat kelas berlangsung, karena koneksi lewat proxy
     tampak dari loopback dan header CF palsu ikut dipercaya.
@@ -369,6 +380,8 @@ flowchart LR
   rn/m, vv/w dan membuang spasi serta `- _ .`; kerangka disimpan di kolom `nama_kerangka`
   dengan UNIQUE per sesi di antara perangkat yang belum dicabut (migrasi 002 dan 003). Saringan kata kasar mengecek per kata, dengan kata
   satu huruf berurutan digabung dulu ("a.s.u" → "asu"). Kodenya ada di `keamanan/nama.ts`.
+  Saat join (tugas 3.4), nama yang bentrok diberi akhiran angka 2–99 oleh `pilihNamaUnik`;
+  setiap calon nama dicek ulang dengan skema `namaPanggilan` dan saringan kata kasar.
 - [ ] **B5 Aktuator:** jumlah perintah dibatasi, mis. 1 per detik per tujuan dan 30 per menit.
   HP memberi jeda minimal 1 detik antar perintah warna, warna tidak berkedip lebih dari
   3×/detik (risiko kejang fotosensitif), dan ada tombol "matikan aktuator".

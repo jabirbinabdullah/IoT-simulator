@@ -146,6 +146,8 @@ describe("bangunAplikasi - galat router lain (parameter panjang, constraint)", (
 
   it("galat constraint async dijawab 500 kesalahan_server tanpa membocorkan pesan galat", async () => {
     app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    // Tipe bawaan Fastify belum mengenal bentuk async (3 argumen) deriveConstraint, jadi di-cast.
+    type Strategi = Parameters<typeof app.addConstraintStrategy>[0];
     app.addConstraintStrategy({
       name: "uji",
       mustMatchWhenDerived: true,
@@ -159,7 +161,7 @@ describe("bangunAplikasi - galat router lain (parameter panjang, constraint)", (
       deriveConstraint(_req: unknown, _ctx: unknown, done: (e: Error | null, v?: string) => void) {
         done(new Error("pesan-rahasia-internal"));
       },
-    });
+    } as unknown as Strategi);
     app.get("/c", { constraints: { uji: "a" } }, async () => ({ ok: true }));
     const res = await app.inject({ method: "GET", url: "/c" });
     expect(res.statusCode).toBe(500);

@@ -157,7 +157,8 @@ dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim ber
 { "code": "K7P2QX", "nickname": "Rina", "platform": "android" }
 // jawaban 201
 { "device_id": "a8k2m9x0q1", "token": "<64 karakter hex>", "session_id": "s4n8w2p6",
-  "session_title": "IoT — Pertemuan 5", "server_time": 1764480000000, "mqtt_path": "/mqtt" }
+  "session_title": "IoT — Pertemuan 5", "nickname": "Rina", "server_time": 1764480000000,
+  "mqtt_path": "/mqtt" }
 ```
 - `code`: 6 karakter dari alfabet `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (tanpa 0/O/1/I/L agar tidak
   tertukar), tidak peka huruf besar/kecil. Hanya ASCII: huruf non-ASCII seperti `ﬀ` tidak
@@ -172,9 +173,21 @@ dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim ber
   dalam satu sesi menurut **kerangka**-nya (lihat arsitektur.md B4; jika bentrok, server
   menambahkan angka, mis. `Rina2`). *(Diperketat setelah review keamanan tugas 2.3 dan 3.2.)*
 - `platform`: `android` | `ios` | `lainnya`.
-- Galat: `400` (input salah), `403 join_dikunci` (join sedang ditutup dosen; HP menampilkan
-  "Join sedang ditutup dosen"; keputusan lead 02-12-2026), `404` (kode tidak ada/sesi selesai),
-  `429` (terlalu sering).
+- Jawaban `nickname` = nama yang benar-benar dipakai. Bisa berbeda dari isian bila nama itu
+  sudah dipakai (`Rina` → `Rina2` … `Rina99`; nama dasar dipotong agar tetap ≤ 20 karakter).
+  HP menampilkan nama ini. *(Ditambahkan di tugas 3.4, keputusan lead 02-12-2026.)*
+- Semua jawaban `/api/join` memakai `Cache-Control: no-store`.
+- Galat (keputusan lead 02-12-2026, tugas 3.4), selalu berbentuk `{ "error": "<kode>" }`:
+
+  | Kode | `error` | Arti |
+  |---|---|---|
+  | 400 | `permintaan_tidak_valid` | isian salah; `fields` berisi nama field saja |
+  | 400 | `nama_tidak_pantas` | nama memuat kata tidak pantas (`fields: ["nickname"]`) |
+  | 403 | `join_dikunci` | join sedang ditutup dosen; HP menampilkan "Join sedang ditutup dosen" |
+  | 403 | `sesi_penuh` | sudah 100 HP aktif, atau 300 baris HP (termasuk yang dikeluarkan) |
+  | 404 | `kode_tidak_ditemukan` | kode tidak ada atau sesinya sudah selesai |
+  | 409 | `nama_dipakai` | nama dan semua akhiran 2–99 sudah dipakai |
+  | 429 | `terlalu_sering` | kena batas laju; ada header `Retry-After` (detik) |
 
 **`POST /api/dosen/login`** → `{ "password": "…" }`. Berhasil: `204` + cookie `dosen`
 (`HttpOnly; Secure; SameSite=Strict; Path=/api/dosen`, 8 jam). Salah: `401`. Terlalu sering:

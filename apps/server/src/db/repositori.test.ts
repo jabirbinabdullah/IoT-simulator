@@ -548,3 +548,46 @@ describe("repositori: gantiNama hanya untuk perangkat aktif (review 3.2 R2-b)", 
     expect(repo.ambilPerangkat("dicabut")!.nama_panggilan).toBe("Ani");
   });
 });
+
+describe("repositori: hitungPerangkatAktif dan kerangkaDipakai (tugas 3.4)", () => {
+  beforeEach(() => {
+    repo.buatSesi(sesiBaru());
+    buatSesiSelesai("sesi0002", "XYZ789", "Lain", 10);
+  });
+
+  it("sesi kosong -> 0 dan kerangka tidak dipakai", () => {
+    expect(repo.hitungPerangkatAktif("sesi0001", "hp")).toBe(0);
+    expect(repo.kerangkaDipakai("sesi0001", "budi")).toBe(false);
+  });
+
+  it("hitungPerangkatAktif tidak menghitung yang dicabut, tetapi hitungPerangkat tetap", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Ani" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Budi" }));
+    repo.cabutPerangkat("p1", 50);
+    expect(repo.hitungPerangkatAktif("sesi0001", "hp")).toBe(1);
+    expect(repo.hitungPerangkat("sesi0001", "hp")).toBe(2);
+  });
+
+  it("hitungPerangkatAktif memisahkan jenis dan sesi", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Ani" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "s1", nama_panggilan: "Sim", jenis: "virtual", platform: "sim" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "x1", sesi_id: "sesi0002", nama_panggilan: "Ani" }));
+    expect(repo.hitungPerangkatAktif("sesi0001", "hp")).toBe(1);
+    expect(repo.hitungPerangkatAktif("sesi0001", "virtual")).toBe(1);
+    expect(repo.hitungPerangkatAktif("sesi0002", "hp")).toBe(1);
+    expect(repo.hitungPerangkatAktif("tidakada", "hp")).toBe(0);
+  });
+
+  it("kerangkaDipakai: ya untuk perangkat aktif, tidak setelah dicabut, dan terpisah per sesi", () => {
+    repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Rína" }));
+    expect(repo.kerangkaDipakai("sesi0001", "rina")).toBe(true);
+    expect(repo.kerangkaDipakai("sesi0002", "rina")).toBe(false);
+    expect(repo.kerangkaDipakai("sesi0001", "Rina")).toBe(false); // harus kerangka, bukan nama
+    repo.cabutPerangkat("p1", 50);
+    expect(repo.kerangkaDipakai("sesi0001", "rina")).toBe(false);
+  });
+
+  it("kerangkaDipakai aman terhadap masukan berisi tanda kutip SQL", () => {
+    expect(repo.kerangkaDipakai("sesi0001", "x' OR '1'='1")).toBe(false);
+  });
+});

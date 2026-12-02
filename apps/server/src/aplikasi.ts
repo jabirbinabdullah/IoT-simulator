@@ -13,6 +13,7 @@ import type { Repositori } from "./db/repositori.js";
 import type { Konfigurasi } from "./konfigurasi.js";
 import { pagarRuteDosen, ruteDosen } from "./rute/dosen.js";
 import { ruteInfo } from "./rute/info.js";
+import { ruteJoin } from "./rute/join.js";
 import { StatusJoin } from "./status-join.js";
 
 /** Batas ukuran body HTTP (B9). Body REST terbesar (perintah/tantangan) jauh di bawah ini. */
@@ -91,13 +92,17 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
     judulSesiAktif: () => opsi.repo.sesiAktifTerbaru()?.judul ?? null,
   });
 
+  // Satu StatusJoin dipakai bersama: dosen mengunci, rute join menolak (tugas 3.4).
+  const statusJoin = opsi.statusJoin ?? new StatusJoin();
+  ruteJoin(app, { repo: opsi.repo, jam, statusJoin });
+
   ruteDosen(app, {
     repo: opsi.repo,
     kataSandi: opsi.konfigurasi.kataSandiDosen,
     urlPublik: opsi.konfigurasi.urlPublik,
     port: opsi.konfigurasi.port,
     jam,
-    statusJoin: opsi.statusJoin ?? new StatusJoin(),
+    statusJoin,
     siaranSesiBerakhir: opsi.siaranSesiBerakhir ?? (() => {}),
   });
 

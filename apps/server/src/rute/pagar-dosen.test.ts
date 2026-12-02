@@ -316,7 +316,7 @@ describe("HTTP lewat soket TCP mentah: pagar dosen tahan URL aneh", () => {
       const soket = net.connect(port, "127.0.0.1");
       const potongan: Buffer[] = [];
       soket.on("connect", () => soket.write(`GET ${baris} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n`));
-      soket.on("data", (d) => potongan.push(d));
+      soket.on("data", (d: Buffer) => potongan.push(d));
       soket.on("error", gagal);
       soket.on("end", () => {
         const mentah = Buffer.concat(potongan).toString("utf8");

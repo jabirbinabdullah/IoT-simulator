@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { cekNama, kerangkaNama, mengandungKataKasar } from "./nama.js";
+import { describe, expect, it, vi } from "vitest";
+import { cekNama, kerangkaNama, mengandungKataKasar, pilihNamaUnik } from "./nama.js";
 import { KATA_KASAR_SUBSTRING, KATA_KASAR_UTUH } from "./kata-kasar.js";
 
 describe("kerangkaNama: nama yang tampak sama disatukan", () => {
@@ -164,4 +164,71 @@ describe("mengandungKataKasar: tidak salah tangkap (review ulang 3.2 R1)", () =>
   for (const n of ["Dido", "Didot", "Iti", "Itti", "Col", "Siti Dido"]) {
     it(`tidak menangkap "${n}"`, () => expect(mengandungKataKasar(n)).toBe(false));
   }
+});
+
+describe("pilihNamaUnik", () => {
+  const pakai = (...nama: string[]) => {
+    const dipakai = new Set(nama.map(kerangkaNama));
+    return (k: string) => dipakai.has(k);
+  };
+
+  it("nama yang belum dipakai dipakai apa adanya", () => {
+    expect(pilihNamaUnik("Rina", pakai())).toEqual({ ok: true, nama: "Rina", kerangka: "rina" });
+  });
+
+  it("nama bentrok diberi akhiran 2, lalu 3", () => {
+    expect(pilihNamaUnik("Rina", pakai("Rina"))).toMatchObject({ ok: true, nama: "Rina2" });
+    expect(pilihNamaUnik("Rina", pakai("Rina", "Rina2"))).toMatchObject({ ok: true, nama: "Rina3" });
+  });
+
+  it("nama yang tampak sama (huruf besar, aksen) dianggap bentrok", () => {
+    expect(pilihNamaUnik("RINA", pakai("Rina"))).toMatchObject({ ok: true, nama: "RINA2" });
+    expect(pilihNamaUnik("Rína", pakai("Rina"))).toMatchObject({ ok: true, nama: "Rína2" });
+  });
+
+  it("nama berkata kasar ditolak tanpa mencoba akhiran", () => {
+    const dipakai = vi.fn(() => true);
+    expect(pilihNamaUnik("Anjing", dipakai)).toEqual({ ok: false, alasan: "nama_tidak_pantas" });
+    expect(dipakai).not.toHaveBeenCalled();
+  });
+
+  it("akhiran yang membentuk kata kasar dilewati", () => {
+    // calon dicek ulang lewat cekNama; di sini hanya memastikan hasil selalu lolos cekNama
+    const h = pilihNamaUnik("Budi", pakai("Budi"));
+    expect(h.ok && cekNama(h.nama).ok).toBe(true);
+  });
+
+  it("nama berisi 4 angka: akhiran membuat 5 angka sehingga dilewati -> nama_dipakai", () => {
+    expect(pilihNamaUnik("Rina1234", pakai("Rina1234"))).toEqual({ ok: false, alasan: "nama_dipakai" });
+  });
+
+  it("nama berisi 3 angka: akhiran satu digit masih sah", () => {
+    expect(pilihNamaUnik("Rina123", pakai("Rina123"))).toMatchObject({ ok: true, nama: "Rina1232" });
+  });
+
+  it("nama 20 karakter dipotong agar nama + akhiran tetap 20 karakter", () => {
+    const dasar = "Abcdefghijklmnopqrst";
+    const h = pilihNamaUnik(dasar, pakai(dasar));
+    expect(h).toMatchObject({ ok: true, nama: "Abcdefghijklmnopqrs2" });
+  });
+
+  it("akhiran dua digit memotong dua karakter", () => {
+    const dasar = "Abcdefghijklmnopqrst";
+    const dipakai = new Set([dasar, ...Array.from({ length: 8 }, (_, i) => `Abcdefghijklmnopqrs${i + 2}`)].map(kerangkaNama));
+    expect(pilihNamaUnik(dasar, (k) => dipakai.has(k))).toMatchObject({ ok: true, nama: "Abcdefghijklmnopqr10" });
+  });
+
+  it("spasi di ujung hasil potongan dibuang", () => {
+    const h = pilihNamaUnik("Abcdefghijklmnopqr s", pakai("Abcdefghijklmnopqr s"));
+    expect(h).toMatchObject({ ok: true, nama: "Abcdefghijklmnopqr2" });
+  });
+
+  it("semua akhiran 2..99 dipakai -> nama_dipakai", () => {
+    expect(pilihNamaUnik("Rina", () => true)).toEqual({ ok: false, alasan: "nama_dipakai" });
+  });
+
+  it("akhiran 99 masih dicoba, 100 tidak", () => {
+    const dipakai = new Set(["Rina", ...Array.from({ length: 97 }, (_, i) => `Rina${i + 2}`)].map(kerangkaNama));
+    expect(pilihNamaUnik("Rina", (k) => dipakai.has(k))).toMatchObject({ ok: true, nama: "Rina99" });
+  });
 });

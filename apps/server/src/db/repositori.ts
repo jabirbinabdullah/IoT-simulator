@@ -151,6 +151,9 @@ export function buatRepositori(db: BasisData) {
     hitungPerangkat: db.prepare<[string, JenisPerangkat], { jumlah: number }>(
       "SELECT COUNT(*) AS jumlah FROM perangkat WHERE sesi_id = ? AND jenis = ?",
     ),
+    hitungPerangkatAktif: db.prepare<[string, JenisPerangkat], { jumlah: number }>(
+      "SELECT COUNT(*) AS jumlah FROM perangkat WHERE sesi_id = ? AND jenis = ? AND dicabut_pada IS NULL",
+    ),
     namaDiSesi: db.prepare<[string], { nama_panggilan: string }>(
       "SELECT nama_panggilan FROM perangkat WHERE sesi_id = ?",
     ),
@@ -233,6 +236,12 @@ export function buatRepositori(db: BasisData) {
     /** Termasuk perangkat yang sudah dikeluarkan, supaya batas per sesi tak bisa diakali. */
     hitungPerangkat: (sesiId: string, jenis: JenisPerangkat): number =>
       s.hitungPerangkat.get(sesiId, jenis)?.jumlah ?? 0,
+    /** Hanya perangkat yang belum dikeluarkan (kuota 100 HP aktif per sesi, tugas 3.4). */
+    hitungPerangkatAktif: (sesiId: string, jenis: JenisPerangkat): number =>
+      s.hitungPerangkatAktif.get(sesiId, jenis)?.jumlah ?? 0,
+    /** Apakah kerangka nama ini sudah dipakai perangkat aktif di sesi ini? */
+    kerangkaDipakai: (sesiId: string, kerangka: string): boolean =>
+      s.kerangkaDipakai.get(sesiId, kerangka) !== undefined,
     namaDiSesi: (sesiId: string): string[] => s.namaDiSesi.all(sesiId).map((r) => r.nama_panggilan),
     /** Apakah perangkat aktif di sesi ini sudah memakai nama yang tampak sama (kerangka sama)? Untuk pesan galat ramah. */
     namaMiripDipakai: (sesiId: string, nama: string): boolean =>

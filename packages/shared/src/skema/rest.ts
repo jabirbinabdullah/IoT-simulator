@@ -73,6 +73,11 @@ export const skemaJoinJawaban = z.strictObject({
   token: z.string().regex(/^[0-9a-f]{64}$/, "token harus 64 karakter hex"),
   session_id: idEntitas,
   session_title: teksTampil(80, "judul"),
+  /**
+   * Nama yang benar-benar dipakai. Bisa berbeda dari isian bila nama itu sudah dipakai
+   * perangkat lain di sesi yang sama (mis. "Rina" → "Rina2"; keputusan lead 3.4).
+   */
+  nickname: namaPanggilan,
   server_time: waktu,
   /**
    * path WebSocket MQTT, mis. "/mqtt". Tidak boleh diawali "//": new URL("//host/x", asal)

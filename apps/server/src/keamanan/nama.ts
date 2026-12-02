@@ -11,6 +11,7 @@
  * - _ .). Pemetaan huruf di bawah sengaja lebih luas dari daftar putih itu, sebagai pengaman
  * kedua bila suatu saat ada pemanggil yang lupa memvalidasi.
  */
+import { namaPanggilan } from "@iot/shared";
 import { KATA_KASAR_SUBSTRING, KATA_KASAR_UTUH } from "./kata-kasar.js";
 
 /**
@@ -172,4 +173,47 @@ export type HasilCekNama =
 export function cekNama(nama: string): HasilCekNama {
   if (mengandungKataKasar(nama)) return { ok: false, alasan: "nama_tidak_pantas" };
   return { ok: true, kerangka: kerangkaNama(nama) };
+}
+
+/** Akhiran angka yang dicoba bila nama sudah dipakai: Rina2 … Rina99 (keputusan lead 3.4). */
+export const AKHIRAN_MIN = 2;
+export const AKHIRAN_MAKS = 99;
+/** Panjang maksimal nama panggilan (sama dengan skema namaPanggilan di @iot/shared). */
+const PANJANG_NAMA_MAKS = 20;
+
+export type HasilPilihNama =
+  | { ok: true; nama: string; kerangka: string }
+  | { ok: false; alasan: "nama_tidak_pantas" | "nama_dipakai" };
+
+/**
+ * Memilih nama yang unik dalam satu sesi (B4, tugas 3.4).
+ *
+ *  1. Nama berisi kata kasar → ditolak (tanpa mencoba akhiran).
+ *  2. Kerangkanya belum dipakai → nama dipakai apa adanya.
+ *  3. Sudah dipakai → coba "Rina2", "Rina3", … "Rina99". Bila nama + akhiran melebihi 20
+ *     karakter, nama dasarnya dipotong. Setiap calon harus lolos skema `namaPanggilan`
+ *     (mis. total angka tetap < 5) dan saringan kata kasar.
+ *  4. Tidak ada calon yang lolos → "nama_dipakai".
+ *
+ * @param nama nama yang SUDAH lolos skema `namaPanggilan` (sudah dinormalisasi NFKC)
+ * @param kerangkaDipakai apakah kerangka ini sudah dipakai perangkat aktif di sesi yang sama
+ */
+export function pilihNamaUnik(
+  nama: string,
+  kerangkaDipakai: (kerangka: string) => boolean,
+): HasilPilihNama {
+  const cek = cekNama(nama);
+  if (!cek.ok) return cek;
+  if (!kerangkaDipakai(cek.kerangka)) return { ok: true, nama, kerangka: cek.kerangka };
+
+  for (let n = AKHIRAN_MIN; n <= AKHIRAN_MAKS; n++) {
+    const akhiran = String(n);
+    const calon = nama.slice(0, PANJANG_NAMA_MAKS - akhiran.length).trimEnd() + akhiran;
+    const sah = namaPanggilan.safeParse(calon);
+    if (!sah.success || sah.data !== calon) continue;
+    const c = cekNama(calon);
+    if (!c.ok || kerangkaDipakai(c.kerangka)) continue;
+    return { ok: true, nama: calon, kerangka: c.kerangka };
+  }
+  return { ok: false, alasan: "nama_dipakai" };
 }
