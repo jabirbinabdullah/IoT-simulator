@@ -384,6 +384,16 @@ flowchart LR
     (`rute/dosen.ts`, prefix `/api/dosen`). `pagarRuteDosen()` di akar aplikasi membuat server
     **gagal menyala** bila ada rute `/api/dosen*` di luar plugin itu. Tes pagar memastikan setiap
     rute dosen selain `/login` dan `/logout` menjawab `401` tanpa cookie.
+  - **Sabuk pengaman (R1/R2, disetujui 02-12-2026):** alamat permintaan diperiksa dalam beberapa
+    tafsiran sekaligus (huruf kecil, `%xx` diurai, `//` dirapatkan, `http://host` dari URL bentuk
+    absolut dibuang, dan `../` baik yang belum maupun sudah diselesaikan). Bila salah satu
+    tafsiran menuju `/api/dosen`, permintaan ke `/api/dosen*` yang ditangani
+    rute selain rute plugin dosen (mis. rute parametrik `/api/:x/…` atau wildcard `/*` untuk PWA
+    di Fase 7) dijawab `404`. `ruteDosen()` menolak berjalan bila pagar belum dipasang. Opsi
+    router Fastify (`caseSensitive`, `ignoreTrailingSlash`, `ignoreDuplicateSlashes`) dibekukan
+    oleh tes; mengubahnya perlu review keamanan.
+  - Sesi yang ditutup oleh migrasi 004 mendapat `selesai_pada = dibuat_pada`, sehingga sesi lama
+    (> 7 hari) langsung terhapus oleh retensi saat server menyala (catatan review 3.3, I2).
   - **Satu sesi aktif (Q2):** dijamin database lewat indeks unik parsial `satu_sesi_aktif`
     (migrasi 004); bentrok dijawab `409 sesi_aktif_masih_ada`.
   - **Logout (Q3):** tidak menuntut cookie yang sah (selalu `204` dan menghapus cookie), tetapi

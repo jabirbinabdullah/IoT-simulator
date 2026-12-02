@@ -6,6 +6,7 @@ import cookie from "@fastify/cookie";
 import Fastify, {
   type FastifyError,
   type FastifyInstance,
+  type FastifyReply,
   type FastifyServerOptions,
 } from "fastify";
 import type { Repositori } from "./db/repositori.js";
@@ -55,6 +56,18 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
   const app = Fastify({
     bodyLimit: BATAS_BODY,
     logger: opsi.logger ?? false,
+    // Galat dari router (mis. URL dengan %xx rusak) tidak lewat setErrorHandler dan bawaannya
+    // menggemakan URL di pesan galat. Jawab dengan kode saja (B2, review R-a).
+    // Kode status mengikuti bawaan Fastify: parameter terlalu panjang 414, constraint async 500.
+    frameworkErrors: (galat, req, balas) => {
+      const b = balas as FastifyReply;
+      if (galat.code === "FST_ERR_ASYNC_CONSTRAINT") {
+        req.log.error({ err: galat }, "galat constraint rute");
+        return void b.status(500).send({ error: "kesalahan_server" });
+      }
+      const kode = galat.code === "FST_ERR_MAX_PARAM_LENGTH" ? 414 : 400;
+      return void b.status(kode).send({ error: "permintaan_tidak_valid" });
+    },
   });
 
   // Galat tak terduga (5xx) tidak boleh membocorkan detail internal ke klien.

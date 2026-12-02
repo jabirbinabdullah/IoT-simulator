@@ -7,9 +7,9 @@
  *   /login               → batas 5×/menit per IP + ember global login gagal (B3/P4);
  *                          dosen di laptop sendiri (localhost) bebas dari kedua batas itu
  *
- * PAGAR (review 3.3 Q1): semua rute /api/dosen* WAJIB didaftarkan langsung di plugin dosen di
- * bawah ini, supaya selalu melewati penjaga di atas. pagarRuteDosen() memasang pemeriksa di
- * akar aplikasi: rute /api/dosen* yang didaftarkan di tempat lain membuat server gagal menyala.
+ * PAGAR (review 3.3 Q1, R1, R2): semua rute /api/dosen* WAJIB didaftarkan langsung di plugin
+ * dosen di bawah ini (bukan di sub-plugin; sub-plugin tanpa fastify-plugin membuat server gagal
+ * menyala), supaya selalu melewati penjaga. Lihat pagarRuteDosen().
  *
  * Jawaban galat selalu { error: "<kode>" } tanpa menggemakan isi masukan (B2).
  */
@@ -38,18 +38,89 @@ const RUTE_TANPA_LOGIN = new Set([`${PREFIX_DOSEN}/login`, `${PREFIX_DOSEN}/logo
 
 /** Instance plugin dosen yang sudah memasang penjaga. Hanya rute di sini yang boleh /api/dosen*. */
 const konteksBerpenjaga = new WeakSet<FastifyInstance>();
+/** Aplikasi yang sudah memasang pagarRuteDosen (R2: ruteDosen menolak berjalan tanpa pagar). */
+const aplikasiBerpagar = new WeakSet<FastifyInstance>();
+/** Penanda di config rute plugin dosen. Simbol, jadi tidak bisa ditiru lewat config biasa. */
+// Catatan (review R-b): kode di proses yang sama bisa menyalin simbol ini lewat
+// Object.getOwnPropertySymbols; itu di luar model ancaman (mahasiswa tidak menjalankan kode di server).
+const TANDA_RUTE_DOSEN = Symbol("ruteDosen");
 
 /**
- * Pasang di akar aplikasi SEBELUM rute apa pun didaftarkan. Menolak (melempar galat saat
- * server dirakit) setiap rute /api/dosen* yang tidak didaftarkan langsung di plugin dosen.
+ * Bentuk path yang dirapikan untuk pemeriksaan pagar: tanpa query, %xx diurai, titik-segmen
+ * diselesaikan, huruf kecil, garis miring ganda dirapatkan. Dengan begitu variasi seperti
+ * "/API//Dosen", "/api/%64osen", atau "/api/x/../dosen" tetap dikenali sebagai /api/dosen.
+ */
+export function pathDirapikan(url: string): string {
+  let path = url.split("?")[0] ?? "";
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // %xx rusak: periksa apa adanya
+  }
+  path = path.replace(/[?#]/g, "_").replace(/\/{2,}/g, "/");
+  try {
+    path = new URL(path, "http://x").pathname;
+  } catch {
+    // biarkan apa adanya
+  }
+  return path.toLowerCase().replace(/\/{2,}/g, "/");
+}
+
+/** Buang "skema://host" dari URL bentuk absolut, seperti yang dilakukan router (find-my-way). */
+function tanpaBagianHost(url: string): string {
+  return url.startsWith("/") ? url : url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "");
+}
+
+/**
+ * Beberapa tafsiran path untuk satu URL (review R1/R2: S1, S2). Router dan URL-parser tidak
+ * selalu sepakat (URL absolut, titik-segmen yang tidak diselesaikan router), jadi pagar
+ * memeriksa SEMUA tafsiran; satu saja yang menuju /api/dosen sudah cukup untuk memblokir.
+ */
+export function tafsiranPath(url: string): string[] {
+  const tanpaHost = tanpaBagianHost(url);
+  let mentah = tanpaHost.split(/[?#]/)[0] ?? "";
+  try {
+    mentah = decodeURIComponent(mentah);
+  } catch {
+    // %xx rusak: periksa apa adanya
+  }
+  // "\" dibaca sebagai "/" juga (mis. path.join di Windows melakukannya; review ulang Rendah 1).
+  const garisMiring = mentah.replace(/\\/g, "/");
+  return [
+    mentah.toLowerCase().replace(/\/{2,}/g, "/"), // seperti router: ".." TIDAK diselesaikan
+    garisMiring.toLowerCase().replace(/\/{2,}/g, "/"),
+    pathDirapikan(tanpaHost), // ".." diselesaikan
+    pathDirapikan(garisMiring.replace(/\/{2,}/g, "/")),
+    pathDirapikan(url),
+  ];
+}
+
+/** Apakah URL ini (menurut tafsiran mana pun) menuju wilayah /api/dosen? */
+export function menujuDosen(url: string): boolean {
+  return tafsiranPath(url).some((p) => p.startsWith(PREFIX_DOSEN));
+}
+
+/**
+ * Pasang di akar aplikasi SEBELUM rute apa pun didaftarkan. Dua lapis (review 3.3 Q1, R1, R2):
+ *  1. saat dirakit: rute yang alamatnya (dirapikan) diawali /api/dosen tetapi tidak didaftarkan
+ *     langsung di plugin dosen → galat, server gagal menyala;
+ *  2. saat melayani: permintaan ke alamat /api/dosen* yang ditangani rute LAIN (mis. rute
+ *     parametrik "/api/:x/...", wildcard "/*", atau rute yang terdaftar sebelum pagar) → 404.
  */
 export function pagarRuteDosen(app: FastifyInstance): void {
+  aplikasiBerpagar.add(app);
   app.addHook("onRoute", function (rute) {
-    if (rute.url.startsWith(PREFIX_DOSEN) && !konteksBerpenjaga.has(this)) {
+    if (menujuDosen(rute.url) && !konteksBerpenjaga.has(this)) {
       throw new Error(
-        `Rute ${rute.method} ${rute.url} harus didaftarkan di plugin dosen (rute/dosen.ts) ` +
-          "supaya terjaga cookie dan Origin",
+        `Rute ${String(rute.method)} ${rute.url} harus didaftarkan di plugin dosen ` +
+          "(rute/dosen.ts) supaya terjaga cookie dan Origin",
       );
+    }
+  });
+  app.addHook("onRequest", async (req, balas) => {
+    const config = req.routeOptions.config as unknown as Record<symbol, unknown> | undefined;
+    if (menujuDosen(req.url) && config?.[TANDA_RUTE_DOSEN] !== true) {
+      return balas.status(404).send({ error: "tidak_ditemukan" });
     }
   });
 }
@@ -115,6 +186,9 @@ function parse<T extends z.ZodType>(
 }
 
 export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
+  if (!aplikasiBerpagar.has(app)) {
+    throw new Error("Panggil pagarRuteDosen(app) sebelum ruteDosen() (review 3.3 R2)");
+  }
   const { repo, statusJoin } = opsi;
   const login = new DaftarLoginDosen(opsi.jam);
   const emberIp = new EmberToken({ ...BATAS_LOGIN_IP, jam: opsi.jam });
@@ -166,6 +240,10 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
 
   const pluginDosen = async (dosen: FastifyInstance) => {
     konteksBerpenjaga.add(dosen);
+    // Tandai setiap rute di sini, supaya pengaman di akar mengenalinya (R1).
+    dosen.addHook("onRoute", (rute) => {
+      rute.config = { ...(rute.config ?? {}), [TANDA_RUTE_DOSEN]: true } as typeof rute.config;
+    });
     // --- penjaga untuk semua /api/dosen/* ---
     dosen.addHook("onRequest", async (req, balas) => {
       balas.header("Cache-Control", "no-store");

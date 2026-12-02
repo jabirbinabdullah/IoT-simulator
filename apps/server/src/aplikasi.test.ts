@@ -1,3 +1,5 @@
+import { connect } from "node:net";
+import type { AddressInfo } from "node:net";
 import { Writable } from "node:stream";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
@@ -68,6 +70,101 @@ describe("bangunAplikasi - 404 dan galat", () => {
     const res = await app.inject({ method: "GET", url: "/ditolak" });
     expect(res.statusCode).toBe(403);
     expect(res.json()).toEqual({ error: "dilarang" });
+  });
+});
+
+describe("bangunAplikasi - URL rusak tidak digemakan", () => {
+  const urlRusak = ["/api/%64osen/%zz/x", "/api/info/%zz", "/%E0%A4%A"];
+  const potongan = ["%zz", "%E0%A4%A", "%64osen", "FST_ERR", "Malformed", "URL"];
+
+  function periksaTertolak(body: string): void {
+    expect(JSON.parse(body)).toEqual({ error: "permintaan_tidak_valid" });
+    expect(body).toBe('{"error":"permintaan_tidak_valid"}');
+    for (const p of potongan) expect(body).not.toContain(p);
+  }
+
+  for (const metode of ["GET", "POST"] as const) {
+    for (const url of urlRusak) {
+      it(`${metode} ${url} dijawab 400 tanpa menggemakan URL`, async () => {
+        app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+        const res = await app.inject({ method: metode, url });
+        expect(res.statusCode).toBe(400);
+        periksaTertolak(res.body);
+      });
+    }
+  }
+
+  it("kontrol: /api/info tetap 200", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const res = await app.inject({ method: "GET", url: "/api/info" });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("kontrol: rute tak dikenal tetap 404 tidak_ditemukan", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const res = await app.inject({ method: "GET", url: "/api/tidak-ada" });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "tidak_ditemukan" });
+  });
+
+  it("lewat soket TCP mentah, baris GET dengan %zz dijawab 400 tanpa gema URL", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const port = (app.server.address() as AddressInfo).port;
+    const jawaban = await new Promise<string>((selesai, gagal) => {
+      let data = "";
+      const soket = connect(port, "127.0.0.1", () => {
+        soket.write("GET /api/%zz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+      });
+      soket.on("data", (d) => (data += d.toString()));
+      soket.on("end", () => selesai(data));
+      soket.on("error", gagal);
+    });
+    expect(jawaban.startsWith("HTTP/1.1 400")).toBe(true);
+    expect(jawaban).toContain('{"error":"permintaan_tidak_valid"}');
+    expect(jawaban).not.toContain("%zz");
+    expect(jawaban).not.toContain("FST_ERR");
+  });
+});
+
+describe("bangunAplikasi - galat router lain (parameter panjang, constraint)", () => {
+  it("parameter path terlalu panjang dijawab 414 tanpa gema isinya", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    app.get("/uji/:x", async () => ({ ok: true }));
+    const res = await app.inject({ method: "GET", url: "/uji/" + "a".repeat(150) });
+    expect(res.statusCode).toBe(414);
+    expect(res.body).toBe('{"error":"permintaan_tidak_valid"}');
+    expect(res.body).not.toContain("aaaa");
+  });
+
+  it("kontrol: parameter path pendek tetap dilayani 200", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    app.get("/uji/:x", async () => ({ ok: true }));
+    const res = await app.inject({ method: "GET", url: "/uji/abc" });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("galat constraint async dijawab 500 kesalahan_server tanpa membocorkan pesan galat", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    app.addConstraintStrategy({
+      name: "uji",
+      mustMatchWhenDerived: true,
+      storage() {
+        const peta = new Map<string, unknown>();
+        return {
+          get: (k: string) => peta.get(k) ?? null,
+          set: (k: string, v: unknown) => void peta.set(k, v),
+        };
+      },
+      deriveConstraint(_req: unknown, _ctx: unknown, done: (e: Error | null, v?: string) => void) {
+        done(new Error("pesan-rahasia-internal"));
+      },
+    });
+    app.get("/c", { constraints: { uji: "a" } }, async () => ({ ok: true }));
+    const res = await app.inject({ method: "GET", url: "/c" });
+    expect(res.statusCode).toBe(500);
+    expect(res.body).toBe('{"error":"kesalahan_server"}');
+    expect(res.body).not.toContain("rahasia");
   });
 });
 

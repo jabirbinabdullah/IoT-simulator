@@ -98,7 +98,10 @@ const akurasi = (m: Matriks, a: AktivitasSintetis) => {
 };
 const maksMutlak = (xs: number[]) => Math.max(...xs.map(Math.abs));
 
-describe("T1 akurasi: 50 benih x 5 aktivitas pada berbagai kondisi sensor", () => {
+// Tiap tes di sini mensimulasikan ratusan jendela sensor. Sendirian ±1–3 dtk, tetapi saat semua
+// file tes berjalan paralel bisa melewati batas bawaan Vitest 5 dtk. Batas dinaikkan ke 30 dtk
+// (disetujui lead 02-12-2026); ambang akurasi tidak diubah.
+describe("T1 akurasi: 50 benih x 5 aktivitas pada berbagai kondisi sensor", { timeout: 30_000 }, () => {
   const kondisi: Kondisi[] = [
     { nama: "bawaan (50 Hz, jitter 2 ms, jendela 2 dtk)" },
     { nama: "laju sampel 30 Hz", frek_sampel_hz: 30 },
