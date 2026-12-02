@@ -442,9 +442,9 @@ describe("POST /api/join: pembatas laju", () => {
     expect((await gabung({ code: "ZZZZZZ", ip: ipUnik(1002) })).statusCode).toBe(404);
   });
 
-  it("log peringatan muncul saat ember global habis, tanpa kode dan IP", async () => {
+  it("log peringatan muncul saat ember global habis, tanpa kode dan IP, paling banyak 1x per menit", async () => {
     const baris: string[] = [];
-    siapkan({
+    const { jam } = siapkan({
       level: "warn",
       stream: new Writable({
         write(c, _e, cb) {
@@ -453,10 +453,25 @@ describe("POST /api/join: pembatas laju", () => {
         },
       }),
     });
+    const peringatan = () => baris.filter((b) => b.includes("batas global join gagal")).length;
     for (let i = 0; i < 300; i++) await gabung({ code: "ZZZZZZ", ip: ipUnik(i + 1) });
+    expect(peringatan()).toBe(0);
+    // serangan berlanjut: banyak 429 dalam semenit -> hanya satu baris peringatan
+    for (let i = 0; i < 30; i++) {
+      jam.t += 1000;
+      // token yang terisi 1/dtk langsung dihabiskan lagi
+      await gabung({ code: "ZZZZZZ", ip: ipUnik(2000 + i) });
+      expect((await gabung({ code: "ZZZZZZ", ip: ipUnik(3000 + i) })).statusCode).toBe(429);
+    }
+    expect(peringatan()).toBe(1);
+    // lewat semenit, masih diserang -> boleh satu peringatan lagi
+    jam.t += 60_000;
+    for (let i = 0; i < 61; i++) await gabung({ code: "ZZZZZZ", ip: ipUnik(4000 + i) });
+    expect((await gabung({ code: "ZZZZZZ", ip: ipUnik(5000) })).statusCode).toBe(429);
+    expect(peringatan()).toBe(2);
     const log = baris.join("");
-    expect(log).toContain("batas global join gagal");
     expect(log).not.toContain("ZZZZZZ");
+    expect(log).not.toMatch(/10\.0\.\d+\.\d+/);
   });
 
   it("kode salah yang tertolak format (400) tidak mengurangi ember global", async () => {
@@ -465,16 +480,94 @@ describe("POST /api/join: pembatas laju", () => {
     expect((await gabung({ code: "ZZZZZZ", ip: ipUnik(5000) })).statusCode).toBe(404);
   });
 
-  it("ember per sesi: permintaan ke-121 ke kode benar -> 429; jam maju -> terisi lagi", async () => {
-    const { repo, jam } = siapkan();
-    isiHp(repo, BATAS_HP_AKTIF);
+  it("ember per sesi: join BERHASIL ke-121 -> 429 + satu peringatan log; jam maju -> terisi lagi", async () => {
+    const baris: string[] = [];
+    const { repo, jam } = siapkan({
+      level: "warn",
+      stream: new Writable({
+        write(c, _e, cb) {
+          baris.push(String(c));
+          cb();
+        },
+      }),
+    });
+    // 120 join berhasil; setiap perangkat langsung dicabut supaya kuota 100 aktif tidak tercapai
     for (let i = 0; i < 120; i++) {
-      expect((await gabung({ ip: ipUnik(i + 1) })).statusCode).toBe(403);
+      const r = await gabung({ ip: ipUnik(i + 1), nickname: "Rina" });
+      expect(r.statusCode).toBe(201);
+      repo.cabutPerangkat(r.json().device_id, jam.t);
     }
     const res = await gabung({ ip: ipUnik(500) });
     expect(res.statusCode).toBe(429);
     expect(res.headers["retry-after"]).toBeDefined();
+    expect((await gabung({ ip: ipUnik(501) })).statusCode).toBe(429);
+    expect(baris.filter((b) => b.includes("batas join per sesi")).length).toBe(1);
     jam.t += 1000;
-    expect((await gabung({ ip: ipUnik(501) })).statusCode).toBe(403);
+    expect((await gabung({ ip: ipUnik(502) })).statusCode).toBe(201);
+  });
+
+  it("join yang GAGAL tidak menguras ember sesi (review 3.4, temuan 1)", async () => {
+    const { repo } = siapkan();
+    // 200 join dengan nama kasar dari banyak IP -> 400, ember sesi tetap utuh
+    for (let i = 0; i < 200; i++) {
+      expect((await gabung({ ip: ipUnik(i + 1), nickname: "anjing" })).statusCode).toBe(400);
+    }
+    // sesi penuh juga tidak menguras ember
+    isiHp(repo, BATAS_HP_AKTIF);
+    for (let i = 0; i < 150; i++) {
+      expect((await gabung({ ip: ipUnik(1000 + i) })).statusCode).toBe(403);
+    }
+    for (let i = 0; i < 10; i++) repo.cabutPerangkat(`hp${String(i).padStart(5, "0")}`, AWAL);
+    // ember sesi masih utuh: 10 slot yang dibebaskan bisa langsung diisi join sah
+    for (let i = 0; i < 10; i++) {
+      expect((await gabung({ ip: ipUnik(3000 + i), nickname: `Budi${i}` })).statusCode).toBe(201);
+    }
+    const sah = await gabung({ ip: ipUnik(4000), nickname: "Sari" });
+    expect(sah.statusCode).toBe(403); // kuota 100 aktif lagi, bukan 429
+  });
+
+  it("join yang ditolak 409 nama_dipakai juga tidak menguras ember sesi", async () => {
+    const repo = buatRepositori(bukaBasisData(":memory:"));
+    let semuaDipakai = true;
+    // Repo palsu: selama semuaDipakai, setiap kerangka dianggap sudah dipakai -> 409.
+    app = bangunAplikasi({
+      repo: { ...repo, kerangkaDipakai: (s, k) => semuaDipakai || repo.kerangkaDipakai(s, k) },
+      konfigurasi: bacaKonfigurasi({ TEACHER_PASSWORD: SANDI }),
+      jam: () => AWAL,
+    });
+    repo.buatSesi({ id: SESI, kode: KODE, judul: "Kelas IoT", dibuat_pada: AWAL });
+    for (let i = 0; i < 150; i++) {
+      expect((await gabung({ ip: ipUnik(i + 1) })).statusCode).toBe(409);
+    }
+    semuaDipakai = false;
+    expect((await gabung({ ip: ipUnik(999) })).statusCode).toBe(201);
+  });
+
+  it("perangkat dan peristiwa gabung dibuat dalam satu transaksi (review 3.4, temuan 2)", async () => {
+    const repo = buatRepositori(bukaBasisData(":memory:"));
+    let gagalkan = true;
+    // Repo palsu: transaksi asli, tetapi peristiwa diberi jenis yang ditolak CHECK di DB,
+    // jadi langkah kedua transaksi gagal setelah perangkat sempat disisipkan.
+    app = bangunAplikasi({
+      repo: {
+        ...repo,
+        tambahPerangkatDenganPeristiwa: (p, peristiwa) =>
+          repo.tambahPerangkatDenganPeristiwa(
+            p,
+            gagalkan ? { ...peristiwa, jenis: "bukan_jenis" as never } : peristiwa,
+          ),
+      },
+      konfigurasi: bacaKonfigurasi({ TEACHER_PASSWORD: SANDI }),
+      jam: () => AWAL,
+    });
+    repo.buatSesi({ id: SESI, kode: KODE, judul: "Kelas IoT", dibuat_pada: AWAL });
+    const res = await gabung();
+    expect(res.statusCode).toBe(500);
+    expect(repo.hitungPerangkat(SESI, "hp")).toBe(0); // tidak ada perangkat hantu
+    expect(repo.peristiwaTerbaru(SESI, 10)).toEqual([]);
+    gagalkan = false;
+    const lagi = await gabung();
+    expect(lagi.statusCode).toBe(201);
+    expect(lagi.json().nickname).toBe("Rina"); // nama tidak tersandera percobaan yang gagal
   });
 });

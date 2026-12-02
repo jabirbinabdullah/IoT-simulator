@@ -197,6 +197,27 @@ export function buatRepositori(db: BasisData) {
     ),
   };
 
+  const catat = (p: PeristiwaBaru) =>
+    s.catatPeristiwa.run({
+      sesi_id: p.sesi_id,
+      perangkat_id: p.perangkat_id,
+      waktu: p.waktu,
+      jenis: p.jenis,
+      detail: p.detail == null ? null : JSON.stringify(p.detail),
+    });
+
+  /**
+   * Perangkat baru + peristiwanya dalam SATU transaksi (review 3.4, temuan 2): bila mencatat
+   * peristiwa gagal, perangkat juga batal dibuat, jadi tidak ada perangkat "hantu" yang
+   * memakai nama dan kuota tanpa pernah menerima token.
+   */
+  const tambahPerangkatDenganPeristiwa = db.transaction(
+    (p: PerangkatBaru, peristiwa: Omit<PeristiwaBaru, "sesi_id" | "perangkat_id" | "waktu">) => {
+      s.tambahPerangkat.run({ ...p, nama_kerangka: kerangkaNama(p.nama_panggilan) });
+      catat({ ...peristiwa, sesi_id: p.sesi_id, perangkat_id: p.id, waktu: p.bergabung_pada });
+    },
+  );
+
   /** Banyak jendela dalam SATU transaksi (penulisan batch tiap 1 dtk, ADR-005). */
   const sisipkanBanyakJendela = db.transaction((daftar: readonly BarisJendela[]) => {
     for (const j of daftar) s.sisipkanJendela.run(j);
@@ -230,6 +251,16 @@ export function buatRepositori(db: BasisData) {
      */
     tambahPerangkat(p: PerangkatBaru): void {
       s.tambahPerangkat.run({ ...p, nama_kerangka: kerangkaNama(p.nama_panggilan) });
+    },
+    /**
+     * Seperti tambahPerangkat, ditambah satu peristiwa (mis. "gabung") dalam transaksi yang sama.
+     * Waktu peristiwa = bergabung_pada. Galat (mis. UNIQUE kerangka) membatalkan keduanya.
+     */
+    tambahPerangkatDenganPeristiwa(
+      p: PerangkatBaru,
+      peristiwa: Omit<PeristiwaBaru, "sesi_id" | "perangkat_id" | "waktu">,
+    ): void {
+      tambahPerangkatDenganPeristiwa(p, peristiwa);
     },
     ambilPerangkat: (id: string): BarisPerangkat | undefined => s.ambilPerangkat.get(id),
     daftarPerangkatSesi: (sesiId: string): BarisPerangkat[] => s.daftarPerangkatSesi.all(sesiId),
@@ -266,13 +297,7 @@ export function buatRepositori(db: BasisData) {
 
     // --- peristiwa ---
     catatPeristiwa(p: PeristiwaBaru): void {
-      s.catatPeristiwa.run({
-        sesi_id: p.sesi_id,
-        perangkat_id: p.perangkat_id,
-        waktu: p.waktu,
-        jenis: p.jenis,
-        detail: p.detail == null ? null : JSON.stringify(p.detail),
-      });
+      catat(p);
     },
     peristiwaTerbaru: (sesiId: string, batas: number): BarisPeristiwa[] =>
       s.peristiwaTerbaru.all(sesiId, batas),

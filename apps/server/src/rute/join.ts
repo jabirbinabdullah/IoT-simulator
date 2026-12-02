@@ -4,7 +4,8 @@
  *
  *   ember per IP (150, +2/dtk) ─► zod ─► sesi aktif dengan kode ini?
  *        tidak ─► ember global join gagal: ada → 404 (ember berkurang), habis → 429
- *        ya ─► join dikunci? 403 ─► ember per sesi ─► kuota HP ─► nama unik ─► simpan ─► 201
+ *        ya ─► join dikunci? 403 ─► ember per sesi (diintip) ─► kuota HP ─► nama unik
+ *              ─► simpan (perangkat + peristiwa, 1 transaksi) ─► ember sesi berkurang ─► 201
  *
  * Catatan keamanan:
  * - Kunci ember hanya dari nilai yang sudah dicek: IP dari ipKlien(), sesi_id dari DB (B3).
@@ -40,6 +41,8 @@ export const BATAS_JOIN_SESI = { kapasitas: 120, isiPerDetik: 1 };
 export const BATAS_HP_AKTIF = 100;
 /** Batas keras semua baris HP per sesi, termasuk yang sudah dikeluarkan (siklus join–keluar). */
 export const BATAS_BARIS_HP = 300;
+/** Peringatan batas laju di log paling banyak 1× per menit per jenis (review 3.4, temuan 4). */
+export const SELANG_PERINGATAN_MS = 60_000;
 
 export interface OpsiRuteJoin {
   repo: Repositori;
@@ -60,10 +63,27 @@ export function ruteJoin(app: FastifyInstance, opsi: OpsiRuteJoin): void {
   const emberGagal = new EmberToken({ ...BATAS_JOIN_GAGAL_GLOBAL, jam: opsi.jam });
   const emberSesi = new EmberToken({ ...BATAS_JOIN_SESI, jam: opsi.jam });
 
+  /** Waktu peringatan terakhir per jenis, supaya log tidak membanjiri terminal dosen. */
+  const peringatanTerakhir = new Map<string, number>();
+  const bolehPeringatan = (kunci: string): boolean => {
+    const kini = opsi.jam();
+    const terakhir = peringatanTerakhir.get(kunci);
+    if (terakhir !== undefined && kini - terakhir < SELANG_PERINGATAN_MS && kini >= terakhir) {
+      return false;
+    }
+    peringatanTerakhir.set(kunci, kini);
+    return true;
+  };
+
   const pembersih = setInterval(() => {
     emberIp.bersihkan();
     emberGagal.bersihkan();
     emberSesi.bersihkan();
+    // Kuncinya hanya "global" dan ID sesi asli, tetapi tetap dibersihkan agar tidak menumpuk.
+    const kini = opsi.jam();
+    for (const [k, t] of peringatanTerakhir) {
+      if (kini - t >= SELANG_PERINGATAN_MS) peringatanTerakhir.delete(k);
+    }
   }, 60_000);
   pembersih.unref();
   app.addHook("onClose", async () => clearInterval(pembersih));
@@ -89,21 +109,36 @@ export function ruteJoin(app: FastifyInstance, opsi: OpsiRuteJoin): void {
     if (!sesi) {
       // Kode terbukti salah (atau sesinya sudah selesai): baru di sini ember global berkurang.
       const global = emberGagal.tersedia("global");
-      if (!global.boleh) return tolakTerlaluSering(balas, global);
-      if (emberGagal.ambil("global").sisa === 0) {
-        // Log tanpa kode dan tanpa IP mentah (B2).
-        req.log.warn(
-          "batas global join gagal tercapai: banyak kode salah dicoba; " +
-            "pertimbangkan ganti kode join di panel dosen",
-        );
+      if (!global.boleh) {
+        // Log tanpa kode dan tanpa IP mentah (B2), paling banyak 1× per menit (review 3.4, 4).
+        if (bolehPeringatan("global")) {
+          req.log.warn(
+            "batas global join gagal tercapai: banyak kode salah dicoba; " +
+              "pertimbangkan ganti kode join di panel dosen",
+          );
+        }
+        return tolakTerlaluSering(balas, global);
       }
+      emberGagal.ambil("global");
       return balas.status(404).send({ error: "kode_tidak_ditemukan" });
     }
 
     if (statusJoin.terkunci(sesi.id)) return balas.status(403).send({ error: "join_dikunci" });
 
-    const perSesi = emberSesi.ambil(sesi.id);
-    if (!perSesi.boleh) return tolakTerlaluSering(balas, perSesi);
+    // Ember sesi hanya DIINTIP di sini; baru berkurang setelah join berhasil (review 3.4,
+    // temuan 1). Kalau join gagal (nama kasar, nama dipakai, sesi penuh) ikut menguras ember,
+    // satu orang yang tahu kode bisa membuat join sekelas macet tanpa jejak di panel.
+    const perSesi = emberSesi.tersedia(sesi.id);
+    if (!perSesi.boleh) {
+      if (bolehPeringatan(`sesi:${sesi.id}`)) {
+        req.log.warn(
+          { sesi_id: sesi.id },
+          "batas join per sesi tercapai: terlalu banyak join berhasil dalam waktu singkat; " +
+            "periksa daftar perangkat dan pertimbangkan kunci join atau ganti kode",
+        );
+      }
+      return tolakTerlaluSering(balas, perSesi);
+    }
 
     if (
       repo.hitungPerangkatAktif(sesi.id, "hp") >= BATAS_HP_AKTIF ||
@@ -124,26 +159,24 @@ export function ruteJoin(app: FastifyInstance, opsi: OpsiRuteJoin): void {
     const token = buatToken();
     const waktu = opsi.jam();
     try {
-      repo.tambahPerangkat({
-        id,
-        sesi_id: sesi.id,
-        nama_panggilan: nama.nama,
-        jenis: "hp",
-        platform: body.platform,
-        token_hash: hashToken(token),
-        bergabung_pada: waktu,
-      });
+      // Perangkat + peristiwa "gabung" dalam satu transaksi (review 3.4, temuan 2).
+      repo.tambahPerangkatDenganPeristiwa(
+        {
+          id,
+          sesi_id: sesi.id,
+          nama_panggilan: nama.nama,
+          jenis: "hp",
+          platform: body.platform,
+          token_hash: hashToken(token),
+          bergabung_pada: waktu,
+        },
+        { jenis: "gabung", detail: { platform: body.platform } },
+      );
     } catch (galat) {
       if (melanggarNamaUnik(galat)) return balas.status(409).send({ error: "nama_dipakai" });
       throw galat;
     }
-    repo.catatPeristiwa({
-      sesi_id: sesi.id,
-      perangkat_id: id,
-      waktu,
-      jenis: "gabung",
-      detail: { platform: body.platform },
-    });
+    emberSesi.ambil(sesi.id);
 
     const jawaban: JoinJawaban = {
       device_id: id,

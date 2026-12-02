@@ -368,6 +368,20 @@ flowchart LR
     ("pertimbangkan ganti kode join"). Pelindung utamanya adalah ruang kode ±887 juta ditambah
     ember per IP: satu IP selama 2 jam kuliah hanya bisa mencoba ±14.400 kode (peluang tepat
     ±0,002%). Disetujui lead 02-12-2026 tanpa ember gagal per IP.
+  - **Perbaikan review 3.4 (disetujui lead 02-12-2026):**
+    - Ember per sesi hanya **diintip** sebelum join dan baru berkurang setelah join **berhasil**.
+      Join yang gagal (nama tidak pantas, nama dipakai, sesi penuh) tidak menguras ember ini.
+      Kalau tidak, satu orang yang tahu kode bisa membuat join sekelas macet tanpa jejak di panel.
+      Sekarang pengurasan hanya bisa dilakukan dengan join sungguhan, yang terlihat di panel
+      dan dibatasi kuota.
+    - Perangkat baru dan peristiwa "gabung" disimpan dalam **satu transaksi**, jadi tidak ada
+      perangkat "hantu" yang memakai nama dan kuota tanpa pernah menerima token.
+    - Peringatan "batas global join gagal" dan "batas join per sesi" ditulis ke log paling
+      banyak **1× per menit** per jenis, tanpa kode dan tanpa IP.
+    - Angka ±14.400 tebakan di atas berlaku **per blok IPv6 /64**, bukan per orang. Penyerang
+      yang punya banyak blok (mis. satu /48 dari layanan tunnel IPv6 gratis) bisa mencoba jauh
+      lebih banyak. Penangkalnya: dosen **mengganti kode join** saat log menampilkan peringatan
+      batas global. Hal ini diterima untuk MVP.
   - Jangan memakai `trustProxy` / `X-Forwarded-For` Fastify. README Fase 7: jangan menjalankan
     proxy dev atau penerus port ke LAN saat kelas berlangsung, karena koneksi lewat proxy
     tampak dari loopback dan header CF palsu ikut dipercaya.
@@ -382,6 +396,9 @@ flowchart LR
   satu huruf berurutan digabung dulu ("a.s.u" → "asu"). Kodenya ada di `keamanan/nama.ts`.
   Saat join (tugas 3.4), nama yang bentrok diberi akhiran angka 2–99 oleh `pilihNamaUnik`;
   setiap calon nama dicek ulang dengan skema `namaPanggilan` dan saringan kata kasar.
+  Catatan untuk panduan dosen (review 3.4, temuan 6): mahasiswa yang tahu kode bisa "memesan"
+  nama teman lebih dulu, sehingga teman itu mendapat "Rina2". Dosen cukup mengeluarkan
+  perangkat pemesan; nama milik perangkat yang dikeluarkan langsung bebas dipakai lagi (migrasi 003).
 - [ ] **B5 Aktuator:** jumlah perintah dibatasi, mis. 1 per detik per tujuan dan 30 per menit.
   HP memberi jeda minimal 1 detik antar perintah warna, warna tidak berkedip lebih dari
   3×/detik (risiko kejang fotosensitif), dan ada tombol "matikan aktuator".
