@@ -172,7 +172,9 @@ dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim ber
   dalam satu sesi menurut **kerangka**-nya (lihat arsitektur.md B4; jika bentrok, server
   menambahkan angka, mis. `Rina2`). *(Diperketat setelah review keamanan tugas 2.3 dan 3.2.)*
 - `platform`: `android` | `ios` | `lainnya`.
-- Galat: `400` (input salah), `404` (kode tidak ada/sesi selesai), `429` (terlalu sering).
+- Galat: `400` (input salah), `403 join_dikunci` (join sedang ditutup dosen; HP menampilkan
+  "Join sedang ditutup dosen"; keputusan lead 02-12-2026), `404` (kode tidak ada/sesi selesai),
+  `429` (terlalu sering).
 
 **`POST /api/dosen/login`** → `{ "password": "…" }`. Berhasil: `204` + cookie `dosen`
 (`HttpOnly; Secure; SameSite=Strict; Path=/api/dosen`, 8 jam). Salah: `401`. Terlalu sering:
@@ -180,13 +182,17 @@ dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim ber
 laptop dosen sendiri lewat `localhost` bebas batas). Semua `POST/PATCH/DELETE` ke
 `/api/dosen/*` wajib membawa header `Origin` dari URL tunnel atau `localhost` (`403` bila tidak).
 
+**`POST /api/dosen/logout`** → tanpa body. Selalu `204` dan menghapus cookie, juga bila cookie
+sudah tidak berlaku. Header `Origin` tetap wajib.
+
 **`POST /api/dosen/sesi`** → `{ "title": "IoT — Pertemuan 5" }`. Jawaban (juga untuk
 `GET /api/dosen/sesi`, `…/akhiri`, `…/kunci-join`, `…/ganti-kode`):
 ```json
 { "id": "k3x9q2m7a0bz", "code": "K7P2QX", "title": "IoT — Pertemuan 5", "status": "aktif",
   "created_at": 1764480000000, "ended_at": null, "join_locked": false }
 ```
-Hanya satu sesi aktif sekaligus (`409 sesi_aktif_masih_ada`). `…/kunci-join` menerima
+Hanya satu sesi aktif sekaligus (`409 sesi_aktif_masih_ada`; dijamin juga oleh database,
+migrasi 004). `…/kunci-join` menerima
 `{ "locked": true }`. Galat memakai bentuk `{ "error": "<kode>" }`; galat validasi menambah
 `fields` berisi nama field saja, tanpa nilai masukan.
 

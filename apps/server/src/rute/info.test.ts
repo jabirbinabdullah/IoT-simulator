@@ -59,13 +59,16 @@ describe("GET /api/info", () => {
     expect(badan.session_title).toBe("Kelas IoT Pagi");
     expect(skemaInfoJawaban.safeParse(badan).success).toBe(true);
   });
-  it("bila ada dua sesi aktif, menampilkan judul yang paling baru dibuat", async () => {
+  // Diubah karena migrasi 004 (review 3.3 Q2): dua sesi aktif kini mustahil. Yang diuji:
+  // judul diambil dari satu-satunya sesi aktif, bukan dari sesi selesai yang lebih baru.
+  it("judul diambil dari sesi aktif, bukan dari sesi selesai yang dibuat lebih baru", async () => {
     const repo = repoUji();
-    repo.buatSesi({ id: "lama0001", kode: "AAAAAA", judul: "Sesi Lama", dibuat_pada: 10 });
-    repo.buatSesi({ id: "baru0001", kode: "BBBBBB", judul: "Sesi Baru", dibuat_pada: 20 });
+    repo.buatSesi({ id: "baru0001", kode: "BBBBBB", judul: "Sesi Selesai Baru", dibuat_pada: 20 });
+    repo.akhiriSesi("baru0001", 30);
+    repo.buatSesi({ id: "lama0001", kode: "AAAAAA", judul: "Sesi Aktif", dibuat_pada: 10 });
     app = bangunAplikasi({ repo, konfigurasi: konfig() });
     const badan = (await app.inject({ method: "GET", url: "/api/info" })).json();
-    expect(badan.session_title).toBe("Sesi Baru");
+    expect(badan.session_title).toBe("Sesi Aktif");
   });
   it("bila satu-satunya sesi sudah selesai, session_title null", async () => {
     const repo = repoUji();
@@ -75,14 +78,18 @@ describe("GET /api/info", () => {
     const badan = (await app.inject({ method: "GET", url: "/api/info" })).json();
     expect(badan.session_title).toBeNull();
   });
-  it("judul berubah ke sesi aktif lain setelah sesi terbaru diakhiri", async () => {
+  // Diubah karena migrasi 004 (review 3.3 Q2): setelah sesi aktif diakhiri judul menjadi null,
+  // lalu sesi aktif baru yang dibuat kemudian langsung muncul.
+  it("judul menjadi null setelah sesi aktif diakhiri, lalu berganti ke sesi aktif baru", async () => {
     const repo = repoUji();
     repo.buatSesi({ id: "lama0001", kode: "AAAAAA", judul: "Sesi Lama", dibuat_pada: 10 });
-    repo.buatSesi({ id: "baru0001", kode: "BBBBBB", judul: "Sesi Baru", dibuat_pada: 20 });
     app = bangunAplikasi({ repo, konfigurasi: konfig() });
-    repo.akhiriSesi("baru0001", 30);
-    const badan = (await app.inject({ method: "GET", url: "/api/info" })).json();
-    expect(badan.session_title).toBe("Sesi Lama");
+    const ambil = async () => (await app.inject({ method: "GET", url: "/api/info" })).json();
+    expect((await ambil()).session_title).toBe("Sesi Lama");
+    repo.akhiriSesi("lama0001", 30);
+    expect((await ambil()).session_title).toBeNull();
+    repo.buatSesi({ id: "baru0001", kode: "BBBBBB", judul: "Sesi Baru", dibuat_pada: 40 });
+    expect((await ambil()).session_title).toBe("Sesi Baru");
   });
   it("metode POST ke /api/info ditolak (404 JSON)", async () => {
     app = bangunAplikasi({ repo: repoUji(), konfigurasi: konfig() });

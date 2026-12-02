@@ -239,10 +239,10 @@ describe("hapusSesiKedaluwarsa", () => {
   });
   it("tidak pernah menghapus sesi aktif, seberapa tua pun", () => {
     const db = buka(":memory:");
-    sesi(db, "aktiflama", "aktif", null);
-    sesi(db, "aktifaneh", "aktif", 1); // selesai_pada terisi walau aktif: tetap aman
+    // Diubah karena migrasi 004 (review 3.3 Q2): hanya satu sesi aktif boleh ada.
+    // Sesi aktif ini sengaja punya selesai_pada lama (aneh tapi mungkin): tetap tidak boleh dihapus.
+    sesi(db, "aktifaneh", "aktif", 1);
     expect(hapusSesiKedaluwarsa(db, SEKARANG, 1)).toBe(0);
-    expect(ada(db, "aktiflama")).toBe(true);
     expect(ada(db, "aktifaneh")).toBe(true);
   });
   it("hari = 0 menghapus semua sesi selesai yang berakhir sebelum sekarang", () => {
@@ -391,5 +391,110 @@ describe("jalankanMigrasi di dalam transaksi (review 3.2 R2-a)", () => {
     db.exec("ROLLBACK");
     expect(db.pragma("user_version", { simple: true })).toBe(0);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
+  });
+});
+
+// Review 3.3 Q2: migrasi 004 membatasi paling banyak satu sesi aktif.
+describe("migrasi 004_satu_sesi_aktif.sql (review 3.3 Q2)", () => {
+  /** DB lama (migrasi 1-3) dengan 3 sesi aktif dan 1 sesi selesai. */
+  function dbLama(): BasisData {
+    const semua = bacaMigrasi();
+    expect(semua[3]!.nama).toBe("004_satu_sesi_aktif.sql");
+    const db = dbKosong();
+    db.pragma("foreign_keys = ON");
+    jalankanMigrasi(db, semua.slice(0, 3));
+    expect(db.pragma("user_version", { simple: true })).toBe(3);
+    const sisip = db.prepare(
+      "INSERT INTO sesi (id, kode, judul, status, dibuat_pada, selesai_pada) VALUES (?,?,?,?,?,?)",
+    );
+    sisip.run("tertua", "AAAAAA", "Tertua", "aktif", 100, null);
+    sisip.run("tengah", "BBBBBB", "Tengah", "aktif", 200, null);
+    sisip.run("terbaru", "CCCCCC", "Terbaru", "aktif", 300, null);
+    sisip.run("lama-selesai", "DDDDDD", "Sudah Selesai", "selesai", 50, 60);
+    return db;
+  }
+  const baca = (db: BasisData, id: string) =>
+    db.prepare("SELECT status, dibuat_pada, selesai_pada FROM sesi WHERE id = ?").get(id);
+
+  it("DB lama berisi 3 sesi aktif: hanya yang terbaru tetap aktif, yang lain selesai dengan selesai_pada terisi", () => {
+    const db = dbLama();
+    expect(jalankanMigrasi(db, bacaMigrasi())).toEqual(["004_satu_sesi_aktif.sql"]);
+    expect(db.pragma("user_version", { simple: true })).toBe(4);
+    expect(baca(db, "terbaru")).toEqual({ status: "aktif", dibuat_pada: 300, selesai_pada: null });
+    expect(baca(db, "tengah")).toEqual({ status: "selesai", dibuat_pada: 200, selesai_pada: 200 });
+    expect(baca(db, "tertua")).toEqual({ status: "selesai", dibuat_pada: 100, selesai_pada: 100 });
+    // sesi yang sudah selesai tidak berubah
+    expect(baca(db, "lama-selesai")).toEqual({ status: "selesai", dibuat_pada: 50, selesai_pada: 60 });
+  });
+
+  it("waktu dibuat sama: yang dimasukkan terakhir yang tetap aktif", () => {
+    const db = dbKosong();
+    jalankanMigrasi(db, bacaMigrasi().slice(0, 3));
+    const sisip = db.prepare("INSERT INTO sesi (id, kode, judul, dibuat_pada) VALUES (?,?,?,?)");
+    sisip.run("a", "AAAAAA", "A", 100);
+    sisip.run("b", "BBBBBB", "B", 100);
+    jalankanMigrasi(db, bacaMigrasi());
+    expect((baca(db, "a") as { status: string }).status).toBe("selesai");
+    expect((baca(db, "b") as { status: string }).status).toBe("aktif");
+  });
+
+  it("sesi aktif yang sudah punya selesai_pada tidak ditimpa waktu selesainya", () => {
+    const db = dbKosong();
+    jalankanMigrasi(db, bacaMigrasi().slice(0, 3));
+    const sisip = db.prepare("INSERT INTO sesi (id, kode, judul, status, dibuat_pada, selesai_pada) VALUES (?,?,?,?,?,?)");
+    sisip.run("a", "AAAAAA", "A", "aktif", 100, 777);
+    sisip.run("b", "BBBBBB", "B", "aktif", 200, null);
+    jalankanMigrasi(db, bacaMigrasi());
+    expect(baca(db, "a")).toEqual({ status: "selesai", dibuat_pada: 100, selesai_pada: 777 });
+  });
+
+  it("DB lama tanpa sesi aktif atau dengan satu sesi aktif tidak berubah", () => {
+    const db = dbKosong();
+    jalankanMigrasi(db, bacaMigrasi().slice(0, 3));
+    db.prepare("INSERT INTO sesi (id, kode, judul, dibuat_pada) VALUES ('satu','AAAAAA','A',1)").run();
+    jalankanMigrasi(db, bacaMigrasi());
+    expect(baca(db, "satu")).toEqual({ status: "aktif", dibuat_pada: 1, selesai_pada: null });
+  });
+
+  it("DB kosong: migrasi berhasil dan user_version menjadi 4", () => {
+    const db = buka(":memory:");
+    expect(db.pragma("user_version", { simple: true })).toBe(4);
+  });
+
+  it("sesudah migrasi, menyisipkan sesi aktif kedua ditolak UNIQUE sesi.status", () => {
+    const db = buka(":memory:");
+    const sisip = db.prepare("INSERT INTO sesi (id, kode, judul, status, dibuat_pada) VALUES (?,?,?,?,?)");
+    sisip.run("a", "AAAAAA", "A", "aktif", 1);
+    expect(() => sisip.run("b", "BBBBBB", "B", "aktif", 2)).toThrow(/UNIQUE constraint failed: sesi\.status/);
+  });
+
+  it("sesi selesai boleh banyak, dan sesi aktif baru boleh dibuat setelah yang lama diakhiri", () => {
+    const db = buka(":memory:");
+    const sisip = db.prepare("INSERT INTO sesi (id, kode, judul, status, dibuat_pada, selesai_pada) VALUES (?,?,?,?,?,?)");
+    expect(() => {
+      sisip.run("s1", "AAAAAA", "A", "selesai", 1, 2);
+      sisip.run("s2", "BBBBBB", "B", "selesai", 3, 4);
+      sisip.run("s3", "CCCCCC", "C", "selesai", 5, 6);
+    }).not.toThrow();
+    sisip.run("a1", "DDDDDD", "D", "aktif", 7, null);
+    db.prepare("UPDATE sesi SET status = 'selesai', selesai_pada = 8 WHERE id = 'a1'").run();
+    expect(() => sisip.run("a2", "EEEEEE", "E", "aktif", 9, null)).not.toThrow();
+  });
+
+  it("mengaktifkan kembali sesi selesai saat sudah ada sesi aktif ditolak UNIQUE", () => {
+    const db = buka(":memory:");
+    const sisip = db.prepare("INSERT INTO sesi (id, kode, judul, status, dibuat_pada, selesai_pada) VALUES (?,?,?,?,?,?)");
+    sisip.run("a", "AAAAAA", "A", "aktif", 1, null);
+    sisip.run("b", "BBBBBB", "B", "selesai", 2, 3);
+    expect(() => db.prepare("UPDATE sesi SET status = 'aktif' WHERE id = 'b'").run()).toThrow(/UNIQUE/);
+  });
+
+  it("migrasi 004 tidak mengusik data anak (perangkat, peristiwa) milik sesi yang ditutup", () => {
+    const db = dbLama();
+    db.prepare(
+      "INSERT INTO perangkat (id, sesi_id, nama_panggilan, nama_kerangka, jenis, platform, token_hash, bergabung_pada) VALUES ('p1','tertua','Budi','budi','hp','android','h',1)",
+    ).run();
+    jalankanMigrasi(db, bacaMigrasi());
+    expect(db.prepare("SELECT COUNT(*) AS n FROM perangkat").get()).toEqual({ n: 1 });
   });
 });

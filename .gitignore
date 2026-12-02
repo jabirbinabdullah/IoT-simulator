@@ -5,6 +5,7 @@ node_modules/
 dist/
 build/
 coverage/
+.vitest/
 
 # Rahasia — JANGAN pernah masuk Git
 .env

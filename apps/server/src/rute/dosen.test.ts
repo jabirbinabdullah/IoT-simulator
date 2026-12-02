@@ -4,7 +4,7 @@ import { kodeJoin, skemaSesiDosen } from "@iot/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OPSI_LOGGER, bangunAplikasi } from "../aplikasi.js";
 import { bukaBasisData } from "../db/basisdata.js";
-import { buatRepositori } from "../db/repositori.js";
+import { buatRepositori, type Repositori } from "../db/repositori.js";
 import { LAMA_LOGIN_MS } from "../keamanan/login-dosen.js";
 import { bacaKonfigurasi } from "../konfigurasi.js";
 import { StatusJoin } from "../status-join.js";
@@ -22,6 +22,8 @@ afterEach(async () => {
 interface Opsi {
   env?: Record<string, string>;
   logger?: Parameters<typeof bangunAplikasi>[0]["logger"];
+  /** bungkus repositori (mis. untuk menyimulasikan galat database) */
+  ubahRepo?: (repo: Repositori) => Repositori;
 }
 
 /** Aplikasi uji: DB di memori, jam palsu, siaran palsu, status join yang bisa diintip. */
@@ -36,7 +38,7 @@ function siapkan(opsi: Opsi = {}) {
     ...opsi.env,
   });
   app = bangunAplikasi({
-    repo,
+    repo: opsi.ubahRepo ? opsi.ubahRepo(repo) : repo,
     konfigurasi,
     jam: () => jam.t,
     statusJoin,
@@ -178,11 +180,11 @@ describe("Origin pada /api/dosen", () => {
 // ---------------------------------------------------------------------------
 
 describe("Cookie login dosen", () => {
-  it("tanpa cookie dijawab 401 untuk semua rute selain login", async () => {
+  // Diubah karena review 3.3 Q3: logout kini bebas cookie (lihat blok "Logout" di bawah).
+  it("tanpa cookie dijawab 401 untuk semua rute selain login dan logout", async () => {
     siapkan();
     expect((await minta(null, "GET", "/api/dosen/sesi")).statusCode).toBe(401);
     expect((await minta(null, "POST", "/api/dosen/sesi", { payload: { title: "X" } })).statusCode).toBe(401);
-    expect((await minta(null, "POST", "/api/dosen/logout")).statusCode).toBe(401);
     expect((await minta(null, "DELETE", "/api/dosen/sesi/abcdefgh12")).statusCode).toBe(401);
   });
 
@@ -728,5 +730,289 @@ describe("Cache-Control dan log", () => {
     expect(log).not.toContain(SALAH);
     expect(log).not.toContain(SANDI);
     expect(log).not.toContain(cookie.replace("dosen=", ""));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 3.3 Q3: logout bebas cookie, tetapi Origin tetap wajib.
+
+describe("Logout (review 3.3 Q3)", () => {
+  it("logout tanpa cookie dijawab 204 dan meminta peramban menghapus cookie", async () => {
+    siapkan();
+    const res = await minta(null, "POST", "/api/dosen/logout");
+    expect(res.statusCode).toBe(204);
+    const hapus = res.cookies.find((x) => x.name === "dosen");
+    expect(hapus).toBeDefined();
+    expect(hapus?.path).toBe("/api/dosen");
+    expect(hapus?.value).toBe("");
+    // Set-Cookie berisi tanggal kedaluwarsa lampau atau Max-Age 0
+    expect(String(res.headers["set-cookie"])).toMatch(/Expires=Thu, 01 Jan 1970|Max-Age=0/i);
+  });
+
+  it("logout dengan cookie palsu juga 204 (tidak membocorkan apakah cookie sah)", async () => {
+    siapkan();
+    expect((await minta(`dosen=${"a".repeat(64)}`, "POST", "/api/dosen/logout")).statusCode).toBe(204);
+  });
+
+  it("logout tanpa Origin ditolak 403 origin_ditolak, dengan atau tanpa cookie", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    for (const c of [null, cookie]) {
+      const res = await minta(c, "POST", "/api/dosen/logout", { origin: null });
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toEqual({ error: "origin_ditolak" });
+    }
+    // logout yang ditolak tidak mencabut login
+    expect((await minta(cookie, "GET", "/api/dosen/sesi")).statusCode).toBe(200);
+  });
+
+  it("logout dengan Origin milik situs lain ditolak 403", async () => {
+    siapkan();
+    const res = await minta(null, "POST", "/api/dosen/logout", { origin: "https://situs-jahat.example" });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it("logout dengan cookie sah mencabut login: cookie itu lalu 401 di GET /api/dosen/sesi", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    expect((await minta(cookie, "GET", "/api/dosen/sesi")).statusCode).toBe(200);
+    expect((await minta(cookie, "POST", "/api/dosen/logout")).statusCode).toBe(204);
+    const res = await minta(cookie, "GET", "/api/dosen/sesi");
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "belum_login" });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 3.3 Q1: pagar rute /api/dosen.
+
+/**
+ * Ambil semua rute /api/dosen* terdaftar (metode + path) dari app.printRoutes. Keluarannya berupa
+ * pohon (tiap tingkat menjorok 4 karakter), jadi path penuh disusun dari potongan di tiap tingkat.
+ */
+function rutePrefixDosen(): { metode: string; path: string }[] {
+  const teks = app.printRoutes({ commonPrefix: false });
+  const hasil: { metode: string; path: string }[] = [];
+  const tumpukan: string[] = [];
+  for (const baris of teks.split("\n")) {
+    const m = /[├└]── (\S+)(?: \(([^)]*)\))?\s*$/u.exec(baris);
+    if (!m) continue;
+    const tingkat = baris.search(/[├└]/u) / 4;
+    tumpukan.length = tingkat;
+    tumpukan.push(m[1]!);
+    const path = tumpukan.join("");
+    if (!m[2] || !path.startsWith("/api/dosen")) continue;
+    for (const metode of m[2].split(",").map((x) => x.trim())) {
+      if (metode === "HEAD" || metode === "OPTIONS") continue;
+      hasil.push({ metode, path });
+    }
+  }
+  return hasil;
+}
+
+describe("Pagar rute dosen (review 3.3 Q1)", () => {
+  it("setiap rute terdaftar di bawah /api/dosen selain login dan logout dijawab 401 tanpa cookie", async () => {
+    siapkan();
+    await app.ready();
+    const semua = rutePrefixDosen();
+    // pengaman: daftar rute memang terbaca (login, logout, dan rute sesi)
+    expect(semua.length).toBeGreaterThanOrEqual(8);
+    const dijaga = semua.filter((r) => r.path !== "/api/dosen/login" && r.path !== "/api/dosen/logout");
+    expect(dijaga.length).toBeGreaterThanOrEqual(6);
+    for (const r of dijaga) {
+      const url = r.path.replace(/:[A-Za-z_]+/g, "abcdefgh12");
+      const res = await app.inject({
+        method: r.metode as "GET" | "POST" | "DELETE" | "PATCH" | "PUT",
+        url,
+        headers: { origin: ORIGIN_LOKAL }, // Origin sah supaya yang menolak adalah pemeriksaan cookie
+        payload: r.metode === "GET" || r.metode === "DELETE" ? undefined : {},
+      });
+      expect(res.statusCode, `${r.metode} ${url}`).toBe(401);
+      expect(res.json(), `${r.metode} ${url}`).toEqual({ error: "belum_login" });
+    }
+  });
+
+  it("rute /api/dosen/xyz yang didaftarkan di akar aplikasi membuat perakitan gagal", async () => {
+    siapkan();
+    await expect(
+      (async () => {
+        app.get("/api/dosen/xyz", async () => ({ rahasia: true }));
+        await app.ready();
+      })(),
+    ).rejects.toThrow(/plugin dosen/);
+  });
+
+  it("rute /api/dosen/xyz di plugin lain (tanpa prefix) membuat perakitan gagal", async () => {
+    siapkan();
+    await expect(
+      (async () => {
+        await app.register(async (lain) => {
+          lain.get("/api/dosen/xyz", async () => ({ rahasia: true }));
+        });
+        await app.ready();
+      })(),
+    ).rejects.toThrow(/plugin dosen/);
+  });
+
+  it("rute yang jatuh ke /api/dosen lewat prefix plugin lain juga ditolak", async () => {
+    siapkan();
+    await expect(
+      (async () => {
+        await app.register(
+          async (lain) => {
+            lain.post("/dosen/xyz", async () => ({}));
+          },
+          { prefix: "/api" },
+        );
+        await app.ready();
+      })(),
+    ).rejects.toThrow(/plugin dosen/);
+  });
+
+  it("rute non-dosen seperti /api/lain tetap bisa didaftarkan dan dijawab", async () => {
+    siapkan();
+    app.get("/api/lain", async () => ({ ok: true }));
+    await app.ready();
+    const res = await app.inject({ method: "GET", url: "/api/lain" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+  });
+
+  it("rute yang sudah ada tetap di URL yang sama", async () => {
+    siapkan();
+    await app.ready();
+    const rute = rutePrefixDosen().map((r) => `${r.metode} ${r.path}`);
+    expect(rute).toEqual(
+      expect.arrayContaining([
+        "POST /api/dosen/login",
+        "POST /api/dosen/logout",
+        "GET /api/dosen/sesi",
+        "POST /api/dosen/sesi",
+        "DELETE /api/dosen/sesi/:id",
+        "POST /api/dosen/sesi/:id/akhiri",
+        "POST /api/dosen/sesi/:id/kunci-join",
+        "POST /api/dosen/sesi/:id/ganti-kode",
+      ]),
+    );
+    expect((await app.inject({ method: "GET", url: "/api/info" })).statusCode).toBe(200);
+    expect((await masuk()).statusCode).toBe(204);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 3.3 Q2: galat UNIQUE dari indeks satu_sesi_aktif dipetakan ke 409.
+
+describe("POST /api/dosen/sesi: galat indeks satu sesi aktif (review 3.3 Q2)", () => {
+  it("bila cek di rute terlewat tetapi DB menolak (UNIQUE sesi.status), jawabannya 409 sesi_aktif_masih_ada", async () => {
+    // Simulasi balapan: sesiAktifTerbaru pura-pura kosong padahal sudah ada sesi aktif.
+    const { repo } = siapkan({ ubahRepo: (r) => ({ ...r, sesiAktifTerbaru: () => undefined }) });
+    repo.buatSesi({ id: "sudahada01", kode: "AAAAAA", judul: "Sudah Ada", dibuat_pada: 1 });
+    const cookie = await loginBerhasil();
+    const res = await buatSesi(cookie, "Sesi Kedua");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "sesi_aktif_masih_ada" });
+    expect(repo.daftarSesi()).toHaveLength(1);
+  });
+
+  it("cek biasa di rute: sesi aktif sudah ada, jawabannya 409 yang sama", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    expect((await buatSesi(cookie)).statusCode).toBe(201);
+    const res = await buatSesi(cookie, "Kedua");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "sesi_aktif_masih_ada" });
+  });
+
+  it("galat lain dari buatSesi dijawab 500 kesalahan_server tanpa membocorkan pesan", async () => {
+    siapkan({
+      ubahRepo: (r) => ({
+        ...r,
+        buatSesi: () => {
+          throw new Error("disk penuh rahasia-internal");
+        },
+      }),
+    });
+    const cookie = await loginBerhasil();
+    const res = await buatSesi(cookie);
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: "kesalahan_server" });
+    expect(res.body).not.toContain("rahasia-internal");
+  });
+
+  it("galat UNIQUE dari kolom lain (bukan sesi.status) tetap 500, bukan 409", async () => {
+    siapkan({
+      ubahRepo: (r) => ({
+        ...r,
+        buatSesi: () => {
+          throw Object.assign(new Error("UNIQUE constraint failed: sesi.kode"), {
+            code: "SQLITE_CONSTRAINT_UNIQUE",
+          });
+        },
+      }),
+    });
+    const cookie = await loginBerhasil();
+    const res = await buatSesi(cookie);
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: "kesalahan_server" });
+  });
+
+  it("setelah sesi aktif diakhiri, sesi baru boleh dibuat lagi", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    const id = (await buatSesi(cookie)).json().id as string;
+    expect((await minta(cookie, "POST", `/api/dosen/sesi/${id}/akhiri`)).statusCode).toBe(200);
+    expect((await buatSesi(cookie, "Kedua")).statusCode).toBe(201);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review 3.3 Q4: log peringatan saat ember global login gagal habis.
+
+describe("Log batas global login gagal (review 3.3 Q4)", () => {
+  function logTiruan() {
+    const baris: string[] = [];
+    const stream = new Writable({
+      write(potongan, _enc, selesai) {
+        baris.push(potongan.toString());
+        selesai();
+      },
+    });
+    const jumlahBatasGlobal = () => baris.filter((b) => b.includes("batas global")).length;
+    return { baris, stream, jumlahBatasGlobal };
+  }
+  const SALAH = "SANDI-SALAH-RAHASIA-888";
+
+  it("peringatan 'batas global' muncul tepat saat kegagalan ke-20, tidak sebelum dan tidak sesudahnya", async () => {
+    const { baris, stream, jumlahBatasGlobal } = logTiruan();
+    siapkan({ logger: { ...OPSI_LOGGER, stream } });
+    for (let i = 1; i <= 19; i++) {
+      expect((await masuk({ sandi: SALAH, ip: ipKe(i) })).statusCode).toBe(401);
+    }
+    expect(jumlahBatasGlobal()).toBe(0);
+    expect((await masuk({ sandi: SALAH, ip: ipKe(20) })).statusCode).toBe(401);
+    expect(jumlahBatasGlobal()).toBe(1);
+    // percobaan berikutnya ditolak 429 dan tidak mengulang peringatan
+    expect((await masuk({ sandi: SALAH, ip: ipKe(21) })).statusCode).toBe(429);
+    expect(jumlahBatasGlobal()).toBe(1);
+    const log = baris.join("");
+    expect(log).not.toContain(SALAH);
+    expect(log).not.toContain(SANDI);
+  });
+
+  it("kegagalan dari localhost tidak memicu peringatan batas global", async () => {
+    const { stream, jumlahBatasGlobal } = logTiruan();
+    siapkan({ logger: { ...OPSI_LOGGER, stream } });
+    for (let i = 0; i < 30; i++) await masuk({ sandi: SALAH });
+    expect(jumlahBatasGlobal()).toBe(0);
+  });
+
+  it("setelah ember terisi penuh lalu habis lagi, peringatan muncul sekali lagi", async () => {
+    const { stream, jumlahBatasGlobal } = logTiruan();
+    const { jam } = siapkan({ logger: { ...OPSI_LOGGER, stream } });
+    for (let i = 1; i <= 20; i++) await masuk({ sandi: SALAH, ip: ipKe(i) });
+    expect(jumlahBatasGlobal()).toBe(1);
+    jam.t += 10 * 60_000;
+    for (let i = 1; i <= 20; i++) await masuk({ sandi: SALAH, ip: ipKe(i) });
+    expect(jumlahBatasGlobal()).toBe(2);
   });
 });

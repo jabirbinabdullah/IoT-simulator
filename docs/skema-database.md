@@ -227,6 +227,20 @@ CREATE UNIQUE INDEX perangkat_sesi_kerangka_aktif
   ON perangkat (sesi_id, nama_kerangka) WHERE dicabut_pada IS NULL;
 ```
 
+### Migrasi 004: paling banyak satu sesi aktif (review 3.3 Q2, disetujui 02-12-2026)
+
+Aturan "hanya satu sesi aktif" (keputusan lead 3.3) sebelumnya hanya dijaga kode rute dosen.
+Sekarang database sendiri menolak sesi aktif kedua. Database lama yang terlanjur punya beberapa
+sesi aktif dirapikan dulu: yang terbaru tetap aktif, sisanya ditandai selesai.
+
+```sql
+-- isi lengkap: apps/server/src/db/migrasi/004_satu_sesi_aktif.sql
+UPDATE sesi SET status = 'selesai', selesai_pada = COALESCE(selesai_pada, dibuat_pada)
+WHERE status = 'aktif' AND rowid <> (SELECT rowid FROM sesi WHERE status = 'aktif'
+                                     ORDER BY dibuat_pada DESC, rowid DESC LIMIT 1);
+CREATE UNIQUE INDEX satu_sesi_aktif ON sesi (status) WHERE status = 'aktif';
+```
+
 ## Volume data yang diperkirakan (satu kuliah 100 menit)
 
 | Tabel | Baris | Perkiraan ukuran |

@@ -10,7 +10,7 @@ import Fastify, {
 } from "fastify";
 import type { Repositori } from "./db/repositori.js";
 import type { Konfigurasi } from "./konfigurasi.js";
-import { ruteDosen } from "./rute/dosen.js";
+import { pagarRuteDosen, ruteDosen } from "./rute/dosen.js";
 import { ruteInfo } from "./rute/info.js";
 import { StatusJoin } from "./status-join.js";
 
@@ -68,6 +68,8 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
   });
   app.setNotFoundHandler((_req, balas) => balas.status(404).send({ error: "tidak_ditemukan" }));
 
+  // Pagar dipasang paling awal supaya memeriksa SEMUA rute (review 3.3 Q1).
+  pagarRuteDosen(app);
   void app.register(cookie);
 
   ruteInfo(app, {

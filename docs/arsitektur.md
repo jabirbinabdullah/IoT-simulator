@@ -278,7 +278,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 |---|---|---|
 | `GET /api/info` | publik | nama sesi aktif, URL publik (untuk QR), waktu server |
 | `POST /api/join` | publik, rate limit | gabung sesi dengan kode + nama panggilan → token |
-| `POST /api/dosen/login` · `/logout` | publik (dibatasi 5×/menit) | login panel dosen → cookie |
+| `POST /api/dosen/login` · `/logout` | publik (login dibatasi 5×/menit; keduanya cek Origin) | login panel dosen → cookie; logout selalu 204 |
 | `GET /api/dosen/sesi` | dosen | daftar sesi (termasuk kode join dan status kunci join) |
 | `POST /api/dosen/sesi` | dosen | buat sesi baru (kode 6 karakter otomatis); 409 bila masih ada sesi aktif |
 | `POST /api/dosen/sesi/{id}/kunci-join` | dosen | kunci/buka join `{locked}` (disimpan di memori) |
@@ -379,6 +379,28 @@ flowchart LR
   kombinasi, supaya pesan yang hanya berisi U+034F/U+FE0F tidak tampil kosong (review 2.9, N1).
 - [ ] **B7 Endpoint dosen:** semua `/api/dosen/*` mewajibkan cookie sesi (`httpOnly`, `Secure`,
   `SameSite=Strict`), dan endpoint yang mengubah data mengecek header `Origin` (pertahanan CSRF).
+  *(Dikerjakan di 3.3; diperkuat setelah review 3.3, disetujui 02-12-2026.)*
+  - **Pagar rute (Q1):** semua rute `/api/dosen*` wajib didaftarkan di plugin dosen
+    (`rute/dosen.ts`, prefix `/api/dosen`). `pagarRuteDosen()` di akar aplikasi membuat server
+    **gagal menyala** bila ada rute `/api/dosen*` di luar plugin itu. Tes pagar memastikan setiap
+    rute dosen selain `/login` dan `/logout` menjawab `401` tanpa cookie.
+  - **Satu sesi aktif (Q2):** dijamin database lewat indeks unik parsial `satu_sesi_aktif`
+    (migrasi 004); bentrok dijawab `409 sesi_aktif_masih_ada`.
+  - **Logout (Q3):** tidak menuntut cookie yang sah (selalu `204` dan menghapus cookie), tetapi
+    `Origin` tetap dicek.
+  - **Log (Q4):** setiap login gagal dicatat `warn` (tanpa kata sandi dan IP mentah). Saat ember
+    global login gagal habis, ada `warn` tambahan: login lewat tunnel ditolak sementara.
+
+Catatan pemakaian panel dosen (untuk README Fase 7, review 3.3 Q4):
+
+- Buka panel di laptop lewat `http://localhost:PORT` dengan Chrome, Edge, atau Firefox. Safari
+  versi lama bisa menolak cookie `Secure` di `http://localhost`, sehingga login tidak tersimpan.
+- Login dari laptop (localhost) bebas batas laju. Bila login lewat tablet/HP (tunnel) dijawab
+  `429`, tunggu sebentar atau login dari laptop.
+- Jangan menjalankan proxy, port forwarding, atau ngrok ke laptop selama kelas: server
+  menganggap permintaan dari soket lokal tanpa header Cloudflare sebagai dosen di laptop sendiri.
+- URL quick tunnel berubah setiap kali tunnel dijalankan ulang; perbarui `PUBLIC_URL` di `.env`
+  dan jalankan ulang server. Jangan pernah mengizinkan semua `*.trycloudflare.com` sebagai Origin.
 
 Butir tambahan dari review keamanan Fase 2 (tugas 2.9, temuan C2):
 

@@ -26,6 +26,16 @@ const sesiBaru = (id = "sesi0001", kode = "ABC123", judul = "Kelas IoT", dibuat 
   judul,
   dibuat_pada: dibuat,
 });
+/**
+ * Sejak migrasi 004 (review 3.3 Q2) hanya boleh ada SATU sesi aktif. Untuk fixture yang butuh
+ * beberapa sesi, sesi tambahan dibuat lalu langsung diakhiri lewat helper ini.
+ */
+const buatSesiSelesai = (id: string, kode: string, judul: string, dibuat: number, selesai = dibuat + 1) => {
+  // disisipkan langsung berstatus selesai, jadi aman dipanggil saat sudah ada sesi aktif
+  db.prepare(
+    "INSERT INTO sesi (id, kode, judul, status, dibuat_pada, selesai_pada) VALUES (?,?,?,'selesai',?,?)",
+  ).run(id, kode, judul, dibuat, selesai);
+};
 const perangkatBaru = (o: Partial<PerangkatBaru> = {}): PerangkatBaru => ({
   id: "perang0001",
   sesi_id: "sesi0001",
@@ -91,23 +101,28 @@ describe("repositori: sesi", () => {
   it("sesiAktifTerbaru kosong bila tidak ada sesi", () => {
     expect(repo.sesiAktifTerbaru()).toBeUndefined();
   });
-  it("sesiAktifTerbaru memilih yang dibuat paling baru dan melewati sesi selesai", () => {
-    repo.buatSesi(sesiBaru("a", "AAAAAA", "A", 100));
+  // Diubah karena migrasi 004 (review 3.3 Q2): dua sesi aktif kini ditolak DB, jadi yang diuji
+  // adalah: satu-satunya sesi aktif ditemukan walau ada sesi selesai yang lebih baru/lama.
+  it("sesiAktifTerbaru memilih sesi aktif dan melewati sesi selesai yang dibuat lebih baru", () => {
+    buatSesiSelesai("a", "AAAAAA", "A", 100);
     repo.buatSesi(sesiBaru("b", "BBBBBB", "B", 200));
-    repo.buatSesi(sesiBaru("c", "CCCCCC", "C", 300));
-    repo.akhiriSesi("c", 400);
+    buatSesiSelesai("c", "CCCCCC", "C", 300);
     expect(repo.sesiAktifTerbaru()?.id).toBe("b");
   });
-  it("sesiAktifTerbaru dengan waktu dibuat sama memilih yang dimasukkan terakhir", () => {
-    repo.buatSesi(sesiBaru("a", "AAAAAA", "A", 100));
+  it("sesiAktifTerbaru dengan waktu dibuat sama dengan sesi selesai tetap memilih yang aktif", () => {
+    buatSesiSelesai("a", "AAAAAA", "A", 100);
     repo.buatSesi(sesiBaru("b", "BBBBBB", "B", 100));
     expect(repo.sesiAktifTerbaru()?.id).toBe("b");
   });
+  it("sesiAktifTerbaru kosong bila semua sesi sudah selesai", () => {
+    buatSesiSelesai("a", "AAAAAA", "A", 100);
+    buatSesiSelesai("b", "BBBBBB", "B", 200);
+    expect(repo.sesiAktifTerbaru()).toBeUndefined();
+  });
   it("daftarSesi urut dari yang terbaru dan termasuk sesi selesai", () => {
-    repo.buatSesi(sesiBaru("a", "AAAAAA", "A", 100));
-    repo.buatSesi(sesiBaru("b", "BBBBBB", "B", 300));
+    buatSesiSelesai("a", "AAAAAA", "A", 100, 500);
+    buatSesiSelesai("b", "BBBBBB", "B", 300);
     repo.buatSesi(sesiBaru("c", "CCCCCC", "C", 200));
-    repo.akhiriSesi("a", 500);
     expect(repo.daftarSesi().map((s) => s.id)).toEqual(["b", "c", "a"]);
   });
   it("daftarSesi kosong pada DB baru", () => {
@@ -145,7 +160,7 @@ describe("repositori: sesi", () => {
   });
   it("hapusSesi tidak menyentuh sesi lain", () => {
     siapkan();
-    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    buatSesiSelesai("lain", "LAIN12", "Lain", 5);
     repo.hapusSesi("lain");
     expect(repo.ambilSesi("sesi0001")).toBeDefined();
     expect(jumlah("perangkat")).toBe(1);
@@ -167,7 +182,7 @@ describe("repositori: perangkat", () => {
     expect(repo.ambilPerangkat("tidakada")).toBeUndefined();
   });
   it("daftarPerangkatSesi urut menurut waktu bergabung dan hanya milik sesi itu", () => {
-    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    buatSesiSelesai("lain", "LAIN12", "Lain", 5);
     repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Dua", bergabung_pada: 20 }));
     repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Satu", bergabung_pada: 10 }));
     repo.tambahPerangkat(perangkatBaru({ id: "p3", sesi_id: "lain", nama_panggilan: "Tiga" }));
@@ -183,7 +198,7 @@ describe("repositori: perangkat", () => {
     expect(repo.hitungPerangkat("kosong", "hp")).toBe(0);
   });
   it("namaDiSesi mengembalikan semua nama di sesi itu saja", () => {
-    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    buatSesiSelesai("lain", "LAIN12", "Lain", 5);
     repo.tambahPerangkat(perangkatBaru({ id: "a", nama_panggilan: "Ani" }));
     repo.tambahPerangkat(perangkatBaru({ id: "b", nama_panggilan: "Budi" }));
     repo.tambahPerangkat(perangkatBaru({ id: "c", sesi_id: "lain", nama_panggilan: "Cici" }));
@@ -305,7 +320,7 @@ describe("repositori: peristiwa", () => {
     expect(repo.peristiwaTerbaru("sesi0001", 10).map((p) => p.jenis)).toEqual(["offline", "online"]);
   });
   it("hanya mengembalikan peristiwa milik sesi yang diminta", () => {
-    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    buatSesiSelesai("lain", "LAIN12", "Lain", 5);
     repo.catatPeristiwa({ sesi_id: "lain", perangkat_id: null, waktu: 1, jenis: "gabung" });
     expect(repo.peristiwaTerbaru("sesi0001", 10)).toEqual([]);
   });
@@ -339,6 +354,7 @@ describe("repositori: batasan CHECK, UNIQUE, dan FK di DDL", () => {
     expect(() => repo.buatSesi(sesiBaru("a", "AAAAAA", ""))).toThrow(/CHECK/);
     expect(() => repo.buatSesi(sesiBaru("b", "BBBBBB", "x".repeat(81)))).toThrow(/CHECK/);
     expect(() => repo.buatSesi(sesiBaru("c", "CCCCCC", "x"))).not.toThrow();
+    repo.akhiriSesi("c", 2); // hanya satu sesi aktif boleh ada (migrasi 004)
     expect(() => repo.buatSesi(sesiBaru("d", "DDDDDD", "x".repeat(80)))).not.toThrow();
   });
   it("menolak kode sesi ganda dan id sesi ganda", () => {
@@ -360,7 +376,7 @@ describe("repositori: batasan CHECK, UNIQUE, dan FK di DDL", () => {
   });
   it("menolak nama ganda di sesi yang sama tetapi boleh sama di sesi lain", () => {
     repo.buatSesi(sesiBaru());
-    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    buatSesiSelesai("lain", "LAIN12", "Lain", 5);
     repo.tambahPerangkat(perangkatBaru({ id: "p1" }));
     expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p2" }))).toThrow(/UNIQUE/);
     expect(() => repo.tambahPerangkat(perangkatBaru({ id: "p3", sesi_id: "lain" }))).not.toThrow();
@@ -439,7 +455,7 @@ describe("repositori: keamanan masukan SQL", () => {
 describe("repositori: kerangka nama (review 3.2 T2)", () => {
   beforeEach(() => {
     repo.buatSesi(sesiBaru());
-    repo.buatSesi(sesiBaru("lain", "LAIN12", "Lain", 5));
+    buatSesiSelesai("lain", "LAIN12", "Lain", 5);
   });
 
   it("'Budi' dan 'Budı' (i tanpa titik) di sesi yang sama: insert kedua ditolak UNIQUE", () => {

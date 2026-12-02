@@ -3,9 +3,13 @@
  *
  *   setiap /api/dosen/*  → Cache-Control: no-store
  *   POST/PATCH/DELETE    → header Origin wajib cocok (pertahanan CSRF, B7)
- *   selain /login        → cookie login dosen wajib sah (B7)
+ *   selain /login, /logout → cookie login dosen wajib sah (B7)
  *   /login               → batas 5×/menit per IP + ember global login gagal (B3/P4);
  *                          dosen di laptop sendiri (localhost) bebas dari kedua batas itu
+ *
+ * PAGAR (review 3.3 Q1): semua rute /api/dosen* WAJIB didaftarkan langsung di plugin dosen di
+ * bawah ini, supaya selalu melewati penjaga di atas. pagarRuteDosen() memasang pemeriksa di
+ * akar aplikasi: rute /api/dosen* yang didaftarkan di tempat lain membuat server gagal menyala.
  *
  * Jawaban galat selalu { error: "<kode>" } tanpa menggemakan isi masukan (B2).
  */
@@ -26,7 +30,29 @@ import { EmberToken, type HasilAmbil } from "../keamanan/pembatas-laju.js";
 import type { StatusJoin } from "../status-join.js";
 
 export const NAMA_COOKIE = "dosen";
-const PATH_COOKIE = "/api/dosen";
+export const PREFIX_DOSEN = "/api/dosen";
+const PATH_COOKIE = PREFIX_DOSEN;
+
+/** Rute yang boleh diakses tanpa cookie login (Origin tetap dicek untuk POST). */
+const RUTE_TANPA_LOGIN = new Set([`${PREFIX_DOSEN}/login`, `${PREFIX_DOSEN}/logout`]);
+
+/** Instance plugin dosen yang sudah memasang penjaga. Hanya rute di sini yang boleh /api/dosen*. */
+const konteksBerpenjaga = new WeakSet<FastifyInstance>();
+
+/**
+ * Pasang di akar aplikasi SEBELUM rute apa pun didaftarkan. Menolak (melempar galat saat
+ * server dirakit) setiap rute /api/dosen* yang tidak didaftarkan langsung di plugin dosen.
+ */
+export function pagarRuteDosen(app: FastifyInstance): void {
+  app.addHook("onRoute", function (rute) {
+    if (rute.url.startsWith(PREFIX_DOSEN) && !konteksBerpenjaga.has(this)) {
+      throw new Error(
+        `Rute ${rute.method} ${rute.url} harus didaftarkan di plugin dosen (rute/dosen.ts) ` +
+          "supaya terjaga cookie dan Origin",
+      );
+    }
+  });
+}
 
 /** Batas login per IP: 5 percobaan per menit (arsitektur.md §9). */
 export const BATAS_LOGIN_IP = { kapasitas: 5, isiPerDetik: 5 / 60 };
@@ -60,6 +86,13 @@ export function originDiizinkan(urlPublik: string | null, port: number): Set<str
 function detikTunggu(h: HasilAmbil): string {
   // tungguMs bisa Infinity (lihat pembatas-laju.ts); header Retry-After harus angka wajar.
   return String(Number.isFinite(h.tungguMs) ? Math.max(1, Math.ceil(h.tungguMs / 1000)) : 3600);
+}
+
+/** Galat SQLite dari indeks unik satu_sesi_aktif (migrasi 004)? */
+function melanggarSatuSesiAktif(galat: unknown): boolean {
+  if (!(galat instanceof Error)) return false;
+  const kode = (galat as { code?: unknown }).code;
+  return kode === "SQLITE_CONSTRAINT_UNIQUE" && galat.message.includes("sesi.status");
 }
 
 function tolakTerlaluSering(balas: FastifyReply, h: HasilAmbil) {
@@ -131,7 +164,8 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
     if (sesi.status === "aktif") opsi.siaranSesiBerakhir(sesi.id);
   };
 
-  app.register(async (dosen) => {
+  const pluginDosen = async (dosen: FastifyInstance) => {
+    konteksBerpenjaga.add(dosen);
     // --- penjaga untuk semua /api/dosen/* ---
     dosen.addHook("onRequest", async (req, balas) => {
       balas.header("Cache-Control", "no-store");
@@ -141,13 +175,14 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
           return balas.status(403).send({ error: "origin_ditolak" });
         }
       }
-      if (req.routeOptions.url !== "/api/dosen/login" && !login.sah(req.cookies[NAMA_COOKIE])) {
+      const url = req.routeOptions.url ?? "";
+      if (!RUTE_TANPA_LOGIN.has(url) && !login.sah(req.cookies[NAMA_COOKIE])) {
         return balas.status(401).send({ error: "belum_login" });
       }
     });
 
     // --- login / logout ---
-    dosen.post("/api/dosen/login", async (req, balas) => {
+    dosen.post("/login", async (req, balas) => {
       const lokal = permintaanLokal(req.socket.remoteAddress, req.headers);
       if (!lokal) {
         const ip = kunciLajuIp(ipKlien(req.socket.remoteAddress, req.headers));
@@ -161,8 +196,15 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       if (!body) return balas;
 
       if (!cocokKataSandi(body.password, opsi.kataSandi)) {
-        if (!lokal) emberGagal.ambil("global");
-        req.log.warn({ lokal }, "login dosen gagal"); // tanpa kata sandi, tanpa IP mentah
+        // Log tanpa kata sandi dan tanpa IP mentah (B2).
+        req.log.warn({ lokal }, "login dosen gagal");
+        if (!lokal && emberGagal.ambil("global").sisa === 0) {
+          // Ember baru saja habis: login lewat tunnel ditolak 429 sampai terisi lagi.
+          req.log.warn(
+            "batas global login gagal tercapai: login lewat tunnel ditolak sementara; " +
+              "login dari laptop (localhost) tetap bisa",
+          );
+        }
         return balas.status(401).send({ error: "kata_sandi_salah" });
       }
       const token = login.masuk();
@@ -176,28 +218,34 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       return balas.status(204).send();
     });
 
-    dosen.post("/api/dosen/logout", async (req, balas) => {
+    dosen.post("/logout", async (req, balas) => {
       login.keluar(req.cookies[NAMA_COOKIE]);
       void balas.clearCookie(NAMA_COOKIE, { path: PATH_COOKIE });
       return balas.status(204).send();
     });
 
     // --- sesi ---
-    dosen.get("/api/dosen/sesi", async () => repo.daftarSesi().map(keSesiDosen));
+    dosen.get("/sesi", async () => repo.daftarSesi().map(keSesiDosen));
 
-    dosen.post("/api/dosen/sesi", async (req, balas) => {
+    dosen.post("/sesi", async (req, balas) => {
       const body = parse(skemaBuatSesi, req.body, balas);
       if (!body) return balas;
-      // Hanya satu sesi aktif sekaligus (keputusan lead 3.3). Tidak ada await di antara cek
-      // dan simpan, jadi dua permintaan bersamaan tidak bisa sama-sama lolos.
-      if (repo.sesiAktifTerbaru()) return balas.status(409).send({ error: "sesi_aktif_masih_ada" });
+      // Hanya satu sesi aktif sekaligus (keputusan lead 3.3). Cek ini memberi jawaban yang
+      // jelas; penjamin terakhirnya indeks unik satu_sesi_aktif (migrasi 004).
+      const tolakAktif = () => balas.status(409).send({ error: "sesi_aktif_masih_ada" });
+      if (repo.sesiAktifTerbaru()) return tolakAktif();
       let id = buatId();
       while (repo.ambilSesi(id)) id = buatId();
-      repo.buatSesi({ id, kode: kodeBaru(), judul: body.title, dibuat_pada: opsi.jam() });
+      try {
+        repo.buatSesi({ id, kode: kodeBaru(), judul: body.title, dibuat_pada: opsi.jam() });
+      } catch (galat) {
+        if (melanggarSatuSesiAktif(galat)) return tolakAktif();
+        throw galat;
+      }
       return balas.status(201).send(keSesiDosen(repo.ambilSesi(id)!));
     });
 
-    dosen.post("/api/dosen/sesi/:id/akhiri", async (req, balas) => {
+    dosen.post("/sesi/:id/akhiri", async (req, balas) => {
       const sesi = sesiDariPath(req, balas);
       if (!sesi) return balas;
       if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
@@ -208,7 +256,7 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       return keSesiDosen(repo.ambilSesi(sesi.id)!);
     });
 
-    dosen.delete("/api/dosen/sesi/:id", async (req, balas) => {
+    dosen.delete("/sesi/:id", async (req, balas) => {
       const sesi = sesiDariPath(req, balas);
       if (!sesi) return balas;
       repo.hapusSesi(sesi.id);
@@ -216,7 +264,7 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       return balas.status(204).send();
     });
 
-    dosen.post("/api/dosen/sesi/:id/kunci-join", async (req, balas) => {
+    dosen.post("/sesi/:id/kunci-join", async (req, balas) => {
       const sesi = sesiDariPath(req, balas);
       if (!sesi) return balas;
       const body = parse(skemaKunciJoin, req.body, balas);
@@ -226,12 +274,14 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       return keSesiDosen(sesi);
     });
 
-    dosen.post("/api/dosen/sesi/:id/ganti-kode", async (req, balas) => {
+    dosen.post("/sesi/:id/ganti-kode", async (req, balas) => {
       const sesi = sesiDariPath(req, balas);
       if (!sesi) return balas;
       if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
       repo.gantiKode(sesi.id, kodeBaru());
       return keSesiDosen(repo.ambilSesi(sesi.id)!);
     });
-  });
+  };
+
+  app.register(pluginDosen, { prefix: PREFIX_DOSEN });
 }
