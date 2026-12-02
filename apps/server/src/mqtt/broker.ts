@@ -1,8 +1,8 @@
 /**
  * Broker MQTT (L2) tertanam di proses server: Aedes lewat WebSocket di path /mqtt (ADR-004).
  *
- *   HP/proyektor ──upgrade /mqtt──► [batas koneksi per IP + total] ──► ws (maxPayload 4 KB)
- *       ──► Aedes: preConnect (bentuk CONNECT) ──► authenticate (token) ──► terhubung
+ *   HP/proyektor ──upgrade /mqtt──► [batas koneksi per IP, total, belum-login] ──► ws (maxPayload 4 KB)
+ *       ──► penjaga ukuran paket MQTT (≤ 2 KB, sebelum pengurai Aedes) ──► Aedes: preConnect (bentuk CONNECT) ──► authenticate (token) ──► terhubung
  *       ──► authorizePublish / authorizeSubscribe (acl.ts) ──► 'publish' → ingest (tugas 3.6)
  *
  * Server sendiri mem-publish lewat aedes.publish() langsung (tidak melewati hook ACL).
@@ -13,8 +13,9 @@
  * - Pelanggaran ACL saat publish → klien diputus + peristiwa tolak_acl (keputusan lead 3.5).
  * - Cabut perangkat / sesi berakhir → klien yang sedang tersambung ikut diputus.
  */
+import type { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
-import type { Duplex } from "node:stream";
+import { Duplex } from "node:stream";
 import { Aedes, type Client } from "aedes";
 import type { FastifyInstance } from "fastify";
 import { createWebSocketStream, WebSocketServer } from "ws";
@@ -26,15 +27,25 @@ import { EmberToken } from "../keamanan/pembatas-laju.js";
 import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
 import { cocokToken } from "../keamanan/token.js";
 import { cekConnect, cekPublish, cekSubscribe, type KonteksKlien } from "./acl.js";
+import { PenjagaPaketMqtt } from "./penjaga-paket.js";
 
 /** Path WebSocket MQTT (sama dengan mqtt_path di jawaban join). */
 export const PATH_MQTT = "/mqtt";
 /** Batas satu pesan WebSocket (B9). Payload MQTT sendiri dibatasi 1 KB oleh acl.ts. */
 export const MAKS_PAYLOAD_WS = 4 * 1024;
-/** Ember upgrade WebSocket per IP: 30, isi ulang 1/detik (keputusan lead 3.5). */
-export const BATAS_KONEKSI_IP = { kapasitas: 30, isiPerDetik: 1 };
+/**
+ * Ember upgrade WebSocket per IP: 150, isi ulang 2/detik, sama longgarnya dengan join, karena
+ * ±60 HP sering keluar lewat satu NAT kampus (review 3.5 S2; semula 30, +1/detik).
+ */
+export const BATAS_KONEKSI_IP = { kapasitas: 150, isiPerDetik: 2 };
 /** Paling banyak 300 koneksi WebSocket sekaligus (keputusan lead 3.5). */
 export const MAKS_KONEKSI = 300;
+/** Paling banyak 60 koneksi yang BELUM login sekaligus (review 3.5 S1). */
+export const MAKS_BELUM_LOGIN = 60;
+/** Koneksi yang tidak menyelesaikan CONNECT dalam 10 detik diputus (review 3.5 S1; bawaan Aedes 30 dtk). */
+export const BATAS_WAKTU_CONNECT_MS = 10_000;
+/** Peristiwa tolak_auth paling banyak 1× per menit per perangkat per alasan (review 3.5 S2). */
+export const SELANG_CATAT_TOLAK_MS = 60_000;
 /** Jeda sebelum memutus klien, supaya pesan "dikeluarkan"/"sesi_berakhir" (QoS 1) sempat sampai. */
 export const JEDA_PUTUS_MS = 2000;
 
@@ -44,6 +55,8 @@ export interface OpsiMqtt {
   tokenMonitor: DaftarTokenMonitor;
   /** bawaan JEDA_PUTUS_MS; tes memakai nilai kecil */
   jedaPutusMs?: number;
+  /** bawaan BATAS_WAKTU_CONNECT_MS; tes memakai nilai kecil */
+  batasWaktuConnectMs?: number;
 }
 
 const galatAuth = (): Error & { returnCode: 5 } =>
@@ -58,6 +71,11 @@ export class LayananMqtt {
   /** klien yang sedang tersambung per ID perangkat/monitor (untuk memutus) */
   private readonly klienAktif = new Map<string, Client>();
   private readonly soket = new Set<Duplex>();
+  /** soket yang belum login (belum clientReady), untuk batas MAKS_BELUM_LOGIN */
+  private readonly belumLogin = new Set<unknown>();
+  /** waktu terakhir tolak_auth dicatat per "perangkat:alasan" */
+  private readonly tolakTerakhir = new Map<string, number>();
+  private log: FastifyInstance["log"] | null = null;
   private readonly timer = new Set<NodeJS.Timeout>();
   private readonly emberIp: EmberToken;
   private readonly wss: WebSocketServer;
@@ -70,6 +88,7 @@ export class LayananMqtt {
     this.wss = new WebSocketServer({ noServer: true, maxPayload: MAKS_PAYLOAD_WS });
     this.aedes = new Aedes({
       keepaliveLimit: 120,
+      connectTimeout: opsi.batasWaktuConnectMs ?? BATAS_WAKTU_CONNECT_MS,
       preConnect: (client, packet, selesai) => {
         const alasan = cekConnect({
           clientId: packet.clientId,
@@ -90,11 +109,15 @@ export class LayananMqtt {
         selesai(null, true);
       },
       authorizePublish: (client, paket, selesai) => {
-        if (!client) return selesai(null); // publish internal server
+        // Server sendiri memakai aedes.publish() yang tidak lewat hook ini. Satu-satunya jalur
+        // tanpa klien adalah Last Will dari "broker lain" (tidak ada di sini) → tolak (review 3.5 R2).
+        if (!client) return selesai(new Error("publish tanpa klien ditolak"));
         const ktx = this.konteks.get(client);
         const hasil = ktx ? cekPublish(ktx, paket) : ({ ok: false, alasan: "tidak_aktif" } as const);
         if (hasil.ok) return selesai(null);
-        if (ktx) this.catatTolak(ktx, "tolak_acl", hasil.alasan);
+        // "tidak_aktif" = klien sudah dinonaktifkan server (dikeluarkan/sesi berakhir), mis.
+        // Last Will-nya. Itu bukan pelanggaran, jadi tidak dicatat (review 3.5 R1).
+        if (ktx && hasil.alasan !== "tidak_aktif") this.catatTolak(ktx, "tolak_acl", hasil.alasan);
         // Galat → Aedes memutus klien (MQTT 3.1.1 tidak punya kode tolak untuk PUBLISH).
         selesai(new Error("publish ditolak"));
       },
@@ -107,6 +130,7 @@ export class LayananMqtt {
     });
 
     this.aedes.on("clientReady", (client) => {
+      this.belumLogin.delete(client.conn);
       // Periksa ulang saat klien resmi siap (temuan tester 3.5): bila perangkat dikeluarkan atau
       // sesi berakhir di antara authenticate dan clientReady, klien belum ada di klienAktif
       // sehingga tidak ikut diputus. DB sudah diubah lebih dulu oleh rute dosen, jadi cek ini
@@ -128,10 +152,17 @@ export class LayananMqtt {
     // koneksi. Didengarkan supaya tidak menjadi galat tak tertangani.
     this.aedes.on("clientError", () => {});
     this.aedes.on("connectionError", () => {});
+    // Galat internal broker (mis. persistence) tanpa pendengar akan mematikan proses Node.
+    // Cukup dicatat ke log (review 3.5 R2).
+    // Tipe Aedes tidak mencantumkan event "error", padahal Aedes adalah EventEmitter biasa.
+    (this.aedes as EventEmitter).on("error", (galat: unknown) => {
+      this.log?.error({ err: galat }, "galat broker MQTT");
+    });
   }
 
   /** Pasang ke aplikasi Fastify: upgrade WebSocket, nyalakan broker, matikan saat tutup. */
   pasang(app: FastifyInstance): void {
+    this.log = app.log;
     app.server.on("upgrade", (req: IncomingMessage, soket: Duplex, kepala: Buffer) =>
       this.tanganiUpgrade(req, soket, kepala),
     );
@@ -140,6 +171,10 @@ export class LayananMqtt {
       const pembersih = setInterval(() => {
         this.emberIp.bersihkan();
         this.opsi.tokenMonitor.bersihkan();
+        const kini = this.opsi.jam();
+        for (const [k, t] of this.tolakTerakhir) {
+          if (kini - t >= SELANG_CATAT_TOLAK_MS || kini < t) this.tolakTerakhir.delete(k);
+        }
       }, 60_000);
       pembersih.unref();
       this.pembersih = pembersih;
@@ -241,8 +276,19 @@ export class LayananMqtt {
     return true;
   }
 
+  /**
+   * Catat tolak_auth paling banyak 1× per menit per perangkat per alasan (review 3.5 S2):
+   * HP yang dikeluarkan biasanya terus mencoba menyambung ulang tiap detik, dan tanpa batas ini
+   * tabel peristiwa (yang tampil di proyektor) dibanjiri ±3.600 baris per jam per HP.
+   */
   private tolakAuth(ktx: KonteksKlien, alasan: string): null {
-    this.catatTolak(ktx, "tolak_auth", alasan);
+    const kunci = `${ktx.peran === "perangkat" ? ktx.perangkatId : ktx.monitorId}:${alasan}`;
+    const kini = this.opsi.jam();
+    const terakhir = this.tolakTerakhir.get(kunci);
+    if (terakhir === undefined || kini - terakhir >= SELANG_CATAT_TOLAK_MS || kini < terakhir) {
+      this.tolakTerakhir.set(kunci, kini);
+      this.catatTolak(ktx, "tolak_auth", alasan);
+    }
     return null;
   }
 
@@ -280,17 +326,39 @@ export class LayananMqtt {
     const ip = kunciLajuIp(ipKlien(req.socket.remoteAddress, req.headers));
     if (!this.emberIp.ambil(ip).boleh) return tolak(429, "Too Many Requests");
     if (this.soket.size >= MAKS_KONEKSI) return tolak(503, "Service Unavailable");
+    // Koneksi yang belum login dibatasi tersendiri, supaya soket "menggantung" tanpa CONNECT
+    // tidak bisa memenuhi jatah 300 dan menghalangi HP sah menyambung ulang (review 3.5 S1).
+    if (this.belumLogin.size >= MAKS_BELUM_LOGIN) return tolak(503, "Service Unavailable");
 
     this.wss.handleUpgrade(req, soket, kepala, (ws) => {
       const aliran = createWebSocketStream(ws);
+      // Arah masuk lewat penjaga ukuran paket (T1); arah keluar langsung ke WebSocket.
+      const penjaga = new PenjagaPaketMqtt();
+      aliran.pipe(penjaga);
+      // Tipe @types/node untuk Duplex.from({readable, writable}) hanya mengenal web stream,
+      // padahal Node juga menerima stream Node biasa (dokumentasi stream.Duplex.from).
+      const koneksi = Duplex.from({ readable: penjaga, writable: aliran } as unknown as Parameters<
+        typeof Duplex.from
+      >[0]);
+
       this.soket.add(aliran);
-      const lepas = () => this.soket.delete(aliran);
-      aliran.on("close", lepas);
-      aliran.on("error", () => {
-        lepas();
+      this.belumLogin.add(koneksi);
+      let sudahLepas = false;
+      const lepas = () => {
+        if (sudahLepas) return;
+        sudahLepas = true;
+        this.soket.delete(aliran);
+        this.belumLogin.delete(koneksi);
         aliran.destroy();
-      });
-      this.aedes.handle(aliran, req);
+        penjaga.destroy();
+        koneksi.destroy();
+      };
+      aliran.on("close", lepas);
+      aliran.on("error", lepas);
+      penjaga.on("error", lepas); // paket terlalu besar / panjang rusak → putus
+      koneksi.on("close", lepas);
+      koneksi.on("error", lepas);
+      this.aedes.handle(koneksi, req);
     });
   }
 

@@ -279,8 +279,14 @@ Pemasangan (tugas 3.5, disetujui lead 02-12-2026), kode di `apps/server/src/mqtt
   dibandingkan. Penolakan untuk perangkat yang dikenal dicatat `tolak_auth` (hanya kode alasan).
 - **Pelanggaran ACL saat publish** → klien langsung diputus + `tolak_acl`. Subscribe yang tidak
   sah cukup ditolak (granted `0x80`).
-- **Batas koneksi:** upgrade WebSocket per IP 30 (+1/detik), maks 300 koneksi sekaligus.
-  `Origin` tidak dicek karena autentikasi memakai token, bukan cookie.
+- **Batas koneksi:** upgrade WebSocket per IP 150 (+2/detik, ramah NAT kampus; semula 30),
+  maks 300 koneksi sekaligus, maks 60 koneksi yang **belum login**, dan CONNECT harus selesai
+  dalam 10 detik (review 3.5 S1/S2). `Origin` tidak dicek karena autentikasi memakai token,
+  bukan cookie.
+- **Ukuran paket:** penjaga `mqtt/penjaga-paket.ts` membaca header setiap paket MQTT dan memutus
+  koneksi bila panjangnya > 2 KB, **sebelum** pengurai Aedes menampungnya (review 3.5 T1).
+- **Catatan peristiwa:** `tolak_auth` paling banyak 1× per menit per perangkat per alasan;
+  Last Will dari klien yang sudah dinonaktifkan server tidak dicatat sebagai `tolak_acl`.
 - **Keluarkan / sesi berakhir:** server mengirim `dikeluarkan` / `sesi_berakhir` (QoS 1), lalu
   memutus klien ±2 detik kemudian. Publish setelah itu (termasuk Last Will) ditolak. Token
   monitor sesi itu ikut hangus.
@@ -471,6 +477,19 @@ Butir tambahan dari review keamanan Fase 2 (tugas 2.9, temuan C2):
   dicek (≤ `UKURAN_MAKS_PAYLOAD`) **sebelum** `toString()`/`JSON.parse`; pelanggaran → koneksi
   diputus. `bodyLimit` Fastify kecil (mis. 4 KB). *(3.5: `maxPayload` 4 KB dan cek panjang byte
   di `authorizePublish` sudah dipasang; `JSON.parse` + zod menyusul di ingest 3.6.)*
+  **Penting (review 3.5 T1):** `maxPayload` hanya membatasi SATU pesan WebSocket, bukan satu
+  paket MQTT. Pesan-pesan disambung menjadi satu aliran, dan pengurai MQTT akan menampung paket
+  sebesar yang diklaim headernya (hingga ±256 MB) sebelum login. Karena itu ada penjaga ukuran
+  paket (≤ 2 KB) di antara WebSocket dan Aedes.
+  Catatan lanjutan dari review 3.5 (dikerjakan di tugas yang disebut):
+  - **3.6:** saat sesi berakhir, hapus pesan retained `statistik`/`metrik` (publish payload
+    kosong dengan `retain: true`). Last Will "offline" dari koneksi lama yang digantikan tidak
+    boleh menimpa status "online" dari koneksi baru.
+  - **Fase 5:** klien MQTT memakai keepalive 30–60 detik (Cloudflare memutus WebSocket yang diam
+    ±100 detik), berhenti menyambung ulang setelah menerima `dikeluarkan`, `sesi_berakhir`, atau
+    CONNACK kode 5, dan memakai jeda bertambah + acak (*backoff + jitter*).
+  - **Fase 6–7:** token monitor setara "baca semua topik sesi". Jangan taruh di URL atau QR yang
+    tampil di proyektor; simpan di memori/`sessionStorage`.
 - [ ] **B10 Waktu:** urutan pesan, rate limit, total langkah/lompatan untuk tantangan, dan
   `received_at` memakai **jam server**. `ts` dari HP hanya untuk menghitung latensi dan ditolak
   bila selisihnya dengan jam server lebih dari ±1 hari. Total langkah per perangkat dibatasi

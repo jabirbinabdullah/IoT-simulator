@@ -62,6 +62,8 @@ export interface OpsiAplikasi {
   siaranSesiBerakhir?: (sesiId: string) => void;
   /** jeda sebelum klien MQTT diputus (bawaan JEDA_PUTUS_MS); tes memakai nilai kecil */
   jedaPutusMs?: number;
+  /** batas waktu menyelesaikan CONNECT MQTT (bawaan 10 dtk); tes memakai nilai kecil */
+  batasWaktuConnectMs?: number;
   /** false = tanpa log (bawaan untuk tes) */
   logger?: FastifyServerOptions["logger"];
 }
@@ -113,6 +115,7 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
     jam,
     tokenMonitor,
     ...(opsi.jedaPutusMs !== undefined ? { jedaPutusMs: opsi.jedaPutusMs } : {}),
+    ...(opsi.batasWaktuConnectMs !== undefined ? { batasWaktuConnectMs: opsi.batasWaktuConnectMs } : {}),
   });
   mqtt.pasang(app);
   app.decorate("mqtt", mqtt);
