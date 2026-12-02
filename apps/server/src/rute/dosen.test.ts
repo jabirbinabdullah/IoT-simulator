@@ -1,6 +1,6 @@
 import { Writable } from "node:stream";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { kodeJoin, skemaSesiDosen } from "@iot/shared";
+import { kodeJoin, skemaMonitorTokenJawaban, skemaSesiDosen } from "@iot/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OPSI_LOGGER, bangunAplikasi } from "../aplikasi.js";
 import { bukaBasisData } from "../db/basisdata.js";
@@ -1014,5 +1014,132 @@ describe("Log batas global login gagal (review 3.3 Q4)", () => {
     jam.t += 10 * 60_000;
     for (let i = 1; i <= 20; i++) await masuk({ sandi: SALAH, ip: ipKe(i) });
     expect(jumlahBatasGlobal()).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tugas 3.5: token monitor proyektor dan mengeluarkan perangkat
+// ---------------------------------------------------------------------------
+
+describe("POST /api/dosen/monitor-token (tugas 3.5)", () => {
+  it("tanpa cookie login ditolak 401", async () => {
+    siapkan();
+    expect((await minta(null, "POST", "/api/dosen/monitor-token")).statusCode).toBe(401);
+  });
+
+  it("tanpa Origin ditolak 403", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    const res = await minta(cookie, "POST", "/api/dosen/monitor-token", { origin: null });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it("tanpa sesi aktif dijawab 409 tidak_ada_sesi_aktif", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    const res = await minta(cookie, "POST", "/api/dosen/monitor-token");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "tidak_ada_sesi_aktif" });
+  });
+
+  it("sesi sudah diakhiri tidak dihitung aktif", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    const id = (await buatSesi(cookie)).json().id as string;
+    await minta(cookie, "POST", `/api/dosen/sesi/${id}/akhiri`);
+    expect((await minta(cookie, "POST", "/api/dosen/monitor-token")).statusCode).toBe(409);
+  });
+
+  it("201 dengan jawaban lolos skema, no-store, dan berlaku 8 jam", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    const sesi = (await buatSesi(cookie)).json();
+    const res = await minta(cookie, "POST", "/api/dosen/monitor-token");
+    expect(res.statusCode).toBe(201);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const j = skemaMonitorTokenJawaban.parse(res.json());
+    expect(j.session_id).toBe(sesi.id);
+    expect(j.mqtt_path).toBe("/mqtt");
+    expect(j.expires_at).toBe(AWAL + 8 * 60 * 60 * 1000);
+  });
+
+  it("batas 5 token per sesi: yang ke-6 ditolak 409 batas_token_monitor", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    await buatSesi(cookie);
+    for (let i = 0; i < 5; i++) {
+      expect((await minta(cookie, "POST", "/api/dosen/monitor-token")).statusCode).toBe(201);
+    }
+    const res = await minta(cookie, "POST", "/api/dosen/monitor-token");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "batas_token_monitor" });
+  });
+});
+
+describe("POST /api/dosen/perangkat/:id/keluarkan (tugas 3.5)", () => {
+  const tambahHp = (repo: Repositori, id = "perang01") =>
+    repo.tambahPerangkat({
+      id,
+      sesi_id: "sesi0001",
+      nama_panggilan: "Rina",
+      jenis: "hp",
+      platform: "android",
+      token_hash: "h",
+      bergabung_pada: AWAL,
+    });
+
+  async function siapkanDenganHp() {
+    const s = siapkan();
+    const cookie = await loginBerhasil();
+    s.repo.buatSesi({ id: "sesi0001", kode: "ABC234", judul: "Kelas", dibuat_pada: AWAL });
+    tambahHp(s.repo);
+    return { ...s, cookie };
+  }
+
+  it("tanpa cookie 401 dan tanpa Origin 403", async () => {
+    await siapkanDenganHp();
+    expect((await minta(null, "POST", "/api/dosen/perangkat/perang01/keluarkan")).statusCode).toBe(401);
+    const cookie = await loginBerhasil();
+    const res = await minta(cookie, "POST", "/api/dosen/perangkat/perang01/keluarkan", { origin: null });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it("204: perangkat dicabut, peristiwa dikeluarkan dicatat, broker diberi tahu", async () => {
+    const { repo, cookie } = await siapkanDenganHp();
+    const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
+    const res = await minta(cookie, "POST", "/api/dosen/perangkat/perang01/keluarkan");
+    expect(res.statusCode).toBe(204);
+    expect(res.body).toBe("");
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const p = repo.ambilPerangkat("perang01")!;
+    expect(p.dicabut_pada).toBe(AWAL);
+    expect(p.status).toBe("offline");
+    expect(spy).toHaveBeenCalledWith("sesi0001", "perang01");
+    const ev = repo.peristiwaTerbaru("sesi0001", 10).filter((e) => e.jenis === "dikeluarkan");
+    expect(ev).toHaveLength(1);
+    expect(ev[0]!.perangkat_id).toBe("perang01");
+  });
+
+  it("kedua kali dijawab 409 sudah_dikeluarkan, tanpa peristiwa ganda dan broker tidak dipanggil lagi", async () => {
+    const { repo, cookie } = await siapkanDenganHp();
+    const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
+    await minta(cookie, "POST", "/api/dosen/perangkat/perang01/keluarkan");
+    const res = await minta(cookie, "POST", "/api/dosen/perangkat/perang01/keluarkan");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "sudah_dikeluarkan" });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(repo.peristiwaTerbaru("sesi0001", 10).filter((e) => e.jenis === "dikeluarkan")).toHaveLength(1);
+  });
+
+  it("ID tak valid 400, ID tak dikenal 404", async () => {
+    const { cookie } = await siapkanDenganHp();
+    for (const id of ["A", "ab", "HURUF-BESAR", "x".repeat(40)]) {
+      const res = await minta(cookie, "POST", `/api/dosen/perangkat/${id}/keluarkan`);
+      expect(res.statusCode, id).toBe(400);
+      expect(res.json()).toEqual({ error: "id_tidak_valid" });
+    }
+    const res = await minta(cookie, "POST", "/api/dosen/perangkat/tidakada1/keluarkan");
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "perangkat_tidak_ditemukan" });
   });
 });

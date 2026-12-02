@@ -268,6 +268,23 @@ Hak akses (diperiksa di hook `authorizePublish` / `authorizeSubscribe` Aedes):
 | `monitor` (proyektor) | — (tidak ada) | `kelas/{sesinya}/#` |
 | `server` (internal, tidak lewat jaringan) | semua | semua |
 
+Pemasangan (tugas 3.5, disetujui lead 02-12-2026), kode di `apps/server/src/mqtt/`:
+
+- `acl.ts` berisi aturan di atas sebagai fungsi murni; `broker.ts` memasang Aedes di event
+  `upgrade` server Fastify, hanya untuk path persis `/mqtt`.
+- **CONNECT:** wajib *clean session*; `keepalive` 10–120 detik (0 berarti Last Will tak pernah
+  terkirim); `clientId` = `username` = ID perangkat/monitor, jadi koneksi ulang menggantikan
+  koneksi lama; Last Will hanya ke `…/perangkat/{dirinya}/status` tanpa retain.
+- **Autentikasi:** perangkat yang dicabut atau sesi yang tidak `aktif` ditolak **sebelum** token
+  dibandingkan. Penolakan untuk perangkat yang dikenal dicatat `tolak_auth` (hanya kode alasan).
+- **Pelanggaran ACL saat publish** → klien langsung diputus + `tolak_acl`. Subscribe yang tidak
+  sah cukup ditolak (granted `0x80`).
+- **Batas koneksi:** upgrade WebSocket per IP 30 (+1/detik), maks 300 koneksi sekaligus.
+  `Origin` tidak dicek karena autentikasi memakai token, bukan cookie.
+- **Keluarkan / sesi berakhir:** server mengirim `dikeluarkan` / `sesi_berakhir` (QoS 1), lalu
+  memutus klien ±2 detik kemudian. Publish setelah itu (termasuk Last Will) ditolak. Token
+  monitor sesi itu ikut hangus.
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.
@@ -287,11 +304,11 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `DELETE /api/dosen/sesi/{id}` | dosen | hapus sesi beserta seluruh datanya |
 | `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai / batalkan tantangan |
 | `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke semua atau satu perangkat |
-| `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token + putuskan koneksi |
+| `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token, kirim perintah `dikeluarkan`, putuskan koneksi (204; 409 bila sudah dikeluarkan) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan yang tidak pantas |
 | `GET /api/dosen/sesi/{id}/riwayat` | dosen | data agregat untuk grafik |
 | `GET /api/dosen/sesi/{id}/ekspor.csv` | dosen | jendela aktivitas (tanpa nama, ID diacak) untuk analisis di kelas |
-| `POST /api/dosen/monitor-token` | dosen | token MQTT hanya-baca untuk proyektor |
+| `POST /api/dosen/monitor-token` | dosen | token MQTT hanya-baca untuk proyektor (sesi aktif; di memori, 8 jam, maks 5 per sesi) |
 
 ## 10. Keamanan dan privasi (ringkas)
 
@@ -444,7 +461,7 @@ Catatan pemakaian panel dosen (untuk README Fase 7, review 3.3 Q4):
 
 Butir tambahan dari review keamanan Fase 2 (tugas 2.9, temuan C2):
 
-- [ ] **B8 ACL MQTT:** perangkat hanya boleh publish ke `…/perangkat/{dirinya}/telemetri` dan
+- [x] **B8 ACL MQTT** *(dikerjakan di 3.5, `mqtt/acl.ts`)*: perangkat hanya boleh publish ke `…/perangkat/{dirinya}/telemetri` dan
   `…/status`. Publish ke `…/perintah` miliknya sendiri ditolak, flag `retain` dari perangkat
   ditolak, dan topik Last Will ikut dicek dengan aturan yang sama. Subscribe hanya ke string
   topik yang persis milik sesinya; filter berisi `+`, `#`, atau `$SYS` ditolak. `{sesi}` di
@@ -452,7 +469,8 @@ Butir tambahan dari review keamanan Fase 2 (tugas 2.9, temuan C2):
   skema dari `skemaUntukJenis()`.
 - [ ] **B9 Ukuran pesan:** server WebSocket memakai `maxPayload` ±4 KB. Panjang byte payload
   dicek (≤ `UKURAN_MAKS_PAYLOAD`) **sebelum** `toString()`/`JSON.parse`; pelanggaran → koneksi
-  diputus. `bodyLimit` Fastify kecil (mis. 4 KB).
+  diputus. `bodyLimit` Fastify kecil (mis. 4 KB). *(3.5: `maxPayload` 4 KB dan cek panjang byte
+  di `authorizePublish` sudah dipasang; `JSON.parse` + zod menyusul di ingest 3.6.)*
 - [ ] **B10 Waktu:** urutan pesan, rate limit, total langkah/lompatan untuk tantangan, dan
   `received_at` memakai **jam server**. `ts` dari HP hanya untuk menghitung latensi dan ditolak
   bila selisihnya dengan jam server lebih dari ±1 hari. Total langkah per perangkat dibatasi

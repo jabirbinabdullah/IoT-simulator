@@ -225,6 +225,16 @@ describe("repositori: perangkat", () => {
     expect(p.status).toBe("offline");
     expect(repo.perbaruiTerakhirTerlihat("tidakada", 1)).toBe(false);
   });
+  it("perangkat yang dicabut tidak bisa menjadi online atau berubah waktu terakhir terlihatnya", () => {
+    repo.tambahPerangkat(perangkatBaru());
+    repo.perbaruiStatusPerangkat("perang0001", "online", 100);
+    repo.cabutPerangkat("perang0001", 3000);
+    expect(repo.perbaruiStatusPerangkat("perang0001", "online", 9000)).toBe(false);
+    expect(repo.perbaruiTerakhirTerlihat("perang0001", 9500)).toBe(false);
+    const p = repo.ambilPerangkat("perang0001")!;
+    expect(p.status).toBe("offline");
+    expect(p.terakhir_terlihat).toBe(100);
+  });
   it("cabutPerangkat true hanya pertama kali, mengisi dicabut_pada, dan membuat offline", () => {
     repo.tambahPerangkat(perangkatBaru());
     repo.perbaruiStatusPerangkat("perang0001", "online", 1);

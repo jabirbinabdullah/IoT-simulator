@@ -209,6 +209,20 @@ migrasi 004). `…/kunci-join` menerima
 `{ "locked": true }`. Galat memakai bentuk `{ "error": "<kode>" }`; galat validasi menambah
 `fields` berisi nama field saja, tanpa nilai masukan.
 
+**`POST /api/dosen/monitor-token`** → tanpa body; untuk sesi yang sedang aktif. Jawaban `201`:
+```json
+{ "monitor_id": "m4k8q2x7a1bz", "token": "<64 karakter hex>", "session_id": "k3x9q2m7a0bz",
+  "mqtt_path": "/mqtt", "expires_at": 1764508800000 }
+```
+Proyektor CONNECT dengan `username` = `clientId` = `monitor_id`, `password` = `token`, lalu hanya
+boleh SUBSCRIBE `kelas/{session_id}/#`. Token disimpan di memori server (hangus saat server
+di-restart atau sesi berakhir), berlaku 8 jam, maks 5 per sesi. Galat: `409 tidak_ada_sesi_aktif`,
+`409 batas_token_monitor`. *(Tugas 3.5.)*
+
+**`POST /api/dosen/perangkat/{id}/keluarkan`** → tanpa body. `204`: token dicabut, HP menerima
+perintah `dikeluarkan`, lalu koneksinya diputus. Galat: `400 id_tidak_valid`,
+`404 perangkat_tidak_ditemukan`, `409 sudah_dikeluarkan`. *(Tugas 3.5.)*
+
 **`POST /api/dosen/sesi/{id}/tantangan`**
 ```json
 { "action": "mulai", "kind": "lompat_n", "target": 10, "duration_s": 60 }

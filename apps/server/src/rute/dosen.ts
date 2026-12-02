@@ -19,6 +19,7 @@ import {
   skemaBuatSesi,
   skemaKunciJoin,
   skemaLoginDosen,
+  type MonitorTokenJawaban,
   type SesiDosen,
 } from "@iot/shared";
 import type { BarisSesi, Repositori } from "../db/repositori.js";
@@ -26,6 +27,8 @@ import { buatId, buatKodeJoin } from "../keamanan/acak.js";
 import { ipKlien, kunciLajuIp, permintaanLokal } from "../keamanan/ip-klien.js";
 import { cocokKataSandi, DaftarLoginDosen, LAMA_LOGIN_MS } from "../keamanan/login-dosen.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
+import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
+import { PATH_MQTT, type LayananMqtt } from "../mqtt/broker.js";
 import type { StatusJoin } from "../status-join.js";
 import { parse, tolakTerlaluSering } from "./bantu.js";
 
@@ -139,7 +142,11 @@ export interface OpsiRuteDosen {
   port: number;
   jam: () => number;
   statusJoin: StatusJoin;
-  /** dipanggil saat sesi berakhir/dihapus; disambungkan ke MQTT di tugas 3.5 */
+  /** broker MQTT: memutus perangkat yang dikeluarkan (tugas 3.5) */
+  mqtt: Pick<LayananMqtt, "keluarkanPerangkat">;
+  /** token MQTT hanya-baca untuk proyektor (tugas 3.5) */
+  tokenMonitor: DaftarTokenMonitor;
+  /** dipanggil saat sesi berakhir/dihapus: siaran MQTT + putuskan klien sesi itu */
   siaranSesiBerakhir: (sesiId: string) => void;
 }
 
@@ -334,6 +341,42 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
       repo.gantiKode(sesi.id, kodeBaru());
       return keSesiDosen(repo.ambilSesi(sesi.id)!);
+    });
+
+    // --- token monitor untuk proyektor (tugas 3.5) ---
+    dosen.post("/monitor-token", async (_req, balas) => {
+      const sesi = repo.sesiAktifTerbaru();
+      if (!sesi) return balas.status(409).send({ error: "tidak_ada_sesi_aktif" });
+      const hasil = opsi.tokenMonitor.buat(sesi.id);
+      if (!hasil.ok) return balas.status(409).send({ error: hasil.alasan });
+      const jawaban: MonitorTokenJawaban = {
+        monitor_id: hasil.monitorId,
+        token: hasil.token,
+        session_id: sesi.id,
+        mqtt_path: PATH_MQTT,
+        expires_at: hasil.kedaluwarsa,
+      };
+      return balas.status(201).send(jawaban);
+    });
+
+    // --- keluarkan perangkat: cabut token + kirim "dikeluarkan" + putuskan (tugas 3.5) ---
+    dosen.post("/perangkat/:id/keluarkan", async (req, balas) => {
+      const id = idEntitas.safeParse((req.params as { id?: unknown }).id);
+      if (!id.success) return balas.status(400).send({ error: "id_tidak_valid" });
+      const perangkat = repo.ambilPerangkat(id.data);
+      if (!perangkat) return balas.status(404).send({ error: "perangkat_tidak_ditemukan" });
+      const waktu = opsi.jam();
+      if (!repo.cabutPerangkat(perangkat.id, waktu)) {
+        return balas.status(409).send({ error: "sudah_dikeluarkan" });
+      }
+      repo.catatPeristiwa({
+        sesi_id: perangkat.sesi_id,
+        perangkat_id: perangkat.id,
+        waktu,
+        jenis: "dikeluarkan",
+      });
+      opsi.mqtt.keluarkanPerangkat(perangkat.sesi_id, perangkat.id);
+      return balas.status(204).send();
     });
   };
 

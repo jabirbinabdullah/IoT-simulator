@@ -23,13 +23,12 @@ import type { Repositori } from "../db/repositori.js";
 import { buatId } from "../keamanan/acak.js";
 import { ipKlien, kunciLajuIp } from "../keamanan/ip-klien.js";
 import { pilihNamaUnik } from "../keamanan/nama.js";
+import { PATH_MQTT } from "../mqtt/broker.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
 import { buatToken, hashToken } from "../keamanan/token.js";
 import type { StatusJoin } from "../status-join.js";
 import { parse, tolakTerlaluSering } from "./bantu.js";
 
-/** Path WebSocket MQTT yang dikirim ke HP (broker dipasang di tugas 3.5). */
-export const PATH_MQTT = "/mqtt";
 
 /** Ember join per IP: longgar, karena ±60 HP sering keluar lewat satu NAT kampus (B3). */
 export const BATAS_JOIN_IP = { kapasitas: 150, isiPerDetik: 2 };

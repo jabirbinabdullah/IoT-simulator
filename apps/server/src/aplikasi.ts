@@ -10,6 +10,15 @@ import Fastify, {
   type FastifyServerOptions,
 } from "fastify";
 import type { Repositori } from "./db/repositori.js";
+import { DaftarTokenMonitor } from "./keamanan/token-monitor.js";
+import { LayananMqtt } from "./mqtt/broker.js";
+
+declare module "fastify" {
+  interface FastifyInstance {
+    /** broker MQTT (tugas 3.5) */
+    mqtt: LayananMqtt;
+  }
+}
 import type { Konfigurasi } from "./konfigurasi.js";
 import { pagarRuteDosen, ruteDosen } from "./rute/dosen.js";
 import { ruteInfo } from "./rute/info.js";
@@ -46,8 +55,13 @@ export interface OpsiAplikasi {
   jam?: () => number;
   /** status kunci join per sesi (bawaan: baru, kosong) */
   statusJoin?: StatusJoin;
-  /** siaran "sesi_berakhir" ke HP; disambungkan ke MQTT di tugas 3.5 (bawaan: tidak melakukan apa-apa) */
+  /**
+   * Dipanggil tambahan saat sesi berakhir/dihapus (untuk tes). Siaran "sesi_berakhir" lewat
+   * MQTT dan pemutusan klien selalu dikerjakan oleh LayananMqtt (tugas 3.5).
+   */
   siaranSesiBerakhir?: (sesiId: string) => void;
+  /** jeda sebelum klien MQTT diputus (bawaan JEDA_PUTUS_MS); tes memakai nilai kecil */
+  jedaPutusMs?: number;
   /** false = tanpa log (bawaan untuk tes) */
   logger?: FastifyServerOptions["logger"];
 }
@@ -92,6 +106,17 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
     judulSesiAktif: () => opsi.repo.sesiAktifTerbaru()?.judul ?? null,
   });
 
+  // Broker MQTT (L2) di server yang sama, path /mqtt (tugas 3.5).
+  const tokenMonitor = new DaftarTokenMonitor(jam);
+  const mqtt = new LayananMqtt({
+    repo: opsi.repo,
+    jam,
+    tokenMonitor,
+    ...(opsi.jedaPutusMs !== undefined ? { jedaPutusMs: opsi.jedaPutusMs } : {}),
+  });
+  mqtt.pasang(app);
+  app.decorate("mqtt", mqtt);
+
   // Satu StatusJoin dipakai bersama: dosen mengunci, rute join menolak (tugas 3.4).
   const statusJoin = opsi.statusJoin ?? new StatusJoin();
   ruteJoin(app, { repo: opsi.repo, jam, statusJoin });
@@ -103,7 +128,12 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
     port: opsi.konfigurasi.port,
     jam,
     statusJoin,
-    siaranSesiBerakhir: opsi.siaranSesiBerakhir ?? (() => {}),
+    mqtt,
+    tokenMonitor,
+    siaranSesiBerakhir: (sesiId) => {
+      mqtt.sesiBerakhir(sesiId);
+      opsi.siaranSesiBerakhir?.(sesiId);
+    },
   });
 
   return app;

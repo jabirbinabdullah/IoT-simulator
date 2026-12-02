@@ -162,6 +162,20 @@ export const skemaSesiDosen = z.strictObject({
 export type InfoJawaban = z.infer<typeof skemaInfoJawaban>;
 export type LoginDosen = z.infer<typeof skemaLoginDosen>;
 export type BuatSesi = z.infer<typeof skemaBuatSesi>;
+/**
+ * POST /api/dosen/monitor-token (tugas 3.5): token MQTT hanya-baca untuk proyektor.
+ * Proyektor CONNECT dengan username = clientId = monitor_id dan password = token, lalu hanya
+ * boleh SUBSCRIBE `kelas/{session_id}/#`. Token di memori server, berlaku 8 jam.
+ */
+export const skemaMonitorTokenJawaban = z.strictObject({
+  monitor_id: idEntitas,
+  token: z.string().regex(/^[0-9a-f]{64}$/, "token harus 64 karakter hex"),
+  session_id: idEntitas,
+  mqtt_path: z.string().regex(/^\/(?!\/)[A-Za-z0-9/_-]*$/, "mqtt_path harus diawali satu /"),
+  expires_at: waktu,
+});
+
+export type MonitorTokenJawaban = z.infer<typeof skemaMonitorTokenJawaban>;
 export type KunciJoin = z.infer<typeof skemaKunciJoin>;
 export type SesiDosen = z.infer<typeof skemaSesiDosen>;
 export type JoinPermintaan = z.infer<typeof skemaJoinPermintaan>;

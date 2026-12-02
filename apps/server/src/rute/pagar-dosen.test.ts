@@ -8,6 +8,7 @@ import { bukaBasisData } from "../db/basisdata.js";
 import { buatRepositori } from "../db/repositori.js";
 import { bacaKonfigurasi } from "../konfigurasi.js";
 import { StatusJoin } from "../status-join.js";
+import { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
 import { menujuDosen, pagarRuteDosen, pathDirapikan, ruteDosen, tafsiranPath } from "./dosen.js";
 
 const SANDI = "kata-sandi-dosen-kuat";
@@ -45,6 +46,8 @@ function appMini(opsi: FastifyServerOptions = {}, sebelumPagar?: (a: FastifyInst
     port: 3000,
     jam: () => 1_764_480_000_000,
     statusJoin: new StatusJoin(),
+    mqtt: { keluarkanPerangkat: () => {} },
+    tokenMonitor: new DaftarTokenMonitor(),
     siaranSesiBerakhir: () => {},
   });
   return app;
@@ -192,6 +195,8 @@ describe("R2: ruteDosen wajib didahului pagar", () => {
         port: 3000,
         jam: () => 0,
         statusJoin: new StatusJoin(),
+        mqtt: { keluarkanPerangkat: () => {} },
+        tokenMonitor: new DaftarTokenMonitor(),
         siaranSesiBerakhir: () => {},
       }),
     ).toThrow(/pagarRuteDosen/);

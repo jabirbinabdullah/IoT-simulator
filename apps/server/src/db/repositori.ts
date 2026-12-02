@@ -161,10 +161,11 @@ export function buatRepositori(db: BasisData) {
       "SELECT 1 AS ada FROM perangkat WHERE sesi_id = ? AND nama_kerangka = ? AND dicabut_pada IS NULL",
     ),
     perbaruiStatusPerangkat: db.prepare<[StatusPerangkat, number, string]>(
-      "UPDATE perangkat SET status = ?, terakhir_terlihat = ? WHERE id = ?",
+      // Perangkat yang sudah dicabut tidak boleh tampak "online" lagi (MUST-DO review 3.2).
+      "UPDATE perangkat SET status = ?, terakhir_terlihat = ? WHERE id = ? AND dicabut_pada IS NULL",
     ),
     perbaruiTerakhirTerlihat: db.prepare<[number, string]>(
-      "UPDATE perangkat SET terakhir_terlihat = ? WHERE id = ?",
+      "UPDATE perangkat SET terakhir_terlihat = ? WHERE id = ? AND dicabut_pada IS NULL",
     ),
     cabutPerangkat: db.prepare<[number, string]>(
       "UPDATE perangkat SET dicabut_pada = ?, status = 'offline' WHERE id = ? AND dicabut_pada IS NULL",
