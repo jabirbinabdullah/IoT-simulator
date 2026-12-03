@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JENDELA_MIN_MS } from "@iot/shared";
 import { bukaBasisData, type BasisData } from "../db/basisdata.js";
 import { buatRepositori, type Repositori } from "../db/repositori.js";
+import { Penghitung } from "../statistik/penghitung.js";
 import {
   BATAS_KERAS_PERANGKAT,
   BATAS_LANGKAH,
@@ -687,5 +688,98 @@ describe("ingest U2: lupakanPerangkat membuang hitungan status yang tertunda", (
     expect(milikA[0]!.jenis).toBe("online");
     expect(milikB).toHaveLength(2); // "online" awal + sisa
     expect(milikB.some((e) => e.jenis === "latar" && JSON.parse(e.detail!).berulang === 1)).toBe(true);
+  });
+});
+
+describe("ingest: penghitung metrik (3.7a)", () => {
+  let ph: Penghitung;
+  beforeEach(() => {
+    ph = new Penghitung();
+    ingest.berhenti();
+    ingest = new LayananIngest({
+      repo,
+      jam: () => jam.t,
+      penghitung: ph,
+      padaGalat: (g, k) => galat.push({ galat: g, konteks: k }),
+    });
+  });
+
+  it("penolakan skema dihitung per pesan rusak", () => {
+    ingest.terima(A, "telemetri", Buffer.from("{{rusak"));
+    ingest.terima(A, "telemetri", tel({ n: -1 }));
+    ingest.terima(A, "status", Buffer.from("{}"));
+    const a = ph.ambil(SESI);
+    expect(a.ditolak).toEqual({ acl: 0, schema: 3, rate: 0 });
+    expect(a.sampel).toBe(0);
+  });
+
+  it("penolakan rate: ember pesan dan ember keras (putus) sama-sama dihitung", () => {
+    let ok = 0;
+    for (let i = 0; i < 201; i++) if (ingest.terima(A, "telemetri", tel()).ok) ok++;
+    expect(ok).toBe(BATAS_PESAN_PERANGKAT.kapasitas);
+    // 160 ditolak ember pesan + 1 ember keras (putus)
+    expect(ph.ambil(SESI).ditolak).toEqual({ acl: 0, schema: 0, rate: 201 - 40 });
+  });
+
+  it("pemotongan langkah dan lompatan BUKAN penolakan rate", () => {
+    for (let i = 0; i < 13; i++) ingest.terima(A, "telemetri", tel({ steps: 20 }));
+    expect(detail("tolak_rate")).toHaveLength(1); // memang ada peristiwa pemotongan
+    expect(ph.ambil(SESI).ditolak.rate).toBe(0);
+    for (let i = 0; i < 11; i++) ingest.terima(B, "telemetri", tel({ jumps: 17 }));
+    expect(ph.ambil(SESI).ditolak.rate).toBe(0);
+  });
+
+  it("sampel dan byte mentah dihitung untuk telemetri sah, tidak untuk status", () => {
+    ingest.terima(A, "telemetri", tel({ n: 250, bytes_raw: 12000 }));
+    ingest.terima(A, "telemetri", tel({ n: 100, bytes_raw: 4800 }));
+    ingest.terima(A, "status", status("online"));
+    const a = ph.ambil(SESI);
+    expect(a.sampel).toBe(350);
+    expect(a.byteMentah).toBe(16800);
+  });
+
+  it("T7: bytes_raw yang dibesar-besarkan dibatasi n x 64", () => {
+    ingest.terima(A, "telemetri", tel({ n: 10, bytes_raw: 100000 }));
+    expect(ph.ambil(SESI)).toMatchObject({ sampel: 10, byteMentah: 640 });
+  });
+
+  it("telemetri terlambat (seq mundur) tetap dihitung sampelnya", () => {
+    ingest.terima(A, "telemetri", tel({ seq: 10, n: 100, bytes_raw: 1000 }));
+    ingest.terima(A, "telemetri", tel({ seq: 3, n: 100, bytes_raw: 1000 }));
+    expect(ph.ambil(SESI)).toMatchObject({ sampel: 200, byteMentah: 2000 });
+  });
+
+  it("baris DB baru dihitung setelah flush berhasil, per sesi", () => {
+    ingest.terima(A, "telemetri", tel());
+    ingest.terima(B, "telemetri", tel());
+    ingest.terima(X, "telemetri", tel());
+    expect(ph.ambil(SESI).barisDb).toBe(0); // belum flush
+    ingest.flush();
+    expect(ph.ambil(SESI).barisDb).toBe(2);
+    expect(ph.ambil(SESI2).barisDb).toBe(1);
+  });
+
+  it("batch gagal ditulis: baris DB tidak dihitung", () => {
+    ingest.terima({ sesiId: SESI, perangkatId: "hantu" }, "telemetri", tel()); // FK gagal
+    ingest.flush();
+    expect(galat).toHaveLength(1);
+    expect(ph.ambil(SESI).barisDb).toBe(0);
+  });
+
+  it("selesaiSesi melupakan hitungan sesi itu saja", () => {
+    ingest.terima(A, "telemetri", Buffer.from("x"));
+    ingest.terima(X, "telemetri", Buffer.from("x"));
+    expect(ph.ukuran).toBe(2);
+    ingest.selesaiSesi(SESI);
+    expect(ph.ukuran).toBe(1);
+    expect(ph.ambil(SESI).ditolak.schema).toBe(0);
+    expect(ph.ambil(SESI2).ditolak.schema).toBe(1);
+  });
+
+  it("tanpa penghitung (opsi kosong) ingest tetap jalan", () => {
+    ingest.berhenti();
+    ingest = buatIngest();
+    expect(ingest.terima(A, "telemetri", tel()).ok).toBe(true);
+    expect(ingest.terima(A, "telemetri", Buffer.from("x")).ok).toBe(false);
   });
 });

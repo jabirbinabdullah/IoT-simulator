@@ -28,6 +28,7 @@ import { EmberToken } from "../keamanan/pembatas-laju.js";
 import { PeredamPeristiwa, SELANG_PEREDAM_MS } from "../keamanan/peredam-peristiwa.js";
 import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
 import { cocokToken } from "../keamanan/token.js";
+import { Penghitung } from "../statistik/penghitung.js";
 import { cekConnect, cekPublish, cekSubscribe, type KonteksKlien } from "./acl.js";
 import { PenjagaPaketMqtt } from "./penjaga-paket.js";
 
@@ -79,6 +80,8 @@ export class LayananMqtt {
   readonly aedes: Aedes;
   /** ingest telemetri/status (tugas 3.6); keadaan per perangkat dibaca statistik di 3.7 */
   readonly ingest: LayananIngest;
+  /** penghitung lalu lintas per sesi untuk metrik lapisan (3.7a), dibaca Agregator (3.7b) */
+  readonly penghitung: Penghitung;
   /** payload pesan perangkat yang lolos ingest (untuk authorizeForward) */
   private readonly lolosIngest = new WeakSet<Buffer>();
   /** koneksi lama yang sedang digantikan koneksi baru ber-ID sama (K5) */
@@ -116,9 +119,11 @@ export class LayananMqtt {
       jam: opsi.jam,
       catat: (galat, berulang) => this.log?.error({ err: galat, berulang }, "galat ingest"),
     });
+    this.penghitung = new Penghitung();
     this.ingest = new LayananIngest({
       repo: opsi.repo,
       jam: opsi.jam,
+      penghitung: this.penghitung,
       padaGalat: (galat, pesan) => this.log?.error({ err: galat }, pesan),
     });
     this.emberIp = new EmberToken({ ...BATAS_KONEKSI_IP, jam: opsi.jam });
@@ -170,8 +175,11 @@ export class LayananMqtt {
           const t = uraiTopik(paket.topic);
           if (t && (t.jenis === "telemetri" || t.jenis === "status")) {
             let putus = false;
+            this.penghitung.pesanMasuk(ktx.sesiId, payload.length);
+            const mulai = performance.now();
             try {
               const h = this.ingest.terima({ sesiId: ktx.sesiId, perangkatId: ktx.perangkatId }, t.jenis, payload);
+              this.penghitung.waktuProses(ktx.sesiId, performance.now() - mulai);
               if (h.ok) this.lolosIngest.add(payload);
               // T2: ember keras habis → putus (galat di hook ini membuat Aedes menutup klien).
               else if (h.putus) putus = true;
@@ -189,7 +197,10 @@ export class LayananMqtt {
         if (hasil.ok) return selesai(null);
         // "tidak_aktif" = klien sudah dinonaktifkan server (dikeluarkan/sesi berakhir), mis.
         // Last Will-nya. Itu bukan pelanggaran, jadi tidak dicatat (review 3.5 R1).
-        if (ktx && hasil.alasan !== "tidak_aktif") this.catatTolak(ktx, "tolak_acl", hasil.alasan);
+        if (ktx && hasil.alasan !== "tidak_aktif") {
+          this.catatTolak(ktx, "tolak_acl", hasil.alasan);
+          this.penghitung.tolak(ktx.sesiId, "acl");
+        }
         // Galat → Aedes memutus klien (MQTT 3.1.1 tidak punya kode tolak untuk PUBLISH).
         selesai(new Error("publish ditolak"));
       },
@@ -205,8 +216,10 @@ export class LayananMqtt {
       authorizeForward: (_client, paket) => {
         const t = uraiTopik(paket.topic);
         if (t && (t.jenis === "telemetri" || t.jenis === "status")) {
-          return Buffer.isBuffer(paket.payload) && this.lolosIngest.has(paket.payload) ? paket : null;
+          if (!(Buffer.isBuffer(paket.payload) && this.lolosIngest.has(paket.payload))) return null;
         }
+        // 3.7a: pesan keluar = satu pesan diteruskan ke satu pelanggan.
+        if (t) this.penghitung.pesanKeluar(t.sesi);
         return paket;
       },
     });
