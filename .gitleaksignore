@@ -1,0 +1,5 @@
+# Temuan gitleaks lama yang sudah diperiksa: fixture tes, contoh di dokumen, atau kunci publik.
+# Format: <commit>:<file>:<rule>:<baris>
+f0c4192c2d6ef03ea1281fc6e2ab872478321a8c:apps/server/src/mqtt/broker.test.ts:generic-api-key:980
+018b094e75b33fc2e43a5076cc695d61d0343e0f:packages/shared/src/skema/umum.test.ts:generic-api-key:130
+f13f4ae4089a83db4d6238999e5d2e850e9199d4:packages/shared/src/skema/rest.test.ts:generic-api-key:15
