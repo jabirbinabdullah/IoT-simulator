@@ -15,6 +15,7 @@ import { JENDELA_MIN_MS, type Aktivitas } from "@iot/shared";
 import type { BarisJendela, JenisPeristiwa, Repositori, StatusPerangkat } from "../db/repositori.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
 import { PeredamPeristiwa } from "../keamanan/peredam-peristiwa.js";
+import type { Penghitung } from "../statistik/penghitung.js";
 import { periksaPesan, type JenisMasuk } from "./periksa-pesan.js";
 
 /** K2: ember pesan per perangkat. Normal 0,5 pesan/dtk; store-and-forward ≤ 30 jendela sekaligus. */
@@ -97,6 +98,8 @@ export interface OpsiIngest {
   jam: () => number;
   /** dipanggil bila penulisan batch gagal (untuk log) */
   padaGalat?: (galat: unknown, konteks: string) => void;
+  /** penghitung metrik lapisan (3.7a); opsional supaya tes lama tetap sederhana */
+  penghitung?: Penghitung;
 }
 
 export class LayananIngest {
@@ -224,6 +227,7 @@ export class LayananIngest {
       }
     }
     this.peredam.lupakan((d) => d.sesiId === sesiId);
+    this.opsi.penghitung?.lupakan(sesiId);
     // Hitungan status yang tertunda tidak lagi berguna setelah sesi selesai.
     this.peredamStatus.lupakan((d) => d.sesiId === sesiId);
   }
@@ -237,19 +241,23 @@ export class LayananIngest {
     const kini = this.opsi.jam();
 
     // T2: ember keras habis → broker memutus koneksi.
+    const penghitung = this.opsi.penghitung;
     if (!this.emberKeras.ambil(p.perangkatId).boleh) {
       this.tolak(p, "tolak_rate", { alasan: "putus" });
+      penghitung?.tolak(p.sesiId, "rate");
       return { ok: false, jenis: "tolak_rate", alasan: "putus", putus: true };
     }
 
     // K2: batas laju dicek SEBELUM JSON.parse, supaya banjir pesan murah ditolak.
     if (!this.emberPesan.ambil(p.perangkatId).boleh) {
       this.tolak(p, "tolak_rate", { alasan: "pesan" });
+      penghitung?.tolak(p.sesiId, "rate");
       return { ok: false, jenis: "tolak_rate", alasan: "pesan" };
     }
 
     const h = periksaPesan(jenis, payload, kini);
     if (!h.ok) {
+      penghitung?.tolak(p.sesiId, "schema");
       this.tolak(p, "tolak_skema", h.path === undefined ? { alasan: h.alasan } : { alasan: h.alasan, path: h.path });
       return { ok: false, jenis: "tolak_skema", alasan: h.alasan };
     }
@@ -263,6 +271,8 @@ export class LayananIngest {
     }
 
     const t = h.pesan;
+    // 3.7a: sampel dan byte mentah (dibatasi n × 64 di penghitung, T7).
+    penghitung?.telemetri(p.sesiId, t.n, t.bytes_raw);
     // K4: celah seq = hilang; seq mundur/ganda = terlambat (disimpan, tidak masuk total).
     let terlambat = false;
     if (k.seqMaks === null || t.seq > k.seqMaks) {
@@ -342,6 +352,13 @@ export class LayananIngest {
     this.terlihat = new Map();
     try {
       this.opsi.repo.simpanBatch(jendela, terlihat);
+      // 3.7a: baris DB per sesi (hanya yang benar-benar tertulis).
+      const penghitung = this.opsi.penghitung;
+      if (penghitung) {
+        const perSesi = new Map<string, number>();
+        for (const j of jendela) perSesi.set(j.sesi_id, (perSesi.get(j.sesi_id) ?? 0) + 1);
+        for (const [sesiId, jumlah] of perSesi) penghitung.barisDb(sesiId, jumlah);
+      }
     } catch (galat) {
       this.dibuang += jendela.length;
       this.opsi.padaGalat?.(galat, "simpan batch ingest gagal");

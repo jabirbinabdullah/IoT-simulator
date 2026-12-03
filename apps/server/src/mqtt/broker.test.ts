@@ -1564,6 +1564,57 @@ function kodeUpgrade(url: string, headers: Record<string, string> = {}): Promise
   });
 }
 
+describe("broker: penghitung metrik (3.7a)", () => {
+  it("pesan dan byte masuk dihitung untuk publish telemetri sah; pesan diteruskan ke monitor dihitung", async () => {
+    const env = await siapkan();
+    const t = await tokenMonitor(env);
+    const mon = await sambung(env, { clientId: t.monitor_id, password: t.token });
+    await langganan(mon, `kelas/${SESI}/#`);
+    const k = await sambungSah(env, A);
+    env.app.mqtt.penghitung.ambil(SESI); // buang hitungan dari proses connect
+    const isi = telemetriSah(0);
+    k.c.publish(topikTelemetri(A), isi, { qos: 0 });
+    await vi_waitFor(() => mon.pesan.length === 1);
+    const a = env.app.mqtt.penghitung.ambil(SESI);
+    expect(a.pesanMasuk).toBe(1);
+    expect(a.byteMasuk).toBe(Buffer.byteLength(isi));
+    expect(a.pesanKeluar).toBe(1);
+    expect(a.sampel).toBe(100);
+    expect(a.byteMentah).toBe(4800);
+    expect(a.ditolak).toEqual({ acl: 0, schema: 0, rate: 0 });
+    expect(a.waktuProsesP50).toBeGreaterThanOrEqual(0);
+  });
+
+  it("publish ke topik perangkat lain: tolak acl dihitung, bukan pesan masuk", async () => {
+    const env = await siapkan();
+    const k = await sambungSah(env, A);
+    env.app.mqtt.penghitung.ambil(SESI);
+    k.c.publish(topikTelemetri(B), telemetriSah(0), { qos: 0 });
+    await vi_waitFor(() => k.tertutup());
+    const a = env.app.mqtt.penghitung.ambil(SESI);
+    expect(a.ditolak.acl).toBe(1);
+    expect(a.pesanMasuk).toBe(0);
+    expect(a.pesanKeluar).toBe(0);
+  });
+
+  it("payload ditolak skema: dihitung masuk dan tolak schema, tetapi TIDAK dihitung diteruskan", async () => {
+    const env = await siapkan();
+    const t = await tokenMonitor(env);
+    const mon = await sambung(env, { clientId: t.monitor_id, password: t.token });
+    await langganan(mon, `kelas/${SESI}/#`);
+    const k = await sambungSah(env, A);
+    env.app.mqtt.penghitung.ambil(SESI);
+    k.c.publish(topikTelemetri(A), "{}", { qos: 0 });
+    k.c.publish(topikTelemetri(A), telemetriSah(1), { qos: 0 }); // penanda: pesan rusak sudah diproses
+    await vi_waitFor(() => mon.pesan.length === 1);
+    expect(mon.pesan[0]!.isi).toBe(telemetriSah(1));
+    const a = env.app.mqtt.penghitung.ambil(SESI);
+    expect(a.pesanMasuk).toBe(2);
+    expect(a.ditolak.schema).toBe(1);
+    expect(a.pesanKeluar).toBe(1);
+  });
+});
+
 async function vi_waitFor(kondisi: () => boolean): Promise<void> {
   const { vi } = await import("vitest");
   await vi.waitFor(() => {
