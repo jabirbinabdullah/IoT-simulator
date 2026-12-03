@@ -827,3 +827,169 @@ describe("repositori: pertanyaan statistik (3.7b)", () => {
     });
   });
 });
+
+describe("repositori: tantangan (3.8b)", () => {
+  const tantanganBaru = (o: Partial<Parameters<Repositori["buatTantangan"]>[0]> = {}) => ({
+    id: "tant0001",
+    sesi_id: "sesi0001",
+    jenis: "lompat_n" as const,
+    target: 10,
+    mulai_pada: 5000,
+    berakhir_pada: 35000,
+    ...o,
+  });
+  const hp = (id: string, nama: string) => repo.tambahPerangkat(perangkatBaru({ id, nama_panggilan: nama }));
+  const peristiwaJenis = (jenis: string) =>
+    repo.peristiwaTerbaru("sesi0001", 50).filter((p) => p.jenis === jenis);
+  beforeEach(() => {
+    repo.buatSesi(sesiBaru());
+    hp("hp000001", "Aaa");
+    hp("hp000002", "Bbb");
+  });
+
+  it("buatTantangan menyimpan baris berstatus berjalan dan satu peristiwa tantangan_mulai", () => {
+    repo.buatTantangan(tantanganBaru());
+    expect(repo.ambilTantangan("tant0001")).toEqual({
+      ...tantanganBaru(),
+      status: "berjalan",
+      berhasil: null,
+    });
+    const [p] = peristiwaJenis("tantangan_mulai");
+    expect(peristiwaJenis("tantangan_mulai")).toHaveLength(1);
+    expect(p!.waktu).toBe(5000);
+    expect(JSON.parse(p!.detail!)).toEqual({ id: "tant0001", jenis: "lompat_n", target: 10 });
+  });
+
+  it("buatTantangan yang gagal tidak meninggalkan peristiwa (satu transaksi)", () => {
+    expect(() => repo.buatTantangan(tantanganBaru({ target: 0 }))).toThrow();
+    expect(jumlah("tantangan")).toBe(0);
+    expect(peristiwaJenis("tantangan_mulai")).toHaveLength(0);
+  });
+
+  it("akhiriTantangan menulis status, berhasil, waktu berakhir, hasil, dan peristiwa tantangan_selesai", () => {
+    repo.buatTantangan(tantanganBaru({ jenis: "langkah_n" }));
+    const ok = repo.akhiriTantangan(
+      "tant0001",
+      { status: "selesai", berhasil: true, waktu: 12000 },
+      [
+        { perangkat_id: "hp000001", progres: 10, selesai_pada: 11000, peringkat: 1 },
+        { perangkat_id: "hp000002", progres: 4, selesai_pada: null, peringkat: null },
+      ],
+    );
+    expect(ok).toBe(true);
+    const t = repo.ambilTantangan("tant0001")!;
+    expect(t.status).toBe("selesai");
+    expect(t.berhasil).toBe(1);
+    expect(t.berakhir_pada).toBe(12000);
+    expect(repo.hasilTantangan("tant0001")).toEqual([
+      { perangkat_id: "hp000001", progres: 10, selesai_pada: 11000, peringkat: 1 },
+      { perangkat_id: "hp000002", progres: 4, selesai_pada: null, peringkat: null },
+    ]);
+    const [p] = peristiwaJenis("tantangan_selesai");
+    expect(p!.waktu).toBe(12000);
+    expect(JSON.parse(p!.detail!)).toEqual({ id: "tant0001", status: "selesai", berhasil: true });
+  });
+
+  it("berhasil=false disimpan 0 dan berhasil=null disimpan null", () => {
+    repo.buatTantangan(tantanganBaru());
+    repo.buatTantangan(tantanganBaru({ id: "tant0002" }));
+    // hanya satu sesi aktif, tantangan kedua memang boleh ada di DB (aturan K5 ada di mesin)
+    repo.akhiriTantangan("tant0001", { status: "selesai", berhasil: false, waktu: 9000 }, []);
+    repo.akhiriTantangan("tant0002", { status: "batal", berhasil: null, waktu: 9000 }, []);
+    expect(repo.ambilTantangan("tant0001")!.berhasil).toBe(0);
+    expect(repo.ambilTantangan("tant0002")!.berhasil).toBeNull();
+    expect(repo.ambilTantangan("tant0002")!.status).toBe("batal");
+  });
+
+  it("akhiriTantangan hanya berhasil sekali; panggilan kedua false dan tidak menimpa apa pun", () => {
+    repo.buatTantangan(tantanganBaru());
+    const hasil = [{ perangkat_id: "hp000001", progres: 3, selesai_pada: null, peringkat: null }];
+    expect(repo.akhiriTantangan("tant0001", { status: "selesai", berhasil: null, waktu: 8000 }, hasil)).toBe(true);
+    expect(
+      repo.akhiriTantangan(
+        "tant0001",
+        { status: "batal", berhasil: null, waktu: 9000 },
+        [{ perangkat_id: "hp000001", progres: 99, selesai_pada: 1, peringkat: 1 }],
+      ),
+    ).toBe(false);
+    expect(repo.ambilTantangan("tant0001")!.status).toBe("selesai");
+    expect(repo.ambilTantangan("tant0001")!.berakhir_pada).toBe(8000);
+    expect(repo.hasilTantangan("tant0001")).toEqual(hasil);
+    expect(peristiwaJenis("tantangan_selesai")).toHaveLength(1);
+  });
+
+  it("akhiriTantangan untuk id yang tidak ada mengembalikan false", () => {
+    expect(repo.akhiriTantangan("tidakada", { status: "batal", berhasil: null, waktu: 1 }, [])).toBe(false);
+    expect(peristiwaJenis("tantangan_selesai")).toHaveLength(0);
+  });
+
+  it("hasil perangkat yang sudah dicabut tidak ditulis (S2)", () => {
+    repo.buatTantangan(tantanganBaru());
+    repo.cabutPerangkat("hp000002", 6000);
+    repo.akhiriTantangan(
+      "tant0001",
+      { status: "selesai", berhasil: null, waktu: 9000 },
+      [
+        { perangkat_id: "hp000001", progres: 5, selesai_pada: null, peringkat: null },
+        { perangkat_id: "hp000002", progres: 7, selesai_pada: null, peringkat: null },
+      ],
+    );
+    expect(repo.hasilTantangan("tant0001").map((h) => h.perangkat_id)).toEqual(["hp000001"]);
+  });
+
+  it("simpanHasilTantangan untuk perangkat yang dicabut tidak menulis apa-apa dan tidak error", () => {
+    repo.buatTantangan(tantanganBaru());
+    repo.cabutPerangkat("hp000002", 6000);
+    repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000002", progres: 10, selesai_pada: 7000, peringkat: 1 });
+    expect(repo.hasilTantangan("tant0001")).toEqual([]);
+  });
+
+  it("simpanHasilTantangan memperbarui baris yang sudah ada (upsert), bukan menggandakan", () => {
+    repo.buatTantangan(tantanganBaru());
+    repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000001", progres: 10, selesai_pada: 7000, peringkat: 1 });
+    repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000001", progres: 10, selesai_pada: 7500, peringkat: 2 });
+    expect(repo.hasilTantangan("tant0001")).toEqual([
+      { perangkat_id: "hp000001", progres: 10, selesai_pada: 7500, peringkat: 2 },
+    ]);
+  });
+
+  it("hasil yang sudah disimpan saat HP selesai ditimpa hasil akhir tantangan", () => {
+    repo.buatTantangan(tantanganBaru());
+    repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000001", progres: 10, selesai_pada: 7000, peringkat: 1 });
+    repo.akhiriTantangan(
+      "tant0001",
+      { status: "selesai", berhasil: null, waktu: 9000 },
+      [{ perangkat_id: "hp000001", progres: 10, selesai_pada: 7000, peringkat: 1 }],
+    );
+    expect(repo.hasilTantangan("tant0001")).toHaveLength(1);
+  });
+
+  it("batalkanTantanganBerjalan mengubah semua yang berjalan menjadi batal dan mengembalikan jumlahnya", () => {
+    repo.buatTantangan(tantanganBaru());
+    repo.buatTantangan(tantanganBaru({ id: "tant0002" }));
+    repo.buatTantangan(tantanganBaru({ id: "tant0003" }));
+    repo.akhiriTantangan("tant0003", { status: "selesai", berhasil: null, waktu: 7000 }, []);
+    expect(repo.batalkanTantanganBerjalan(20000)).toBe(2);
+    expect(repo.ambilTantangan("tant0001")!.status).toBe("batal");
+    expect(repo.ambilTantangan("tant0002")!.status).toBe("batal");
+    // yang sudah selesai tidak disentuh
+    expect(repo.ambilTantangan("tant0003")!.status).toBe("selesai");
+    expect(repo.ambilTantangan("tant0003")!.berakhir_pada).toBe(7000);
+  });
+
+  it("batalkanTantanganBerjalan tidak memajukan waktu berakhir melewati jadwal semula", () => {
+    repo.buatTantangan(tantanganBaru({ berakhir_pada: 35000 }));
+    repo.batalkanTantanganBerjalan(99999);
+    expect(repo.ambilTantangan("tant0001")!.berakhir_pada).toBe(35000);
+  });
+
+  it("batalkanTantanganBerjalan memakai waktu sekarang bila lebih awal dari jadwal", () => {
+    repo.buatTantangan(tantanganBaru({ berakhir_pada: 35000 }));
+    repo.batalkanTantanganBerjalan(10000);
+    expect(repo.ambilTantangan("tant0001")!.berakhir_pada).toBe(10000);
+  });
+
+  it("batalkanTantanganBerjalan tanpa tantangan berjalan mengembalikan 0", () => {
+    expect(repo.batalkanTantanganBerjalan(1)).toBe(0);
+  });
+});

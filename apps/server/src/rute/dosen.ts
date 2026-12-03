@@ -19,7 +19,9 @@ import {
   skemaBuatSesi,
   skemaKunciJoin,
   skemaLoginDosen,
+  skemaTantanganPermintaan,
   type MonitorTokenJawaban,
+  type TantanganAktif,
   type SesiDosen,
 } from "@iot/shared";
 import type { BarisSesi, Repositori } from "../db/repositori.js";
@@ -143,7 +145,7 @@ export interface OpsiRuteDosen {
   jam: () => number;
   statusJoin: StatusJoin;
   /** broker MQTT: memutus perangkat yang dikeluarkan (tugas 3.5) */
-  mqtt: Pick<LayananMqtt, "keluarkanPerangkat">;
+  mqtt: Pick<LayananMqtt, "keluarkanPerangkat" | "mulaiTantangan" | "batalTantangan">;
   /** token MQTT hanya-baca untuk proyektor (tugas 3.5) */
   tokenMonitor: DaftarTokenMonitor;
   /** dipanggil saat sesi berakhir/dihapus: siaran MQTT + putuskan klien sesi itu */
@@ -341,6 +343,28 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
       repo.gantiKode(sesi.id, kodeBaru());
       return keSesiDosen(repo.ambilSesi(sesi.id)!);
+    });
+
+    // --- tantangan (tugas 3.8b, K5) ---
+    dosen.post("/sesi/:id/tantangan", async (req, balas) => {
+      const sesi = sesiDariPath(req, balas);
+      if (!sesi) return balas;
+      const body = parse(skemaTantanganPermintaan, req.body, balas);
+      if (!body) return balas;
+      if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
+      if (body.action === "batal") {
+        if (!opsi.mqtt.batalTantangan(sesi.id)) return balas.status(409).send({ error: "tidak_ada_tantangan" });
+        return balas.status(204).send();
+      }
+      const hasil = opsi.mqtt.mulaiTantangan(sesi.id, {
+        kind: body.kind,
+        target: body.target,
+        durasiS: body.duration_s,
+      });
+      if (!hasil.ok) return balas.status(409).send({ error: hasil.alasan });
+      const t = hasil.tantangan;
+      const jawaban: TantanganAktif = { id: t.id, kind: t.kind, target: t.target, ends_at: t.endsAt };
+      return balas.status(201).send(jawaban);
     });
 
     // --- token monitor untuk proyektor (tugas 3.5) ---

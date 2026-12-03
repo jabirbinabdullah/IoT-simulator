@@ -46,7 +46,7 @@ function appMini(opsi: FastifyServerOptions = {}, sebelumPagar?: (a: FastifyInst
     port: 3000,
     jam: () => 1_764_480_000_000,
     statusJoin: new StatusJoin(),
-    mqtt: { keluarkanPerangkat: () => {} },
+    mqtt: { keluarkanPerangkat: () => {}, mulaiTantangan: () => ({ ok: false, alasan: "tantangan_berjalan" }), batalTantangan: () => false },
     tokenMonitor: new DaftarTokenMonitor(),
     siaranSesiBerakhir: () => {},
   });
@@ -195,7 +195,7 @@ describe("R2: ruteDosen wajib didahului pagar", () => {
         port: 3000,
         jam: () => 0,
         statusJoin: new StatusJoin(),
-        mqtt: { keluarkanPerangkat: () => {} },
+        mqtt: { keluarkanPerangkat: () => {}, mulaiTantangan: () => ({ ok: false, alasan: "tantangan_berjalan" }), batalTantangan: () => false },
         tokenMonitor: new DaftarTokenMonitor(),
         siaranSesiBerakhir: () => {},
       }),

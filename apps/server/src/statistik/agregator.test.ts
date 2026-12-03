@@ -11,6 +11,7 @@ import {
   persentil,
   type OpsiAgregator,
 } from "./agregator.js";
+import { MesinTantangan, type Aksi } from "../aturan/mesin-tantangan.js";
 import { Penghitung } from "./penghitung.js";
 
 const AWAL = 1_764_480_000_000;
@@ -905,5 +906,206 @@ describe("Agregator: timer", () => {
     agregator.mulai();
     vi.advanceTimersByTime(1000);
     expect(siaran(TOPIK_STAT)).toHaveLength(1);
+  });
+});
+
+describe("Agregator 3.8b: tantangan", () => {
+  let mesin: MesinTantangan;
+  let aksiDiterima: Aksi[][];
+  const metrikL3 = () => metrikTerakhir().l3;
+
+  beforeEach(() => {
+    // Susunan seperti broker: kait telemetri ingest -> mesin; aksi mesin -> padaAksi.
+    agregator.berhenti();
+    ingest.berhenti();
+    mesin = new MesinTantangan(() => jam.t);
+    aksiDiterima = [];
+    ingest = new LayananIngest({
+      repo,
+      jam: () => jam.t,
+      penghitung,
+      padaGalat: (g, k) => galat.push({ galat: g, konteks: k }),
+      padaTelemetri: (p, angka) => {
+        mesin.telemetri(p.sesiId, p.perangkatId, angka);
+      },
+    });
+    buatAgregator({ tantangan: mesin, padaAksi: (a) => aksiDiterima.push(a) });
+  });
+
+  const mulai = (kind: "lompat_n" | "langkah_n" | "semua_diam", target: number, durasiS: number, onlineAwal = 2) => {
+    const h = mesin.mulai(SESI, { id: "tant0001", kind, target, durasiMs: durasiS * 1000, onlineAwal });
+    expect(h.ok).toBe(true);
+  };
+  const duaHp = () => {
+    const a = tambah(1);
+    const b = tambah(2);
+    kirimStatus(a);
+    kirimStatus(b);
+    return { a, b };
+  };
+
+  it("tanpa tantangan: challenge null dan rules_fired 0", () => {
+    duaHp();
+    tick();
+    expect(statistikTerakhir().challenge).toBeNull();
+    expect(metrikL3().rules_fired).toBe(0);
+  });
+
+  it("tantangan berjalan: challenge terisi dengan jumlah yang sudah selesai", () => {
+    duaHp();
+    mulai("lompat_n", 10, 30);
+    tick();
+    expect(statistikTerakhir().challenge).toEqual({
+      id: "tant0001",
+      kind: "lompat_n",
+      target: 10,
+      completed: 0,
+      ends_at: AWAL + 30_000,
+    });
+    expect(galat).toHaveLength(0);
+  });
+
+  it("leaderboard tantangan lompat_n menggantikan leaderboard langkah", () => {
+    const { a, b } = duaHp();
+    mulai("lompat_n", 10, 30);
+    jam.t += 2000;
+    kirimTel(a, { jumps: 6, activity: "lompat" });
+    kirimTel(b, { jumps: 4, activity: "lompat" });
+    kirimTel(b, { steps: 8, activity: "jalan" }); // langkah Bima lebih banyak: leaderboard biasa = Bima saja
+    tick();
+    expect(statistikTerakhir().leaderboard).toEqual([
+      { nickname: "Andi", value: 6, rank: 1 },
+      { nickname: "Bima", value: 4, rank: 2 },
+    ]);
+  });
+
+  it("HP yang selesai tampil di atas, challenge.completed naik, dan rules_fired bertambah", () => {
+    const { a, b } = duaHp();
+    mulai("lompat_n", 10, 30);
+    jam.t += 2000;
+    kirimTel(b, { jumps: 6, activity: "lompat" });
+    kirimTel(a, { jumps: 6, activity: "lompat" });
+    jam.t += 2000; // plafon tiap HP sekarang 12
+    kirimTel(b, { jumps: 3, activity: "lompat" }); // 9
+    kirimTel(a, { jumps: 4, activity: "lompat" }); // 10 = target
+    tick();
+    const s = statistikTerakhir();
+    expect(s.challenge!.completed).toBe(1);
+    expect(s.leaderboard).toEqual([
+      { nickname: "Andi", value: 10, rank: 1 },
+      { nickname: "Bima", value: 9, rank: 2 },
+    ]);
+    expect(metrikL3().rules_fired).toBe(1);
+  });
+
+  it("semua_diam memakai leaderboard langkah biasa", () => {
+    const { a, b } = duaHp();
+    mulai("semua_diam", 5, 30);
+    kirimTel(a, { steps: 3, activity: "jalan" });
+    kirimTel(b, { steps: 8, activity: "jalan" });
+    tick();
+    const s = statistikTerakhir();
+    expect(s.challenge).toMatchObject({ kind: "semua_diam", target: 5 });
+    expect(s.leaderboard).toEqual([
+      { nickname: "Bima", value: 8, rank: 1 },
+      { nickname: "Andi", value: 3, rank: 2 },
+    ]);
+  });
+
+  it("waktu habis diperiksa SEBELUM statistik disusun: challenge null di putaran yang sama", () => {
+    const { a } = duaHp();
+    mulai("lompat_n", 10, 5);
+    jam.t += 2000;
+    kirimTel(a, { activity: "jalan", steps: 8 });
+    kirimTel(a, { activity: "lompat", jumps: 3 });
+    jam.t += 3000; // tepat waktu habis
+    tick();
+    expect(statistikTerakhir().challenge).toBeNull();
+    // leaderboard kembali ke langkah biasa
+    expect(statistikTerakhir().leaderboard).toEqual([{ nickname: "Andi", value: 8, rank: 1 }]);
+    expect(aksiDiterima).toHaveLength(1);
+    expect(aksiDiterima[0]![0]).toMatchObject({ jenis: "berakhir", sesiId: SESI, status: "selesai" });
+    expect(metrikL3().rules_fired).toBe(1);
+  });
+
+  it("semua_diam berhasil: padaAksi menerima aksi berakhir dengan success true", () => {
+    const { a, b } = duaHp();
+    mulai("semua_diam", 5, 60);
+    kirimTel(a);
+    kirimTel(b);
+    tick(); // syarat terpenuhi sejak AWAL
+    expect(aksiDiterima).toHaveLength(0);
+    jam.t += 5000;
+    kirimTel(a);
+    kirimTel(b);
+    tick();
+    expect(aksiDiterima).toHaveLength(1);
+    expect(aksiDiterima[0]![0]).toMatchObject({ jenis: "berakhir", status: "selesai", success: true });
+    expect(statistikTerakhir().challenge).toBeNull();
+  });
+
+  it("aksi dari periksa() tidak menimbulkan galat bila padaAksi tidak diberikan", () => {
+    duaHp();
+    buatAgregator({ tantangan: mesin });
+    mulai("lompat_n", 10, 1);
+    jam.t += 1000;
+    expect(() => tick()).not.toThrow();
+    expect(statistikTerakhir().challenge).toBeNull();
+    expect(galat).toHaveLength(0);
+  });
+
+  it("galat di periksa() tidak menghentikan siaran statistik dan metrik; galat dilaporkan", () => {
+    duaHp();
+    vi.spyOn(mesin, "periksa").mockImplementation(() => {
+      throw new Error("mesin rusak");
+    });
+    tick();
+    expect(siaran(TOPIK_STAT)).toHaveLength(1);
+    expect(siaran(TOPIK_METRIK)).toHaveLength(1);
+    expect(galat.map((g) => g.konteks)).toContain("periksa tantangan gagal");
+  });
+
+  it("galat di ringkasan() membuat challenge null dan statistik tetap terbit dengan leaderboard biasa", () => {
+    hpJalan(1, 4);
+    vi.spyOn(mesin, "ringkasan").mockImplementation(() => {
+      throw new Error("ringkasan rusak");
+    });
+    tick();
+    const s = statistikTerakhir();
+    expect(s.challenge).toBeNull();
+    expect(s.leaderboard).toEqual([{ nickname: "Andi", value: 4, rank: 1 }]);
+    expect(galat.map((g) => g.konteks)).toContain("ringkasan tantangan gagal");
+  });
+
+  it("HP virtual tidak tampil di leaderboard tantangan walau progresnya ada di mesin", () => {
+    const hp = tambah(1);
+    const virt = tambah(2, "virtual");
+    kirimStatus(hp);
+    kirimStatus(virt);
+    mulai("lompat_n", 10, 30);
+    jam.t += 2000;
+    kirimTel(hp, { jumps: 2, activity: "lompat" });
+    kirimTel(virt, { jumps: 6, activity: "lompat" });
+    tick();
+    expect(statistikTerakhir().leaderboard).toEqual([{ nickname: "Andi", value: 2, rank: 1 }]);
+  });
+
+  it("HP yang sudah dicabut tidak tampil di leaderboard tantangan", () => {
+    const { a, b } = duaHp();
+    mulai("lompat_n", 10, 30);
+    jam.t += 2000;
+    kirimTel(a, { jumps: 5, activity: "lompat" });
+    kirimTel(b, { jumps: 3, activity: "lompat" });
+    repo.cabutPerangkat(a, jam.t);
+    tick();
+    expect(statistikTerakhir().leaderboard).toEqual([{ nickname: "Bima", value: 3, rank: 1 }]);
+  });
+
+  it("tanpa mesin tantangan: challenge null dan rules_fired 0 seperti sebelumnya", () => {
+    buatAgregator();
+    hpJalan(1, 2);
+    tick();
+    expect(statistikTerakhir().challenge).toBeNull();
+    expect(metrikL3().rules_fired).toBe(0);
   });
 });

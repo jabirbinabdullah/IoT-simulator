@@ -107,6 +107,13 @@ export interface OpsiIngest {
   padaGalat?: (galat: unknown, konteks: string) => void;
   /** penghitung metrik lapisan (3.7a); opsional supaya tes lama tetap sederhana */
   penghitung?: Penghitung;
+  /**
+   * Tugas 3.8b: dipanggil untuk setiap telemetri sah yang BARU (bukan terlambat), dengan angka
+   * SETELAH dipotong K3. Identitas berasal dari koneksi yang lolos autentikasi/ACL, bukan dari
+   * isi pesan. Galat di sini ditelan (dilaporkan lewat padaGalat) dan tidak pernah mengubah
+   * hasil terima (gagal tertutup untuk tantangan, bukan untuk ingest).
+   */
+  padaTelemetri?: (p: IdentitasPerangkat, angka: { langkah: number; lompatan: number }) => void;
 }
 
 export class LayananIngest {
@@ -338,6 +345,13 @@ export class LayananIngest {
       k.lompatanTotal += lompatan;
       k.aktivitasTerakhir = t.activity;
       k.telemetriTerakhir = kini;
+      if (this.opsi.padaTelemetri) {
+        try {
+          this.opsi.padaTelemetri(p, { langkah, lompatan });
+        } catch (galat) {
+          this.opsi.padaGalat?.(galat, "kait telemetri (tantangan) gagal");
+        }
+      }
     }
 
     // K6: latensi = terima − (ts HP + selisih jam), dibatasi 0–60 dtk; null tanpa selisih jam.
