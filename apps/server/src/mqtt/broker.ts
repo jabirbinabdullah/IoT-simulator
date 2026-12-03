@@ -385,10 +385,22 @@ export class LayananMqtt {
     this.tundaPutus(klien);
   }
 
-  /** Publish dari server (tidak melewati ACL). */
+  /**
+   * Publish dari server (tidak melewati ACL).
+   * R1 (review 3.7c): pesan retained SELALU QoS 0. Aedes mengirim retained ke pelanggan baru dengan
+   * QoS yang tersimpan (bukan QoS langganan untuk filter `#`), jadi retained QoS 1 akan membuat
+   * monitor membalas PUBACK lagi dan melemahkan D5.
+   */
   terbitkan(topik: string, isi: unknown, qos: 0 | 1, retain = false, selesai: () => void = () => {}): void {
     this.aedes.publish(
-      { cmd: "publish", topic: topik, payload: Buffer.from(JSON.stringify(isi)), qos, retain, dup: false },
+      {
+        cmd: "publish",
+        topic: topik,
+        payload: Buffer.from(JSON.stringify(isi)),
+        qos: retain ? 0 : qos,
+        retain,
+        dup: false,
+      },
       () => selesai(),
     );
   }
