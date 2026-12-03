@@ -142,11 +142,25 @@ describe("cekSubscribe", () => {
   });
 
   it("monitor hanya boleh kelas/{sesinya}/#", () => {
-    expect(cekSubscribe(monitor, `kelas/${SESI}/#`, 1)).toEqual({ ok: true, qos: 1 });
+    // D5: monitor selalu mendapat QoS 0, walau meminta 1.
+    expect(cekSubscribe(monitor, `kelas/${SESI}/#`, 1)).toEqual({ ok: true, qos: 0 });
     expect(cekSubscribe(monitor, `kelas/${SESI}/#`, 0)).toEqual({ ok: true, qos: 0 });
     for (const f of ["#", "+/#", "$SYS/#", `kelas/${LAIN}/#`, `kelas/${SESI}/siaran`, "kelas/+/#"]) {
       expect(cekSubscribe(monitor, f, 1).ok).toBe(false);
     }
+  });
+
+  it("D5: monitor yang meminta QoS 1 atau 2 tetap diberi QoS 0", () => {
+    for (const q of [0, 1, 2]) {
+      expect(cekSubscribe(monitor, `kelas/${SESI}/#`, q)).toEqual({ ok: true, qos: 0 });
+    }
+  });
+
+  it("D5: aturan QoS perangkat tidak berubah (perintah dan siaran tetap QoS 1 bila diminta, statistik 0)", () => {
+    expect(cekSubscribe(hp(), `kelas/${SESI}/perangkat/${A}/perintah`, 1)).toEqual({ ok: true, qos: 1 });
+    expect(cekSubscribe(hp(), `kelas/${SESI}/siaran`, 1)).toEqual({ ok: true, qos: 1 });
+    expect(cekSubscribe(hp(), `kelas/${SESI}/siaran`, 0)).toEqual({ ok: true, qos: 0 });
+    expect(cekSubscribe(hp(), `kelas/${SESI}/statistik`, 1)).toEqual({ ok: true, qos: 0 });
   });
 
   it("klien yang tidak aktif ditolak", () => {

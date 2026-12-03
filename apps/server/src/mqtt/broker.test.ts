@@ -1626,6 +1626,64 @@ describe("broker: penghitung metrik (3.7a)", () => {
   });
 });
 
+describe("broker: monitor selalu QoS 0 (D5, temuan S1)", () => {
+  /** Klien yang juga mencatat QoS paket yang sampai. */
+  const catatQos = (k: Klien) => {
+    const qos: number[] = [];
+    k.c.on("message", (_t, _p, paket) => qos.push(paket.qos));
+    return qos;
+  };
+
+  // TEMUAN: Aedes mengisi SUBACK dari QoS yang DIMINTA klien, bukan dari QoS yang dikembalikan
+  // authorizeSubscribe (subscribe.js: SubState.granted = sub.qos asli). Langganan sebenarnya QoS 0
+  // (lihat tes di bawah), tetapi SUBACK melaporkan 1. Tes ini mengharapkan SUBACK jujur (0);
+  // `it.fails` = lulus selama perilaku itu belum diperbaiki, dan akan memberi tahu bila sudah.
+  it.fails("SUBACK monitor yang meminta QoS 1 melaporkan QoS 0 (saat ini Aedes melaporkan 1)", async () => {
+    const env = await siapkan();
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    expect(await langganan(mon, `kelas/${SESI}/#`, 1)).toBe(0);
+  });
+
+  it("monitor yang meminta QoS 1 menerima siaran dan perintah QoS 1 sebagai QoS 0", async () => {
+    const env = await siapkan();
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    const qos = catatQos(mon);
+    await langganan(mon, `kelas/${SESI}/#`, 1);
+    env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, type: "uji" }, 1);
+    env.app.mqtt.terbitkan(topikPerintah(A), { v: 1, ts: AWAL, type: "uji" }, 1);
+    await vi_waitFor(() => mon.pesan.length === 2);
+    expect(qos).toEqual([0, 0]);
+  });
+
+  it("perangkat tetap diberi QoS 1 untuk perintah dan siaran bila meminta QoS 1", async () => {
+    const env = await siapkan();
+    const k = await sambungSah(env, A);
+    expect(await langganan(k, topikPerintah(A), 1)).toBe(1);
+    expect(await langganan(k, topikSesi(SESI, "siaran"), 1)).toBe(1);
+  });
+
+  it("S1: monitor tetap tersambung saat 400 pesan QoS 1 diteruskan sekaligus (tanpa PUBACK menguras ember paket)", async () => {
+    const env = await siapkan();
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    await langganan(mon, `kelas/${SESI}/#`, 1);
+    // Jam aplikasi dibekukan: ember paket (300) tidak terisi ulang. Dengan QoS 1, 400 PUBACK
+    // akan memutus monitor; dengan QoS 0 tidak ada paket balasan sama sekali.
+    for (let i = 0; i < 400; i++) {
+      env.app.mqtt.terbitkan(i % 2 === 0 ? topikSesi(SESI, "siaran") : topikPerintah(A), { v: 1, ts: AWAL, i }, 1);
+    }
+    await vi_waitFor(() => mon.pesan.length === 400);
+    expect(mon.tertutup()).toBe(false);
+    expect(mon.c.connected).toBe(true);
+    // Masih berfungsi: ping dijawab dan pesan berikutnya tetap sampai.
+    env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, type: "uji" }, 1);
+    await vi_waitFor(() => mon.pesan.length === 401);
+    expect(mon.tertutup()).toBe(false);
+  });
+});
+
 async function vi_waitFor(kondisi: () => boolean): Promise<void> {
   const { vi } = await import("vitest");
   await vi.waitFor(() => {

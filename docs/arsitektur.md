@@ -265,7 +265,7 @@ Hak akses (diperiksa di hook `authorizePublish` / `authorizeSubscribe` Aedes):
 | Peran | Boleh PUBLISH | Boleh SUBSCRIBE |
 |---|---|---|
 | `perangkat` (HP & virtual) | `…/perangkat/{dirinya}/telemetri`, `…/perangkat/{dirinya}/status` | `…/perangkat/{dirinya}/perintah`, `kelas/{sesinya}/siaran`, `kelas/{sesinya}/statistik` |
-| `monitor` (proyektor) | — (tidak ada) | `kelas/{sesinya}/#` |
+| `monitor` (proyektor) | — (tidak ada) | `kelas/{sesinya}/#` (selalu QoS 0, D5) |
 | `server` (internal, tidak lewat jaringan) | semua | semua |
 
 Pemasangan (tugas 3.5, disetujui lead 02-12-2026), kode di `apps/server/src/mqtt/`:
@@ -431,6 +431,20 @@ flowchart LR
   `n` ≤ window_ms/1000 × 200 Hz; **R4** penghitung memakai urutan "terakhir dipakai" dan sesi yang
   sudah selesai tidak tercatat ulang.
 - Belum ada sampai tugasnya: perangkat virtual (3.9), `challenge` dan `rules_fired` (3.8).
+
+Catatan review keamanan 3.7b (keputusan lead 03-12-2026):
+
+- **T1 (diterima):** pemulihan D6 ikut menjumlahkan baris "terlambat"; kenaikannya tetap dibatasi K3.
+- **T2 (prosedur):** satu orang dengan banyak token bisa memenuhi leaderboard. Penanganan di kelas:
+  dosen mengunci join setelah semua masuk dan mengeluarkan perangkat yang mencurigakan (perangkat
+  yang dicabut otomatis hilang dari statistik).
+- **T3 (diperbaiki di 3.7c):** semua panggilan penghitung, juga di ingest, dibungkus `hitungAman`.
+- Catatan 3.7c (keterbatasan Aedes): SUBACK untuk monitor yang meminta QoS 1 tetap berisi 1, karena
+  Aedes mengisi SUBACK dari permintaan klien sebelum `authorizeSubscribe` dipanggil. Pengiriman
+  sebenarnya QoS 0 (D5 tetap berlaku); tes `it.fails` di broker.test.ts memberi tanda bila Aedes
+  kelak memperbaikinya.
+- **T4 (diterima):** `samples_per_s` masih bisa dibesar-besarkan dalam batas laju pesan; hanya
+  angka tampilan.
 
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang

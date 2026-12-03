@@ -29,7 +29,7 @@ import { PeredamPeristiwa, SELANG_PEREDAM_MS } from "../keamanan/peredam-peristi
 import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
 import { cocokToken } from "../keamanan/token.js";
 import { Agregator } from "../statistik/agregator.js";
-import { Penghitung } from "../statistik/penghitung.js";
+import { hitungAman, Penghitung } from "../statistik/penghitung.js";
 import { cekConnect, cekPublish, cekSubscribe, type KonteksKlien } from "./acl.js";
 import { PenjagaPaketMqtt } from "./penjaga-paket.js";
 
@@ -71,14 +71,6 @@ interface DataTolakAuth {
   alasan: string;
 }
 
-/** R1 (review 3.7a): metrik tidak boleh mengganggu jalur keamanan; galat penghitung ditelan. */
-function hitungAman(fn: () => void): void {
-  try {
-    fn();
-  } catch {
-    // abaikan: kehilangan satu angka metrik lebih baik daripada memutus atau menggantung klien
-  }
-}
 
 const galatAuth = (): Error & { returnCode: 5 } =>
   Object.assign(new Error("tidak berwenang"), { returnCode: 5 as const });

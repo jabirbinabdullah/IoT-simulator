@@ -15,7 +15,7 @@ import { JENDELA_MIN_MS, type Aktivitas } from "@iot/shared";
 import type { BarisJendela, JenisPeristiwa, Repositori, StatusPerangkat } from "../db/repositori.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
 import { PeredamPeristiwa } from "../keamanan/peredam-peristiwa.js";
-import type { Penghitung } from "../statistik/penghitung.js";
+import { hitungAman, type Penghitung } from "../statistik/penghitung.js";
 import { periksaPesan, type JenisMasuk } from "./periksa-pesan.js";
 
 /** K2: ember pesan per perangkat. Normal 0,5 pesan/dtk; store-and-forward ≤ 30 jendela sekaligus. */
@@ -249,7 +249,8 @@ export class LayananIngest {
       }
     }
     this.peredam.lupakan((d) => d.sesiId === sesiId);
-    this.opsi.penghitung?.lupakan(sesiId);
+    const penghitung = this.opsi.penghitung;
+    if (penghitung) hitungAman(() => penghitung.lupakan(sesiId));
     // Hitungan status yang tertunda tidak lagi berguna setelah sesi selesai.
     this.peredamStatus.lupakan((d) => d.sesiId === sesiId);
   }
@@ -262,24 +263,30 @@ export class LayananIngest {
   terima(p: IdentitasPerangkat, jenis: JenisMasuk, payload: Buffer): HasilTerima {
     const kini = this.opsi.jam();
 
-    // T2: ember keras habis → broker memutus koneksi.
+    // T3 (review 3.7b): panggilan penghitung dibungkus hitungAman, supaya galat metrik tidak bisa
+    // menghilangkan flag `putus` atau membuat keadaan seq berubah setengah jalan.
     const penghitung = this.opsi.penghitung;
+    const hitung = (fn: (ph: Penghitung) => void): void => {
+      if (penghitung) hitungAman(() => fn(penghitung));
+    };
+
+    // T2: ember keras habis → broker memutus koneksi.
     if (!this.emberKeras.ambil(p.perangkatId).boleh) {
       this.tolak(p, "tolak_rate", { alasan: "putus" });
-      penghitung?.tolak(p.sesiId, "rate");
+      hitung((ph) => ph.tolak(p.sesiId, "rate"));
       return { ok: false, jenis: "tolak_rate", alasan: "putus", putus: true };
     }
 
     // K2: batas laju dicek SEBELUM JSON.parse, supaya banjir pesan murah ditolak.
     if (!this.emberPesan.ambil(p.perangkatId).boleh) {
       this.tolak(p, "tolak_rate", { alasan: "pesan" });
-      penghitung?.tolak(p.sesiId, "rate");
+      hitung((ph) => ph.tolak(p.sesiId, "rate"));
       return { ok: false, jenis: "tolak_rate", alasan: "pesan" };
     }
 
     const h = periksaPesan(jenis, payload, kini);
     if (!h.ok) {
-      penghitung?.tolak(p.sesiId, "schema");
+      hitung((ph) => ph.tolak(p.sesiId, "schema"));
       this.tolak(p, "tolak_skema", h.path === undefined ? { alasan: h.alasan } : { alasan: h.alasan, path: h.path });
       return { ok: false, jenis: "tolak_skema", alasan: h.alasan };
     }
@@ -308,7 +315,7 @@ export class LayananIngest {
     }
     // 3.7a + R3: sampel dan byte mentah hanya untuk pesan BARU (seq ulangan tidak dihitung lagi);
     // penghitung membatasi n menurut window_ms dan byte mentah ≤ n × 64 (T7).
-    if (!terlambat) penghitung?.telemetri(p.sesiId, t.n, t.bytes_raw, t.window_ms);
+    if (!terlambat) hitung((ph) => ph.telemetri(p.sesiId, t.n, t.bytes_raw, t.window_ms));
 
     // K3 / B10: izin langkah/lompatan bertambah menurut jam server sejak pesan sebelumnya.
     const selang = Math.max(0, kini - k.izinWaktu) / 1000;
