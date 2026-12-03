@@ -40,7 +40,9 @@ afterEach(async () => {
 
 const tokenPerangkat: Record<string, string> = {};
 
-async function siapkan(o: { batasWaktuConnectMs?: number; maksKoneksiMqtt?: number } = {}) {
+async function siapkan(
+  o: { batasWaktuConnectMs?: number; maksKoneksiMqtt?: number; sebelumListen?: (repo: Repositori) => void } = {},
+) {
   const jam = { t: AWAL };
   const db = bukaBasisData(":memory:");
   const repo = buatRepositori(db);
@@ -66,6 +68,7 @@ async function siapkan(o: { batasWaktuConnectMs?: number; maksKoneksiMqtt?: numb
       bergabung_pada: AWAL,
     });
   }
+  o.sebelumListen?.(repo);
   await app.listen({ port: 0, host: "127.0.0.1" });
   const alamat = app.server.address();
   const port = typeof alamat === "object" && alamat ? alamat.port : 0;
@@ -1201,8 +1204,13 @@ describe("broker: ingest telemetri dan status (3.6)", () => {
     await vi_waitFor(() => statusDb(env, A) === "online");
     expect(peristiwa(env.repo, "online")).toHaveLength(1);
     (k.c as unknown as { stream: { destroy(): void } }).stream.destroy();
-    await vi_waitFor(() => statusDb(env, A) === "offline");
+    await vi_waitFor(() => statusDb(env, A) === "offline"); // DB berubah seketika
+    // peristiwa offline diredam 30 dtk (T1); baris sisa ditulis oleh pembersih berkala
+    expect(peristiwa(env.repo, "offline")).toHaveLength(0);
+    env.jam.t += 30_000;
+    env.app.mqtt.bersihkanBerkala();
     expect(peristiwa(env.repo, "offline")).toHaveLength(1);
+    expect(peristiwa(env.repo, "online")).toHaveLength(1);
   });
 
   it("putus mendadak dengan Last Will sah: status offline hanya tercatat sekali", async () => {
@@ -1214,6 +1222,8 @@ describe("broker: ingest telemetri dan status (3.6)", () => {
     (k.c as unknown as { stream: { destroy(): void } }).stream.destroy();
     await vi_waitFor(() => statusDb(env, A) === "offline");
     await tunggu(150);
+    env.jam.t += 30_000;
+    env.app.mqtt.bersihkanBerkala();
     expect(peristiwa(env.repo, "offline")).toHaveLength(1);
   });
 
@@ -1265,6 +1275,8 @@ describe("broker: ingest telemetri dan status (3.6)", () => {
     (k2.c as unknown as { stream: { destroy(): void } }).stream.destroy();
     await vi_waitFor(() => statusDb(env, A) === "offline");
     await tunggu(200);
+    env.jam.t += 30_000;
+    env.app.mqtt.bersihkanBerkala();
     expect(peristiwa(env.repo, "offline")).toHaveLength(1);
     expect(peristiwa(env.repo, "online")).toHaveLength(1);
   });
@@ -1318,6 +1330,106 @@ describe("broker: ingest telemetri dan status (3.6)", () => {
     expect(env.app.mqtt.ingest.panjangAntrean).toBe(0);
     expect(env.app.mqtt.ingest.dibuang).toBe(1);
     await vi_waitFor(() => k.tertutup());
+  });
+});
+
+describe("broker: perbaikan review 3.6", () => {
+  const statusDb = (env: Lingkungan, id: string) => env.repo.ambilPerangkat(id)!.status;
+  const detailPeristiwa = (env: Lingkungan, jenis: string) =>
+    peristiwa(env.repo, jenis).map((e) => JSON.parse(e.detail ?? "null") as unknown);
+
+  it("T2: banjir lebih dari 200 PUBLISH cepat: klien diputus, tercatat tolak_rate 'putus', bukan tolak_acl", async () => {
+    const env = await siapkan();
+    const k = await sambungSah(env, A);
+    for (let i = 0; i < 260; i++) k.c.publish(topikTelemetri(A), "x", { qos: 0 });
+    await vi_waitFor(() => k.tertutup());
+    expect(detailPeristiwa(env, "tolak_rate")).toContainEqual({ alasan: "putus" });
+    expect(peristiwa(env.repo, "tolak_acl")).toHaveLength(0);
+    await vi_waitFor(() => statusDb(env, A) === "offline");
+  });
+
+  it("T2: banjir 41-200 PUBLISH tidak memutus klien (hanya tolak_rate 'pesan')", async () => {
+    const env = await siapkan();
+    const k = await sambungSah(env, A);
+    for (let i = 0; i < 100; i++) k.c.publish(topikTelemetri(A), "x", { qos: 0 });
+    await vi_waitFor(() => peristiwa(env.repo, "tolak_skema").length >= 1);
+    await vi_waitFor(() => peristiwa(env.repo, "tolak_rate").length >= 1);
+    await tunggu(200);
+    expect(k.c.connected).toBe(true);
+    expect(detailPeristiwa(env, "tolak_rate")).toEqual([{ alasan: "pesan" }]);
+  });
+
+  it("T5: koneksi pengganti yang tidak pernah siap: status DB menjadi offline setelah batas waktu connect", async () => {
+    const env = await siapkan({ batasWaktuConnectMs: 600 });
+    const k1 = await sambungSah(env, A);
+    await vi_waitFor(() => statusDb(env, A) === "online");
+    // Koneksi kedua lolos autentikasi, tetapi sesi diakhiri sebelum clientReady → ditutup tanpa pernah siap.
+    const aedes = env.app.mqtt.aedes;
+    const asli = aedes.authenticate;
+    aedes.authenticate = ((c: { id: string }, u: unknown, p: unknown, cb: (e: Error | null, ok?: boolean) => void) =>
+      (asli as unknown as (...a: unknown[]) => void).call(aedes, c, u, p, (e: Error | null, ok?: boolean) => {
+        if (!e && ok) env.repo.akhiriSesi(SESI, AWAL + 1);
+        cb(e, ok);
+      })) as unknown as typeof aedes.authenticate;
+    await sambung(env, { clientId: A });
+    await vi_waitFor(() => k1.tertutup());
+    await vi_waitFor(() => statusDb(env, A) === "offline");
+    expect(env.app.mqtt.jumlahKlien).toBe(0);
+  });
+
+  it("T5: takeover sukses tetap online, tanpa offline, bahkan setelah batas waktu connect lewat", async () => {
+    const env = await siapkan({ batasWaktuConnectMs: 300 });
+    const k1 = await sambungSah(env, A);
+    await vi_waitFor(() => statusDb(env, A) === "online");
+    const k2 = await sambungSah(env, A);
+    await vi_waitFor(() => k1.tertutup());
+    await tunggu(800);
+    expect(k2.c.connected).toBe(true);
+    expect(statusDb(env, A)).toBe("online");
+    env.jam.t += 60_000;
+    env.app.mqtt.bersihkanBerkala();
+    expect(peristiwa(env.repo, "offline")).toHaveLength(0);
+  });
+
+  it("T6: server baru dengan perangkat 'online' sisa proses lama: setelah ready semuanya offline", async () => {
+    const env = await siapkan({
+      sebelumListen: (repo) => {
+        repo.perbaruiStatusPerangkat(A, "online", AWAL);
+        repo.perbaruiStatusPerangkat(B, "latar", AWAL);
+      },
+    });
+    expect(statusDb(env, A)).toBe("offline");
+    expect(statusDb(env, B)).toBe("offline");
+  });
+
+  it("T6: akhiri sesi meng-offline-kan perangkat yang tidak ada di memori ingest", async () => {
+    const env = await siapkan();
+    const call = await dosen(env);
+    env.repo.perbaruiStatusPerangkat(B, "online", AWAL); // tidak pernah tersambung ke broker ini
+    expect(env.app.mqtt.ingest.ambilKeadaan(B)).toBeUndefined();
+    expect((await call("POST", `/api/dosen/sesi/${SESI}/akhiri`)).statusCode).toBe(200);
+    expect(statusDb(env, B)).toBe("offline");
+  });
+
+  it("T9: ingest.terima melempar galat: klien tidak diputus, monitor tidak menerima pesan itu, broker tetap berjalan", async () => {
+    const env = await siapkan();
+    const t = await tokenMonitor(env);
+    const mon = await sambung(env, { clientId: t.monitor_id, password: t.token });
+    expect(await langganan(mon, `kelas/${SESI}/#`)).toBe(1);
+    const k = await sambungSah(env, A);
+    const spy = vi.spyOn(env.app.mqtt.ingest, "terima").mockImplementation(() => {
+      throw new Error("galat tak terduga");
+    });
+    k.c.publish(topikTelemetri(A), telemetriSah(0), { qos: 0 });
+    await vi_waitFor(() => spy.mock.calls.length === 1);
+    await tunggu(150);
+    expect(mon.pesan).toHaveLength(0);
+    expect(k.c.connected).toBe(true);
+    expect(k.tertutup()).toBe(false);
+    spy.mockRestore();
+    k.c.publish(topikTelemetri(A), telemetriSah(1), { qos: 0 });
+    await vi_waitFor(() => mon.pesan.length === 1);
+    expect(JSON.parse(mon.pesan[0]!.isi)).toMatchObject({ seq: 1 });
   });
 });
 

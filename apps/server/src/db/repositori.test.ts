@@ -347,6 +347,47 @@ describe("repositori: simpanBatch (ingest 3.6)", () => {
   });
 });
 
+describe("repositori: offlinkanSesi dan offlinkanSemua (review 3.6, T6)", () => {
+  const status = (id: string) => repo.ambilPerangkat(id)!.status;
+  beforeEach(() => {
+    siapkan();
+    buatSesiSelesai("sesi0002", "XYZ234", "Lain", 5000);
+    repo.tambahPerangkat(perangkatBaru({ id: "perang0002", nama_panggilan: "Siti" }));
+    repo.tambahPerangkat(perangkatBaru({ id: "perang0003", sesi_id: "sesi0002", nama_panggilan: "Joko" }));
+    for (const id of ["perang0001", "perang0002", "perang0003"]) repo.perbaruiStatusPerangkat(id, "online", 3000);
+    repo.perbaruiStatusPerangkat("perang0002", "latar", 3000);
+  });
+
+  it("offlinkanSesi mengubah online dan latar di sesi itu menjadi offline, sesi lain tidak tersentuh", () => {
+    expect(repo.offlinkanSesi("sesi0001", 9000)).toBe(2);
+    expect(status("perang0001")).toBe("offline");
+    expect(status("perang0002")).toBe("offline");
+    expect(status("perang0003")).toBe("online");
+  });
+
+  it("offlinkanSesi memanggil ulang tidak mengubah apa pun (0) dan tidak menimpa terakhir_terlihat yang ada", () => {
+    repo.offlinkanSesi("sesi0001", 9000);
+    expect(repo.ambilPerangkat("perang0001")!.terakhir_terlihat).toBe(3000);
+    expect(repo.offlinkanSesi("sesi0001", 9999)).toBe(0);
+  });
+
+  it("offlinkanSesi mengisi terakhir_terlihat bila masih null", () => {
+    db.prepare("UPDATE perangkat SET terakhir_terlihat = NULL WHERE id = 'perang0001'").run();
+    repo.offlinkanSesi("sesi0001", 9000);
+    expect(repo.ambilPerangkat("perang0001")!.terakhir_terlihat).toBe(9000);
+  });
+
+  it("offlinkanSesi untuk sesi yang tidak ada mengembalikan 0", () => {
+    expect(repo.offlinkanSesi("tidakada", 1)).toBe(0);
+  });
+
+  it("offlinkanSemua mengubah semua perangkat online/latar di semua sesi menjadi offline", () => {
+    expect(repo.offlinkanSemua()).toBe(3);
+    for (const id of ["perang0001", "perang0002", "perang0003"]) expect(status(id)).toBe("offline");
+    expect(repo.offlinkanSemua()).toBe(0);
+  });
+});
+
 describe("repositori: peristiwa", () => {
   beforeEach(siapkan);
 

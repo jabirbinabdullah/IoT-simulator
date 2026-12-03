@@ -19,6 +19,16 @@ import { periksaPesan, type JenisMasuk } from "./periksa-pesan.js";
 
 /** K2: ember pesan per perangkat. Normal 0,5 pesan/dtk; store-and-forward ≤ 30 jendela sekaligus. */
 export const BATAS_PESAN_PERANGKAT = { kapasitas: 40, isiPerDetik: 2 };
+/**
+ * Ember KERAS per perangkat (review 3.6, T2): bila habis, koneksi diputus. HP asli tidak pernah
+ * mendekati angka ini; ember ini menghentikan banjir paket yang tetap memakan CPU broker
+ * meskipun isinya dibuang.
+ */
+export const BATAS_KERAS_PERANGKAT = { kapasitas: 200, isiPerDetik: 10 };
+/** Celah seq lebih besar dari ini dianggap reset, bukan pesan hilang (review 3.6, T3). */
+export const CELAH_SEQ_MAKS = 1000;
+/** Peristiwa status online/latar/offline paling banyak 1 baris per 30 dtk per perangkat (review 3.6, T1). */
+export const SELANG_PERISTIWA_STATUS_MS = 30_000;
 /** K3 / B10: batas langkah dan lompatan menurut jam server (kapasitas ±1 menit). */
 export const BATAS_LANGKAH = { kapasitas: 240, isiPerDetik: 4 };
 export const BATAS_LOMPATAN = { kapasitas: 180, isiPerDetik: 3 };
@@ -36,7 +46,8 @@ export interface IdentitasPerangkat {
 
 export type HasilTerima =
   | { ok: true }
-  | { ok: false; jenis: "tolak_skema" | "tolak_rate"; alasan: string };
+  /** putus = true: broker wajib memutus koneksi (ember keras habis, T2) */
+  | { ok: false; jenis: "tolak_skema" | "tolak_rate"; alasan: string; putus?: true };
 
 /** Keadaan satu perangkat di memori (dibaca statistik/metrik di tugas 3.7). */
 export interface KeadaanPerangkat {
@@ -80,7 +91,9 @@ export interface OpsiIngest {
 export class LayananIngest {
   private readonly keadaan = new Map<string, KeadaanPerangkat>();
   private readonly emberPesan: EmberToken;
+  private readonly emberKeras: EmberToken;
   private readonly peredam: PeredamPeristiwa<DataTolak>;
+  private readonly peredamStatus: PeredamPeristiwa<{ sesiId: string; perangkatId: string; status: StatusPerangkat }>;
   private antrean: BarisJendela[] = [];
   private terlihat = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
@@ -89,6 +102,14 @@ export class LayananIngest {
 
   constructor(private readonly opsi: OpsiIngest) {
     this.emberPesan = new EmberToken({ ...BATAS_PESAN_PERANGKAT, jam: opsi.jam, maksKunci: 5000 });
+    this.emberKeras = new EmberToken({ ...BATAS_KERAS_PERANGKAT, jam: opsi.jam, maksKunci: 5000 });
+    // T1: status di DB tetap diperbarui seketika; hanya BARIS PERISTIWA-nya yang diredam.
+    // Baris sisa (dari bersihkan) memakai status terakhir + hitungan `berulang`.
+    this.peredamStatus = new PeredamPeristiwa({
+      jam: opsi.jam,
+      selangMs: SELANG_PERISTIWA_STATUS_MS,
+      catat: (d, berulang) => this.catatPeristiwa(d.sesiId, d.perangkatId, d.status, berulang > 0 ? { berulang } : null),
+    });
     this.peredam = new PeredamPeristiwa<DataTolak>({
       jam: opsi.jam,
       catat: (d, berulang) =>
@@ -114,7 +135,9 @@ export class LayananIngest {
   /** Pembersih berkala (tiap menit, dipanggil broker). */
   bersihkan(): void {
     this.emberPesan.bersihkan();
+    this.emberKeras.bersihkan();
     this.peredam.bersihkan();
+    this.peredamStatus.bersihkan();
   }
 
   /** Keadaan perangkat (untuk statistik 3.7 dan tes). */
@@ -154,6 +177,7 @@ export class LayananIngest {
   lupakanPerangkat(perangkatId: string): void {
     this.keadaan.delete(perangkatId);
     this.emberPesan.lupakan(perangkatId);
+    this.emberKeras.lupakan(perangkatId);
   }
 
   /**
@@ -176,8 +200,19 @@ export class LayananIngest {
       if (masihAda) this.ubahStatus({ sesiId, perangkatId: id }, k, "offline");
       this.keadaan.delete(id);
       this.emberPesan.lupakan(id);
+      this.emberKeras.lupakan(id);
+    }
+    // T6: perangkat yang tidak ada di memori (mis. setelah server restart) juga jadi offline.
+    if (masihAda) {
+      try {
+        this.opsi.repo.offlinkanSesi(sesiId, this.opsi.jam());
+      } catch (galat) {
+        this.opsi.padaGalat?.(galat, "offline-kan perangkat sesi gagal");
+      }
     }
     this.peredam.lupakan((d) => d.sesiId === sesiId);
+    // Hitungan status yang tertunda tidak lagi berguna setelah sesi selesai.
+    this.peredamStatus.lupakan((d) => d.sesiId === sesiId);
   }
 
   // -------------------------------------------------------------------------
@@ -187,6 +222,12 @@ export class LayananIngest {
   /** Terima satu pesan yang sudah lolos ACL. Sinkron; ok=false berarti pesan dibuang. */
   terima(p: IdentitasPerangkat, jenis: JenisMasuk, payload: Buffer): HasilTerima {
     const kini = this.opsi.jam();
+
+    // T2: ember keras habis → broker memutus koneksi.
+    if (!this.emberKeras.ambil(p.perangkatId).boleh) {
+      this.tolak(p, "tolak_rate", { alasan: "putus" });
+      return { ok: false, jenis: "tolak_rate", alasan: "putus", putus: true };
+    }
 
     // K2: batas laju dicek SEBELUM JSON.parse, supaya banjir pesan murah ditolak.
     if (!this.emberPesan.ambil(p.perangkatId).boleh) {
@@ -212,7 +253,9 @@ export class LayananIngest {
     // K4: celah seq = hilang; seq mundur/ganda = terlambat (disimpan, tidak masuk total).
     let terlambat = false;
     if (k.seqMaks === null || t.seq > k.seqMaks) {
-      if (k.seqMaks !== null) k.hilang += t.seq - k.seqMaks - 1;
+      // T3: celah sangat besar dianggap reset, supaya seq palsu tidak merusak angka "hilang".
+      const celah = k.seqMaks === null ? 0 : t.seq - k.seqMaks - 1;
+      if (celah <= CELAH_SEQ_MAKS) k.hilang += celah;
       k.seqMaks = t.seq;
     } else {
       terlambat = true;
@@ -323,7 +366,7 @@ export class LayananIngest {
     const kini = this.opsi.jam();
     try {
       if (this.opsi.repo.perbaruiStatusPerangkat(p.perangkatId, status, kini)) {
-        this.catatPeristiwa(p.sesiId, p.perangkatId, status, null);
+        this.peredamStatus.lapor(p.perangkatId, { sesiId: p.sesiId, perangkatId: p.perangkatId, status });
       }
     } catch (galat) {
       this.opsi.padaGalat?.(galat, "perbarui status perangkat gagal");

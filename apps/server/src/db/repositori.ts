@@ -164,6 +164,10 @@ export function buatRepositori(db: BasisData) {
       // Perangkat yang sudah dicabut tidak boleh tampak "online" lagi (MUST-DO review 3.2).
       "UPDATE perangkat SET status = ?, terakhir_terlihat = ? WHERE id = ? AND dicabut_pada IS NULL",
     ),
+    offlinkanSesi: db.prepare<[number, string]>(
+      "UPDATE perangkat SET status = 'offline', terakhir_terlihat = COALESCE(terakhir_terlihat, ?) WHERE sesi_id = ? AND status <> 'offline'",
+    ),
+    offlinkanSemua: db.prepare<[]>("UPDATE perangkat SET status = 'offline' WHERE status <> 'offline'"),
     perbaruiTerakhirTerlihat: db.prepare<[number, string]>(
       "UPDATE perangkat SET terakhir_terlihat = ? WHERE id = ? AND dicabut_pada IS NULL",
     ),
@@ -292,6 +296,13 @@ export function buatRepositori(db: BasisData) {
       s.kerangkaDipakai.get(sesiId, kerangkaNama(nama)) !== undefined,
     perbaruiStatusPerangkat: (id: string, status: StatusPerangkat, waktu: number): boolean =>
       s.perbaruiStatusPerangkat.run(status, waktu, id).changes === 1,
+    /**
+     * Semua perangkat sesi ini menjadi offline (sesi berakhir; review 3.6, T6). Juga perangkat
+     * yang tidak dikenal di memori, mis. setelah server restart. Hasil: jumlah baris diubah.
+     */
+    offlinkanSesi: (sesiId: string, waktu: number): number => s.offlinkanSesi.run(waktu, sesiId).changes,
+    /** Saat server menyala belum ada koneksi MQTT, jadi tidak ada perangkat yang online (T6). */
+    offlinkanSemua: (): number => s.offlinkanSemua.run().changes,
     perbaruiTerakhirTerlihat: (id: string, waktu: number): boolean =>
       s.perbaruiTerakhirTerlihat.run(waktu, id).changes === 1,
     /** Cabut token (dikeluarkan dosen). true hanya pada pencabutan pertama. */

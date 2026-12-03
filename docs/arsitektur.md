@@ -346,6 +346,37 @@ flowchart TD
 - Total langkah/lompatan disimpan di memori; bila server restart di tengah kuliah, total kembali
   ke 0 (catatan untuk 3.7).
 
+Perbaikan review keamanan 3.6 (disetujui lead 03-12-2026):
+
+- **T1:** status di DB tetap diperbarui seketika, tetapi **baris peristiwa** status
+  (`online`/`latar`/`offline`) paling banyak 1 per 30 detik per perangkat, dengan `berulang`.
+- **T2:** selain ember biasa, ada **ember keras** per perangkat (200, +10/detik). Bila habis,
+  koneksi diputus dan dicatat `tolak_rate {alasan: putus}`. Di bawah batas itu K1/K2 tetap
+  berlaku (pesan dibuang, koneksi tetap).
+- **T3:** celah `seq` > 1000 dianggap reset, tidak dihitung sebagai pesan hilang.
+- **T5:** koneksi yang digantikan tidak langsung membuat `offline`; bila koneksi pengganti tidak
+  siap dalam batas waktu CONNECT (10 detik), status menjadi `offline`.
+- **T6:** saat server menyala semua perangkat diset `offline`; saat sesi berakhir semua perangkat
+  sesi itu diset `offline` lewat SQL (juga yang tidak dikenal di memori).
+- **T9:** galat tak terduga di ingest = gagal tertutup (pesan tidak diteruskan, dicatat ke log).
+- Catatan (temuan tester): bila perangkat berganti status < 30 detik sebelum sesi berakhir, baris
+  peristiwa `offline`-nya saat sesi berakhir bisa tidak tertulis (diredam lalu dilupakan). Status
+  di DB tetap benar; peristiwa `sesi_berakhir` sudah menandai akhir semua perangkat.
+
+Keputusan dan catatan untuk tugas berikutnya (disetujui lead 03-12-2026):
+
+- **T4 (3.7):** total langkah, leaderboard, dan progres tantangan **hanya** dihitung dari keadaan
+  server (`ingest`) dan disiarkan lewat `statistik`. Telemetri mentah yang diteruskan ke
+  proyektor hanya untuk visual, tidak pernah dijumlahkan di dashboard.
+- **T7 (3.7):** latensi kelas memakai median dan membuang outlier per perangkat
+  (`clock_offset_ms` bisa diatur HP); `bytes_raw` dibatasi terhadap `n` (mis. ≤ n × 64).
+- **T8 (3.8):** progres tantangan memakai ember sendiri yang **mulai dari 0** saat tantangan
+  dimulai (mis. 3 lompatan/detik tanpa ledakan awal); izin awal ingest (240/180) tidak boleh
+  dipakai untuk menyelesaikan tantangan dalam satu pesan.
+- **T10 (3.9):** perangkat virtual yang terbit lewat `aedes.publish` harus lewat
+  `ingest.terima` dan payload-nya didaftarkan ke daftar "lolos ingest"; `authorizeForward`
+  tidak boleh dilonggarkan.
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.

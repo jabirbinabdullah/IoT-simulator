@@ -92,6 +92,7 @@ export class LayananMqtt {
   /** tolak_auth: paling banyak 1× per menit per "perangkat:alasan", sisanya dihitung (S2, R-B, R-3) */
   private readonly peredamAuth: PeredamPeristiwa<DataTolakAuth>;
   private readonly maksKoneksi: number;
+  private readonly batasWaktuConnectMs: number;
   private log: FastifyInstance["log"] | null = null;
   private readonly timer = new Set<NodeJS.Timeout>();
   private readonly emberIp: EmberToken;
@@ -102,6 +103,7 @@ export class LayananMqtt {
   constructor(private readonly opsi: OpsiMqtt) {
     this.jedaPutusMs = opsi.jedaPutusMs ?? JEDA_PUTUS_MS;
     this.maksKoneksi = opsi.maksKoneksi ?? MAKS_KONEKSI;
+    this.batasWaktuConnectMs = opsi.batasWaktuConnectMs ?? BATAS_WAKTU_CONNECT_MS;
     this.peredamAuth = new PeredamPeristiwa<DataTolakAuth>({
       jam: opsi.jam,
       // `berulang` = percobaan yang diredam sejak baris sebelumnya (review ulang 3.5 R-B).
@@ -117,7 +119,7 @@ export class LayananMqtt {
     this.wss = new WebSocketServer({ noServer: true, maxPayload: MAKS_PAYLOAD_WS });
     this.aedes = new Aedes({
       keepaliveLimit: 120,
-      connectTimeout: opsi.batasWaktuConnectMs ?? BATAS_WAKTU_CONNECT_MS,
+      connectTimeout: this.batasWaktuConnectMs,
       preConnect: (client, packet, selesai) => {
         const alasan = cekConnect({
           clientId: packet.clientId,
@@ -161,8 +163,15 @@ export class LayananMqtt {
           paket.payload = payload;
           const t = uraiTopik(paket.topic);
           if (t && (t.jenis === "telemetri" || t.jenis === "status")) {
-            const h = this.ingest.terima({ sesiId: ktx.sesiId, perangkatId: ktx.perangkatId }, t.jenis, payload);
-            if (h.ok) this.lolosIngest.add(payload);
+            try {
+              const h = this.ingest.terima({ sesiId: ktx.sesiId, perangkatId: ktx.perangkatId }, t.jenis, payload);
+              if (h.ok) this.lolosIngest.add(payload);
+              // T2: ember keras habis → putus (galat di hook ini membuat Aedes menutup klien).
+              else if (h.putus) return selesai(new Error("banjir pesan"));
+            } catch (galat) {
+              // T9: galat tak terduga = gagal tertutup: pesan tidak diteruskan, broker tetap hidup.
+              this.log?.error({ err: galat }, "galat ingest");
+            }
           }
           return selesai(null);
         }
@@ -217,11 +226,19 @@ export class LayananMqtt {
       const aktif = this.klienAktif.get(client.id);
       if (aktif === client) this.klienAktif.delete(client.id);
       else if (aktif !== undefined) return; // ID ini sudah dipegang koneksi lain yang hidup
-      // Koneksi yang digantikan tidak mengubah status. Koneksi baru yang putus sebelum
-      // clientReady (aktif === undefined) tetap membuat status offline.
-      if (this.digantikan.has(client)) return;
       const ktx = this.konteks.get(client);
-      if (ktx?.peran === "perangkat") this.ingest.koneksiPutus({ sesiId: ktx.sesiId, perangkatId: ktx.perangkatId });
+      if (ktx?.peran !== "perangkat") return;
+      const id = { sesiId: ktx.sesiId, perangkatId: ktx.perangkatId };
+      if (this.digantikan.has(client)) {
+        // Koneksi yang digantikan tidak langsung membuat offline (tanpa kedipan palsu). Tetapi
+        // bila koneksi pengganti tidak siap dalam batas waktu CONNECT, status jadi offline (T5).
+        this.tunda(() => {
+          if (!this.klienAktif.has(client.id)) this.ingest.koneksiPutus(id);
+        }, this.batasWaktuConnectMs);
+        return;
+      }
+      // Koneksi baru yang putus sebelum clientReady (aktif === undefined) juga membuat offline.
+      this.ingest.koneksiPutus(id);
     });
     // Galat koneksi (paket rusak, ditolak ACL, dll.) sudah ditangani Aedes dengan menutup
     // koneksi. Didengarkan supaya tidak menjadi galat tak tertangani.
@@ -242,6 +259,8 @@ export class LayananMqtt {
       this.tanganiUpgrade(req, soket, kepala),
     );
     app.addHook("onReady", async () => {
+      // T6: saat menyala belum ada koneksi MQTT; status "online" sisa proses lama (crash) dibuang.
+      this.opsi.repo.offlinkanSemua();
       await this.aedes.listen();
       this.ingest.mulai();
       const pembersih = setInterval(() => this.bersihkanBerkala(), 60_000);
@@ -412,10 +431,17 @@ export class LayananMqtt {
 
   private tundaPutus(klien: Client[]): void {
     if (klien.length === 0) return;
-    const t = setTimeout(() => {
-      this.timer.delete(t);
+    this.tunda(() => {
       for (const c of klien) c.close();
     }, this.jedaPutusMs);
+  }
+
+  /** setTimeout yang dicatat, supaya dibatalkan saat server ditutup. */
+  private tunda(fn: () => void, ms: number): void {
+    const t = setTimeout(() => {
+      this.timer.delete(t);
+      fn();
+    }, ms);
     t.unref();
     this.timer.add(t);
   }

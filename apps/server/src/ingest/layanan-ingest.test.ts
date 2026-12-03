@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bukaBasisData, type BasisData } from "../db/basisdata.js";
 import { buatRepositori, type Repositori } from "../db/repositori.js";
 import {
+  BATAS_KERAS_PERANGKAT,
   BATAS_LANGKAH,
   BATAS_LOMPATAN,
   BATAS_PESAN_PERANGKAT,
+  CELAH_SEQ_MAKS,
+  SELANG_PERISTIWA_STATUS_MS,
   LATENSI_MAKS_MS,
   LayananIngest,
   MAKS_ANTREAN,
@@ -294,24 +297,65 @@ describe("ingest K5: status perangkat ditentukan server", () => {
     expect(repo.ambilPerangkat(A.perangkatId)!.terakhir_terlihat).toBe(AWAL);
   });
 
-  it("status latar, offline dari pesan hanya mencatat peristiwa saat berubah", () => {
+  it("status latar, offline dari pesan: DB berubah seketika, peristiwa diredam lalu ditulis sekali (status terakhir) setelah selang", () => {
     ingest.koneksiBaru(A);
     ingest.terima(A, "status", status("latar"));
-    ingest.terima(A, "status", status("latar"));
+    ingest.terima(A, "status", status("latar")); // tidak berubah → tidak dihitung
     expect(statusDb(A.perangkatId)).toBe("latar");
-    expect(peristiwa("latar")).toHaveLength(1);
     ingest.terima(A, "status", status("offline"));
     ingest.terima(A, "status", status("offline"));
     expect(statusDb(A.perangkatId)).toBe("offline");
-    expect(peristiwa("offline")).toHaveLength(1);
+    // dalam selang 30 dtk hanya baris pertama (online) yang tercatat
     expect(peristiwa("online")).toHaveLength(1);
+    expect(peristiwa("latar")).toHaveLength(0);
+    expect(peristiwa("offline")).toHaveLength(0);
+    jam.t += SELANG_PERISTIWA_STATUS_MS;
+    ingest.bersihkan();
+    expect(peristiwa("offline")).toHaveLength(1); // tepat sekali
+    expect(detail("offline")).toEqual([{ berulang: 2 }]);
+    expect(peristiwa("latar")).toHaveLength(0);
+    ingest.bersihkan();
+    expect(peristiwa("offline")).toHaveLength(1);
   });
 
-  it("koneksiPutus mengubah ke offline; perangkat yang tidak dikenal diabaikan", () => {
+  it("koneksiPutus mengubah ke offline seketika; peristiwanya tertulis sekali setelah selang; perangkat tak dikenal diabaikan", () => {
     ingest.koneksiBaru(A);
     ingest.koneksiPutus(A);
     expect(statusDb(A.perangkatId)).toBe("offline");
     expect(() => ingest.koneksiPutus(B)).not.toThrow();
+    jam.t += SELANG_PERISTIWA_STATUS_MS;
+    ingest.bersihkan();
+    expect(peristiwa("offline")).toHaveLength(1);
+    expect(peristiwa("online")).toHaveLength(1);
+  });
+
+  it("T1: banjir online/latar bergantian: 1 baris langsung, DB selalu status terbaru, lalu 1 baris sisa dengan 'berulang'", () => {
+    ingest.koneksiBaru(A);
+    for (let i = 0; i < 10; i++) {
+      ingest.terima(A, "status", status("latar"));
+      expect(statusDb(A.perangkatId)).toBe("latar");
+      ingest.terima(A, "status", status("online"));
+      expect(statusDb(A.perangkatId)).toBe("online");
+    }
+    expect(repo.peristiwaTerbaru(SESI, 500).filter((e) => ["online", "latar", "offline"].includes(e.jenis))).toHaveLength(1);
+    jam.t += SELANG_PERISTIWA_STATUS_MS - 1;
+    ingest.bersihkan(); // belum cukup lama
+    expect(repo.peristiwaTerbaru(SESI, 500).filter((e) => e.jenis !== "gabung")).toHaveLength(1);
+    jam.t += 1;
+    ingest.bersihkan();
+    const baris = repo.peristiwaTerbaru(SESI, 500).filter((e) => ["online", "latar", "offline"].includes(e.jenis));
+    expect(baris).toHaveLength(2);
+    // baris sisa membawa status TERAKHIR dan jumlah perubahan yang diredam (20)
+    expect(baris[0]!.jenis).toBe("online");
+    expect(JSON.parse(baris[0]!.detail!)).toEqual({ berulang: 20 });
+  });
+
+  it("T1: perangkat berbeda diredam terpisah; setelah selang, perubahan berikutnya langsung tercatat", () => {
+    ingest.koneksiBaru(A);
+    ingest.koneksiBaru(B);
+    expect(peristiwa("online")).toHaveLength(2);
+    jam.t += SELANG_PERISTIWA_STATUS_MS;
+    ingest.koneksiPutus(A);
     expect(peristiwa("offline")).toHaveLength(1);
   });
 
@@ -469,9 +513,24 @@ describe("ingest: selesaiSesi", () => {
     expect(jendelaDb(A.perangkatId)).toHaveLength(1);
     expect(jendelaDb(B.perangkatId)).toHaveLength(1);
     expect(statusDb(A.perangkatId)).toBe("offline");
-    expect(peristiwa("offline")).toHaveLength(1);
     expect(ingest.ambilKeadaan(A.perangkatId)).toBeUndefined();
     expect(ingest.ambilKeadaan(B.perangkatId)).toBeUndefined();
+  });
+
+  it("sesi aktif: peristiwa offline tercatat tepat sekali bila selang status sudah lewat", () => {
+    ingest.koneksiBaru(A);
+    jam.t += SELANG_PERISTIWA_STATUS_MS;
+    ingest.selesaiSesi(SESI);
+    expect(statusDb(A.perangkatId)).toBe("offline");
+    expect(peristiwa("offline")).toHaveLength(1);
+  });
+
+  it("T6: perangkat 'online' di DB yang tidak ada di memori (mis. server restart) ikut menjadi offline", () => {
+    repo.perbaruiStatusPerangkat(B.perangkatId, "online", AWAL);
+    repo.perbaruiStatusPerangkat(X.perangkatId, "online", AWAL);
+    ingest.selesaiSesi(SESI);
+    expect(statusDb(B.perangkatId)).toBe("offline");
+    expect(statusDb(X.perangkatId)).toBe("online"); // sesi lain tidak tersentuh
   });
 
   it("sesi sudah dihapus: baris sesi itu dibuang (dihitung), baris sesi lain tetap ditulis tanpa galat", () => {
@@ -502,5 +561,60 @@ describe("ingest: selesaiSesi", () => {
     expect([...ingest.keadaanSesi(SESI)].map(([id]) => id).sort()).toEqual([A.perangkatId, B.perangkatId]);
     expect([...ingest.keadaanSesi(SESI2)].map(([id]) => id)).toEqual([X.perangkatId]);
     expect([...ingest.keadaanSesi("tidakada")]).toEqual([]);
+  });
+});
+
+describe("ingest T2: ember keras memutus koneksi", () => {
+  it("200 pesan pertama tidak memicu putus; pesan ke-201 membuat putus=true dan tercatat tolak_rate 'putus'", () => {
+    expect(BATAS_KERAS_PERANGKAT).toEqual({ kapasitas: 200, isiPerDetik: 10 });
+    for (let i = 0; i < 200; i++) {
+      const h = ingest.terima(A, "telemetri", Buffer.from("x"));
+      expect(h.ok).toBe(false);
+      expect("putus" in h && h.putus, `pesan ${i}`).toBeFalsy();
+    }
+    const h = ingest.terima(A, "telemetri", Buffer.from("x"));
+    expect(h).toEqual({ ok: false, jenis: "tolak_rate", alasan: "putus", putus: true });
+    expect(detail("tolak_rate")).toContainEqual({ alasan: "putus" });
+    expect(detail("tolak_rate")).toContainEqual({ alasan: "pesan" });
+  });
+
+  it("ember keras pulih 10 pesan per detik dan terpisah per perangkat", () => {
+    for (let i = 0; i < 201; i++) ingest.terima(A, "telemetri", Buffer.from("x"));
+    expect(ingest.terima(B, "telemetri", tel()).ok).toBe(true);
+    jam.t += 1000;
+    const h = ingest.terima(A, "telemetri", Buffer.from("x"));
+    expect("putus" in h && h.putus).toBeFalsy();
+  });
+
+  it("lupakanPerangkat mengosongkan ember keras", () => {
+    for (let i = 0; i < 201; i++) ingest.terima(A, "telemetri", Buffer.from("x"));
+    ingest.lupakanPerangkat(A.perangkatId);
+    const h = ingest.terima(A, "telemetri", tel());
+    expect(h.ok).toBe(true);
+  });
+});
+
+describe("ingest T3: celah seq sangat besar dianggap reset", () => {
+  it("celah tepat 1000 dihitung hilang; celah 1001 tidak", () => {
+    expect(CELAH_SEQ_MAKS).toBe(1000);
+    ingest.koneksiBaru(A);
+    ingest.terima(A, "telemetri", tel({ seq: 0 }));
+    ingest.terima(A, "telemetri", tel({ seq: 1001 })); // celah 1000
+    expect(ingest.ambilKeadaan(A.perangkatId)!.hilang).toBe(1000);
+    ingest.terima(A, "telemetri", tel({ seq: 1001 + 1002 })); // celah 1001
+    const k = ingest.ambilKeadaan(A.perangkatId)!;
+    expect(k.hilang).toBe(1000);
+    expect(k.seqMaks).toBe(2003);
+  });
+
+  it("seq raksasa tidak merusak hitungan hilang, dan pelacakan lanjut dari seq baru", () => {
+    ingest.koneksiBaru(A);
+    ingest.terima(A, "telemetri", tel({ seq: 3 }));
+    ingest.terima(A, "telemetri", tel({ seq: 2_000_000_000 }));
+    expect(ingest.ambilKeadaan(A.perangkatId)!.hilang).toBe(0);
+    ingest.terima(A, "telemetri", tel({ seq: 2_000_000_002 }));
+    const k = ingest.ambilKeadaan(A.perangkatId)!;
+    expect(k.hilang).toBe(1);
+    expect(k.seqMaks).toBe(2_000_000_002);
   });
 });
