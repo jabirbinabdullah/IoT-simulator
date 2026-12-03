@@ -833,6 +833,69 @@ describe("ingest R2: galat penghitung setelah batch berhasil", () => {
   });
 });
 
+describe("ingest T3 (3.7c): galat penghitung tidak mengubah hasil ingest", () => {
+  const buatRusak = (): Penghitung => {
+    const ph = new Penghitung();
+    for (const nama of ["tolak", "telemetri", "lupakan"] as const) {
+      (ph as unknown as Record<string, () => never>)[nama] = () => {
+        throw new Error(`penghitung ${nama} rusak`);
+      };
+    }
+    return ph;
+  };
+  beforeEach(() => {
+    ingest.berhenti();
+    ingest = new LayananIngest({
+      repo,
+      jam: () => jam.t,
+      penghitung: buatRusak(),
+      padaGalat: (g, k) => galat.push({ galat: g, konteks: k }),
+    });
+  });
+
+  it("ember keras habis: tetap mengembalikan putus=true walau penghitung melempar", () => {
+    for (let i = 0; i < 200; i++) ingest.terima(A, "telemetri", Buffer.from("x"));
+    let h: ReturnType<LayananIngest["terima"]> | undefined;
+    expect(() => {
+      h = ingest.terima(A, "telemetri", Buffer.from("x"));
+    }).not.toThrow();
+    expect(h).toEqual({ ok: false, jenis: "tolak_rate", alasan: "putus", putus: true });
+    expect(detail("tolak_rate")).toContainEqual({ alasan: "putus" });
+  });
+
+  it("tolak rate (pesan) dan tolak skema tetap dikembalikan dengan benar", () => {
+    expect(ingest.terima(A, "telemetri", Buffer.from("{}"))).toMatchObject({ ok: false, jenis: "tolak_skema" });
+    expect(peristiwa("tolak_skema")).toHaveLength(1);
+    for (let i = 0; i < 40; i++) ingest.terima(B, "telemetri", tel());
+    expect(ingest.terima(B, "telemetri", tel())).toEqual({ ok: false, jenis: "tolak_rate", alasan: "pesan" });
+  });
+
+  it("telemetri sah tetap ok, dan hitungan seq/hilang/terlambat tetap benar", () => {
+    ingest.koneksiBaru(A);
+    expect(ingest.terima(A, "telemetri", tel({ seq: 0 })).ok).toBe(true);
+    jam.t += 5 * JENDELA_MIN_MS;
+    expect(ingest.terima(A, "telemetri", tel({ seq: 4 })).ok).toBe(true); // 3 hilang (1,2,3)
+    expect(ingest.ambilKeadaan(A.perangkatId)).toMatchObject({ seqMaks: 4, hilang: 3, terlambat: 0 });
+    expect(ingest.terima(A, "telemetri", tel({ seq: 2 })).ok).toBe(true); // datang terlambat
+    const k = ingest.ambilKeadaan(A.perangkatId)!;
+    expect(k.seqMaks).toBe(4);
+    expect(k.hilang).toBe(3); // hitungan hilang tidak dikurangi oleh pesan terlambat
+    expect(k.terlambat).toBe(1);
+    ingest.flush();
+    expect(jendelaDb(A.perangkatId)).toHaveLength(3);
+    expect(galat).toHaveLength(0);
+  });
+
+  it("selesaiSesi tetap selesai: antrean ditulis, perangkat offline, keadaan dilupakan", () => {
+    ingest.koneksiBaru(A);
+    ingest.terima(A, "telemetri", tel());
+    expect(() => ingest.selesaiSesi(SESI)).not.toThrow();
+    expect(jendelaDb(A.perangkatId)).toHaveLength(1);
+    expect(statusDb(A.perangkatId)).toBe("offline");
+    expect(ingest.ambilKeadaan(A.perangkatId)).toBeUndefined();
+  });
+});
+
 describe("ingest 3.7b: diterima dan latensiRiwayat", () => {
   beforeEach(() => {
     ingest.terima(A, "status", status("online", { clock_offset_ms: 0 }));

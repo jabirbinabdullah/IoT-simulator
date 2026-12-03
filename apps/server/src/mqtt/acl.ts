@@ -74,15 +74,19 @@ export type HasilCekLangganan = { ok: true; qos: 0 | 1 } | { ok: false; alasan: 
 /**
  * Bolehkah klien berlangganan filter ini? Hanya string yang PERSIS sama dengan topik
  * miliknya; filter lain yang berisi + atau #, $SYS, atau sesi lain ditolak (B8).
- * QoS yang diberikan tidak lebih tinggi dari aturan topiknya.
+ * QoS yang diberikan tidak lebih tinggi dari aturan topiknya; monitor selalu QoS 0 (D5).
  */
 export function cekSubscribe(ktx: KonteksKlien, filter: string, qosDiminta: number): HasilCekLangganan {
   if (!ktx.aktif) return { ok: false, alasan: "tidak_aktif" };
   const qos = (maks: 0 | 1): 0 | 1 => (qosDiminta >= 1 ? maks : 0);
 
   if (ktx.peran === "monitor") {
+    // D5 (3.7c, temuan S1 review ulang 3.6): monitor SELALU QoS 0. Dengan QoS 1, setiap pesan
+    // status/perintah/siaran yang diteruskan dibalas PUBACK oleh monitor; saat ratusan HP sambung
+    // ulang bersamaan, PUBACK itu menguras ember paket per koneksi (U3) dan proyektor terputus.
+    // Proyektor tidak butuh jaminan kirim: angka baru datang tiap detik.
     return filter === filterSemuaTopikSesi(ktx.sesiId)
-      ? { ok: true, qos: qos(1) }
+      ? { ok: true, qos: 0 }
       : { ok: false, alasan: "filter_tidak_boleh" };
   }
 

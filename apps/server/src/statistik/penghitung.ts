@@ -61,6 +61,19 @@ const baru = (): Hitungan => ({
   ditolak: { acl: 0, schema: 0, rate: 0 },
 });
 
+/**
+ * R1 + T3 (review 3.7a/3.7b): metrik tidak boleh mengganggu jalur keamanan (broker dan ingest);
+ * galat penghitung ditelan. Kehilangan satu angka metrik lebih baik daripada memutus, menggantung,
+ * atau gagal memutus klien.
+ */
+export function hitungAman(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // abaikan
+  }
+}
+
 /** Median sederhana; 0 untuk daftar kosong. */
 export function median(nilai: readonly number[]): number {
   if (nilai.length === 0) return 0;
