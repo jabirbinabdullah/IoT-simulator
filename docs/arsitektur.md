@@ -449,6 +449,65 @@ Catatan review keamanan 3.7b (keputusan lead 03-12-2026):
 - **T4 (diterima):** `samples_per_s` masih bisa dibesar-besarkan dalam batas laju pesan; hanya
   angka tampilan.
 
+### Tantangan, perintah, keluarkan massal, ganti nama (tugas 3.8, disetujui lead 03-12-2026, K1–K14)
+
+```mermaid
+flowchart LR
+  DP["Panel dosen"] -->|"POST …/tantangan"| MT
+  HP["HP: telemetri"] --> ING["ingest (K3 dipotong)"]
+  ING -->|"telemetri baru, HP asli<br/>(dibungkus aman)"| MT["Mesin tantangan<br/>aturan/mesin-tantangan.ts"]
+  MT -->|"plafon T8: ≤ 3 lompatan / 4 langkah per dtk<br/>sejak titik mulai, dari 0"| PR["progres per HP (memori)"]
+  PR -->|"progres ≥ target"| A1["perintah tantangan_selesai {rank}"]
+  AGR["Agregator tiap 1 dtk"] -->|"periksa: semua_diam + waktu habis"| MT
+  MT -->|"selesai / batal"| A2["siaran tantangan_selesai"]
+  MT --> AGR
+  AGR -->|"challenge, leaderboard, rules_fired"| ST["statistik / metrik"]
+  MT -->|"hanya saat HP selesai dan saat berakhir"| DB[("tantangan, hasil_tantangan")]
+```
+
+Pembagian kerja: **3.8a** mesin tantangan (modul murni, tanpa MQTT/DB) · **3.8b** penyambungan
+(ingest, Agregator, broker, DB, `POST …/tantangan`) · **3.8c** `POST …/perintah` · **3.8d**
+keluarkan massal + ganti nama.
+
+- **K1 (T8):** progres tiap HP paling banyak 3 lompatan/detik (`lompat_n`) atau 4 langkah/detik
+  (`langkah_n`) sejak **titik mulai** HP itu, mulai dari 0. Titik mulai = maks(mulai tantangan,
+  telemetri pertama HP itu selama tantangan − 2 dtk). Kelebihan **dibuang**, tidak ditabung. Jadi
+  izin awal ingest (240/180) tidak bisa menyelesaikan tantangan dalam satu pesan, juga oleh HP
+  yang baru join di tengah tantangan. Angka yang masuk mesin adalah angka setelah dipotong K3,
+  hanya dari telemetri baru (bukan "terlambat"). Paling cepat 10 lompatan tercapai ± 3,4 dtk.
+- **K2 (D2):** leaderboard selama tantangan individu = HP yang selesai menurut urutan selesai
+  (1, 2, 3, …), lalu sisanya menurut progres (nilai sama → peringkat sama). Nilai = progres
+  (paling tinggi = target). Peringkat dihitung ulang dari posisi, jadi HP yang dikeluarkan tidak
+  meninggalkan celah. `semua_diam` memakai leaderboard biasa (total langkah).
+- **K3:** setelah tantangan berakhir, `challenge` langsung `null` dan leaderboard kembali ke total
+  langkah; proyektor menampilkan hasil akhir dari statistik terakhir yang diterimanya.
+- **K4:** `semua_diam` berhasil bila ≥ 90 % HP online (D1) berstatus diam (D3) selama `target` detik
+  berturut-turut (dicek tiap 1 dtk), dengan minimal 1 HP online. Waktu habis → `success: false`.
+  `completed` untuk `semua_diam` selalu 0.
+- **K5:** satu tantangan per sesi: `409 tantangan_berjalan` / `409 tidak_ada_tantangan`.
+- **K6:** progres hanya di memori; DB ditulis saat HP selesai dan saat tantangan berakhir (satu
+  transaksi). Restart server atau sesi berakhir → tantangan berjalan menjadi `batal`.
+- **K7:** `rules_fired` = total aturan yang terpicu sejak sesi mulai (HP selesai, `semua_diam`
+  tercapai, waktu habis), seperti D4.
+- **K8:** di 3.8 hanya HP asli yang ikut dihitung; perangkat virtual diputuskan di 3.9.
+- **K9:** perintah `to: "semua"`: `getar`/`warna` dikirim per HP (QoS 1 ke tiap HP aktif); `pesan`
+  dikirim sebagai **siaran `pengumuman`** (satu pesan) — contoh *unicast vs broadcast*.
+- **K10 (B5):** ember per tujuan 1/detik + ember per sesi 30/menit → `429` + `Retry-After`.
+  `tantangan_selesai` dari server tidak dibatasi (paling banyak 1 per HP per tantangan).
+- **K11:** `POST /api/dosen/sesi/{id}/keluarkan-massal {device_ids}` (≤ 100 ID, semua milik sesi
+  `{id}`; yang sudah dikeluarkan dilewati) → `{removed, skipped}`. Cabut + peristiwa dalam satu
+  transaksi, lalu diputus. Pilihan "join antara jam X–Y" disusun panel menjadi daftar ID.
+- **K12:** `PATCH /api/dosen/perangkat/{id} {nickname}`: skema `namaPanggilan` + saringan kata
+  kasar + kerangka unik (`400 nama_tidak_pantas`, `409 nama_dipakai` tanpa akhiran otomatis,
+  `409 sudah_dikeluarkan`), lalu perintah baru `nama_diganti {nickname}` ke HP itu.
+- **K13:** ganti nama tidak dicatat sebagai peristiwa (tanpa migrasi). Peristiwa `perintah` hanya
+  menyimpan `{type, to: semua|satu, jumlah}`, tanpa isi teks.
+- **K14:** pekerjaan memakai branch di folder repo utama (bukan worktree terpisah), seperti 3.6–3.7.
+- Asumsi yang disetujui: `POST tantangan mulai` → `201 {id, kind, target, ends_at}`, `batal` →
+  `204`; perintah → `200 {sent}`; perintah ke HP offline tetap dikirim (QoS 1 tanpa sesi
+  tersimpan, jadi bisa hilang); galat mesin tantangan tidak pernah mengganggu ingest (gagal
+  tertutup, seperti `hitungAman`).
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.
