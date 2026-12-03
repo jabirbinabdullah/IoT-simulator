@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { JENDELA_MIN_MS } from "@iot/shared";
 import { bukaBasisData, type BasisData } from "../db/basisdata.js";
 import { buatRepositori, type Repositori } from "../db/repositori.js";
 import {
@@ -249,7 +250,10 @@ describe("ingest K3: pemotongan langkah dan lompatan menurut jam server", () => 
 describe("ingest K4: pesan hilang dan terlambat", () => {
   it("celah seq dihitung hilang", () => {
     ingest.koneksiBaru(A);
-    for (const seq of [0, 1, 5]) ingest.terima(A, "telemetri", tel({ seq }));
+    ingest.terima(A, "telemetri", tel({ seq: 0 }));
+    ingest.terima(A, "telemetri", tel({ seq: 1 }));
+    jam.t += 1500; // U1: celah 3 hanya masuk akal bila waktu sungguhan sudah berlalu
+    ingest.terima(A, "telemetri", tel({ seq: 5 }));
     const k = ingest.ambilKeadaan(A.perangkatId)!;
     expect(k.hilang).toBe(3);
     expect(k.seqMaks).toBe(5);
@@ -259,6 +263,7 @@ describe("ingest K4: pesan hilang dan terlambat", () => {
   it("pesan terlambat atau ganda disimpan tetapi tidak menambah total", () => {
     ingest.koneksiBaru(A);
     ingest.terima(A, "telemetri", tel({ seq: 0, activity: "jalan", steps: 3 }));
+    jam.t += 1500; // U1: celah 4 butuh waktu berlalu menurut jam server
     ingest.terima(A, "telemetri", tel({ seq: 5, activity: "jalan", steps: 3 }));
     expect(ingest.terima(A, "telemetri", tel({ seq: 3, activity: "jalan", steps: 3 })).ok).toBe(true);
     expect(ingest.terima(A, "telemetri", tel({ seq: 5, activity: "jalan", steps: 3 })).ok).toBe(true);
@@ -599,8 +604,10 @@ describe("ingest T3: celah seq sangat besar dianggap reset", () => {
     expect(CELAH_SEQ_MAKS).toBe(1000);
     ingest.koneksiBaru(A);
     ingest.terima(A, "telemetri", tel({ seq: 0 }));
+    jam.t += 1001 * JENDELA_MIN_MS; // U1: waktu cukup untuk 1000 jendela terlewat
     ingest.terima(A, "telemetri", tel({ seq: 1001 })); // celah 1000
     expect(ingest.ambilKeadaan(A.perangkatId)!.hilang).toBe(1000);
+    jam.t += 1100 * JENDELA_MIN_MS; // waktu lebih dari cukup, tetapi celah 1001 melewati batas mutlak
     ingest.terima(A, "telemetri", tel({ seq: 1001 + 1002 })); // celah 1001
     const k = ingest.ambilKeadaan(A.perangkatId)!;
     expect(k.hilang).toBe(1000);
@@ -616,5 +623,69 @@ describe("ingest T3: celah seq sangat besar dianggap reset", () => {
     const k = ingest.ambilKeadaan(A.perangkatId)!;
     expect(k.hilang).toBe(1);
     expect(k.seqMaks).toBe(2_000_000_002);
+  });
+});
+
+describe("ingest U1: celah seq dibatasi oleh waktu sungguhan (jam server)", () => {
+  it("serangan: seq lompat 1000 tiap pesan dengan laju wajar tidak menggelembungkan 'hilang'", () => {
+    ingest.koneksiBaru(A);
+    let seq = 0;
+    for (let i = 0; i < 30; i++) {
+      ingest.terima(A, "telemetri", tel({ seq }));
+      seq += 1001; // celah tepat 1000 pada pesan berikutnya
+      jam.t += 2000; // satu jendela 2 detik: paling banyak 5 jendela boleh terlewat
+    }
+    const k = ingest.ambilKeadaan(A.perangkatId)!;
+    expect(k.hilang).toBe(0);
+    expect(k.seqMaks).toBe(29 * 1001); // pelacakan tetap lanjut dari seq baru
+  });
+
+  it("kehilangan sungguhan (jendela 2000 ms, 10 detik berlalu) tetap dihitung", () => {
+    ingest.koneksiBaru(A);
+    ingest.terima(A, "telemetri", tel({ seq: 0, window_ms: 2000 }));
+    jam.t += 10_000;
+    ingest.terima(A, "telemetri", tel({ seq: 5, window_ms: 2000 })); // seq 1-4 hilang
+    expect(ingest.ambilKeadaan(A.perangkatId)!.hilang).toBe(4);
+  });
+
+  it("batas: celah sama dengan jatah dihitung, celah jatah+1 dianggap reset", () => {
+    ingest.koneksiBaru(A);
+    ingest.terima(A, "telemetri", tel({ seq: 0 }));
+    jam.t += 1500; // jatah = floor(1500/500) + 1 = 4
+    ingest.terima(A, "telemetri", tel({ seq: 5 })); // celah 4 = jatah
+    expect(ingest.ambilKeadaan(A.perangkatId)!.hilang).toBe(4);
+    jam.t += 1500; // jatah 4 lagi
+    ingest.terima(A, "telemetri", tel({ seq: 11 })); // celah 5 = jatah+1
+    const k = ingest.ambilKeadaan(A.perangkatId)!;
+    expect(k.hilang).toBe(4);
+    expect(k.seqMaks).toBe(11);
+  });
+
+  it("telemetri pertama sejak koneksi baru: jatah hanya 1 (celah 2 pada pesan kedua di detik yang sama tidak dihitung)", () => {
+    ingest.koneksiBaru(A);
+    ingest.terima(A, "telemetri", tel({ seq: 0 }));
+    ingest.terima(A, "telemetri", tel({ seq: 2 })); // celah 1 = jatah (selang 0 → 1)
+    expect(ingest.ambilKeadaan(A.perangkatId)!.hilang).toBe(1);
+    ingest.terima(A, "telemetri", tel({ seq: 5 })); // celah 2 > jatah 1
+    expect(ingest.ambilKeadaan(A.perangkatId)!.hilang).toBe(1);
+  });
+});
+
+describe("ingest U2: lupakanPerangkat membuang hitungan status yang tertunda", () => {
+  it("tidak ada baris sisa untuk perangkat yang dilupakan; sisa perangkat lain tetap ditulis", () => {
+    ingest.koneksiBaru(A);
+    ingest.koneksiBaru(B);
+    ingest.terima(A, "status", status("latar")); // diredam
+    ingest.terima(B, "status", status("latar")); // diredam
+    ingest.lupakanPerangkat(A.perangkatId);
+    jam.t += SELANG_PERISTIWA_STATUS_MS;
+    ingest.bersihkan();
+    const baris = repo.peristiwaTerbaru(SESI, 500).filter((e) => ["online", "latar", "offline"].includes(e.jenis));
+    const milikA = baris.filter((e) => e.perangkat_id === A.perangkatId);
+    const milikB = baris.filter((e) => e.perangkat_id === B.perangkatId);
+    expect(milikA).toHaveLength(1); // hanya "online" awal
+    expect(milikA[0]!.jenis).toBe("online");
+    expect(milikB).toHaveLength(2); // "online" awal + sisa
+    expect(milikB.some((e) => e.jenis === "latar" && JSON.parse(e.detail!).berulang === 1)).toBe(true);
   });
 });

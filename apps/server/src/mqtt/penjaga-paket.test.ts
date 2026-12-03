@@ -2,7 +2,13 @@
  * Tes unit penjaga ukuran paket MQTT (review 3.5, T1). Tanpa jaringan: hanya Transform.
  */
 import { describe, expect, it } from "vitest";
-import { GalatPaketTerlaluBesar, MAKS_PAKET_MQTT, PenjagaPaketMqtt } from "./penjaga-paket.js";
+import {
+  BATAS_PAKET_KONEKSI,
+  GalatBanjirPaket,
+  GalatPaketTerlaluBesar,
+  MAKS_PAKET_MQTT,
+  PenjagaPaketMqtt,
+} from "./penjaga-paket.js";
 
 /** Varint panjang sisa MQTT. */
 function varint(n: number): Buffer {
@@ -153,5 +159,76 @@ describe("penjaga paket MQTT: paket rusak atau terlalu besar", () => {
     const baik = paket(0x30, Buffer.from("ok"));
     const { galat } = await jalankanAsinkron([baik, Buffer.from([0x30, 0xff, 0xff, 0x7f])]);
     expect(galat).toBeInstanceOf(GalatPaketTerlaluBesar);
+  });
+});
+
+describe("penjaga paket MQTT: ember paket per koneksi (U3)", () => {
+  const PING = Buffer.from([0xc0, 0x00]);
+
+  /** Penjaga dengan jam palsu; kembalikan jumlah paket yang lolos dan galat. */
+  function buat(opsi: { kapasitas?: number; isiPerDetik?: number } = {}) {
+    const jam = { t: 1_000_000 };
+    const p = new PenjagaPaketMqtt(undefined, { jam: () => jam.t, ...opsi });
+    const keluar: Buffer[] = [];
+    const hasil: { galat: Error | null } = { galat: null };
+    p.on("data", (d: Buffer) => keluar.push(d));
+    p.on("error", (e) => {
+      hasil.galat = e;
+    });
+    const kirim = async (b: Buffer) => {
+      if (!p.destroyed) p.write(b);
+      await new Promise<void>((s) => setImmediate(s));
+    };
+    return { jam, p, hasil, kirim, jumlahByte: () => Buffer.concat(keluar).length };
+  }
+
+  it("batas bawaan 300 paket, isi ulang 20 per detik", () => {
+    expect(BATAS_PAKET_KONEKSI).toEqual({ kapasitas: 300, isiPerDetik: 20 });
+  });
+
+  it("300 paket pada detik yang sama lolos; paket ke-301 menimbulkan GalatBanjirPaket", async () => {
+    const { hasil, kirim, jumlahByte } = buat();
+    for (let i = 0; i < 300; i++) await kirim(PING);
+    expect(hasil.galat).toBeNull();
+    expect(jumlahByte()).toBe(600);
+    await kirim(PING);
+    expect(hasil.galat).toBeInstanceOf(GalatBanjirPaket);
+    expect(jumlahByte()).toBe(600); // paket ke-301 tidak diteruskan
+  });
+
+  it("ember terisi lagi menurut waktu: 1 detik = 20 paket lagi, paket ke-21 ditolak", async () => {
+    const { jam, hasil, kirim } = buat();
+    for (let i = 0; i < 300; i++) await kirim(PING);
+    jam.t += 1000;
+    for (let i = 0; i < 20; i++) await kirim(PING);
+    expect(hasil.galat).toBeNull();
+    await kirim(PING);
+    expect(hasil.galat).toBeInstanceOf(GalatBanjirPaket);
+  });
+
+  it("banjir PINGREQ saja (paket 2 byte) tetap dihitung", async () => {
+    const { hasil, kirim } = buat({ kapasitas: 5 });
+    await kirim(Buffer.concat(Array.from({ length: 6 }, () => PING))); // 6 paket dalam satu potongan
+    expect(hasil.galat).toBeInstanceOf(GalatBanjirPaket);
+  });
+
+  it("paket yang terpecah di beberapa potongan dihitung satu kali saja", async () => {
+    const { hasil, kirim, jumlahByte } = buat({ kapasitas: 2 });
+    const b = paket(0x30, Buffer.alloc(300, 1));
+    for (const c of perPotongan(b, 7)) await kirim(c); // puluhan potongan, 1 paket
+    await kirim(PING); // paket ke-2
+    expect(hasil.galat).toBeNull();
+    expect(jumlahByte()).toBe(b.length + 2);
+    await kirim(PING); // paket ke-3 melebihi kapasitas 2
+    expect(hasil.galat).toBeInstanceOf(GalatBanjirPaket);
+  });
+
+  it("jam mundur tidak merusak ember (tidak menambah izin)", async () => {
+    const { jam, hasil, kirim } = buat({ kapasitas: 2 });
+    await kirim(PING);
+    await kirim(PING);
+    jam.t -= 60_000;
+    await kirim(PING);
+    expect(hasil.galat).toBeInstanceOf(GalatBanjirPaket);
   });
 });

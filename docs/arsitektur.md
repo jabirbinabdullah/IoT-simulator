@@ -363,6 +363,30 @@ Perbaikan review keamanan 3.6 (disetujui lead 03-12-2026):
   peristiwa `offline`-nya saat sesi berakhir bisa tidak tertulis (diredam lalu dilupakan). Status
   di DB tetap benar; peristiwa `sesi_berakhir` sudah menandai akhir semua perangkat.
 
+Perbaikan review keamanan ulang 3.6 (disetujui lead 03-12-2026):
+
+```mermaid
+flowchart LR
+  WS["WebSocket /mqtt"] --> PP{"penjaga paket per koneksi:<br/>≤ 2 KB, ember 300 paket +20/dtk (U3)"}
+  PP -->|habis / terlalu besar| X["putus"]
+  PP -->|ok, semua jenis paket| AE["Aedes"]
+  AE -->|PUBLISH| AP["authorizePublish:<br/>ingest.terima, selesai 1× (U4)"]
+  AP --> SEQ{"celah seq ≤ floor(selang / 500 ms) + 1<br/>dan ≤ 1000? (U1)"}
+  SEQ -->|ya| H["hilang += celah"]
+  SEQ -->|tidak| RS["dianggap reset"]
+```
+
+- **U1:** celah `seq` hanya dihitung "hilang" bila masuk akal menurut jam server: sejak telemetri
+  sah terakhir paling banyak `floor(selang / JENDELA_MIN_MS) + 1` jendela (JENDELA_MIN_MS = 500),
+  dan tetap paling banyak 1000 (T3). Celah lebih besar = reset. Tanpa ini, HP nakal yang melompat
+  tepat 1000 tiap pesan bisa menaikkan "hilang" ±2000/detik. Di 3.7, persentase hilang per
+  perangkat dibatasi 0–100 % dan nilai kelas memakai median.
+- **U2:** `lupakanPerangkat` juga membuang hitungan peristiwa status yang tertunda milik perangkat itu.
+- **U3:** penjaga paket menghitung **semua** paket MQTT per koneksi (termasuk SUBSCRIBE dan
+  PINGREQ yang tidak lewat ember ingest): kapasitas 300, isi ulang 20/detik. Habis → koneksi diputus.
+- **U4:** di `authorizePublish`, `selesai` dipanggil tepat satu kali di luar `try`. Log
+  "galat ingest" paling banyak 1× per menit, dengan hitungan `berulang`.
+
 Keputusan dan catatan untuk tugas berikutnya (disetujui lead 03-12-2026):
 
 - **T4 (3.7):** total langkah, leaderboard, dan progres tantangan **hanya** dihitung dari keadaan
@@ -373,6 +397,8 @@ Keputusan dan catatan untuk tugas berikutnya (disetujui lead 03-12-2026):
 - **T8 (3.8):** progres tantangan memakai ember sendiri yang **mulai dari 0** saat tantangan
   dimulai (mis. 3 lompatan/detik tanpa ledakan awal); izin awal ingest (240/180) tidak boleh
   dipakai untuk menyelesaikan tantangan dalam satu pesan.
+- **Status online (3.7):** jumlah perangkat online dihitung dari kolom `perangkat.status`
+  (diperbarui seketika), **bukan** dari daftar peristiwa (yang diredam 30 detik, T1).
 - **T10 (3.9):** perangkat virtual yang terbit lewat `aedes.publish` harus lewat
   `ingest.terima` dan payload-nya didaftarkan ke daftar "lolos ingest"; `authorizeForward`
   tidak boleh dilonggarkan.
