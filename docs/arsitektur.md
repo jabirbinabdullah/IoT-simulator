@@ -403,6 +403,35 @@ Keputusan dan catatan untuk tugas berikutnya (disetujui lead 03-12-2026):
   `ingest.terima` dan payload-nya didaftarkan ke daftar "lolos ingest"; `authorizeForward`
   tidak boleh dilonggarkan.
 
+### Statistik dan metrik (tugas 3.7, disetujui lead 03-12-2026, D1–D6), kode di `apps/server/src/statistik/`
+
+```mermaid
+flowchart LR
+  ING["ingest: keadaan per HP<br/>(total, aktivitas, hilang, latensi 20 terakhir)"] --> AGR
+  DB[("perangkat.status")] -->|D1: hanya 'online'| AGR
+  CNT["Penghitung per sesi (3.7a)<br/>pesan/byte masuk-keluar, ditolak,<br/>sampel, baris DB, waktu proses"] --> AGR
+  AGR["Agregator tiap 1 dtk<br/>per sesi aktif"] -->|zod| ST["kelas/{sesi}/statistik<br/>QoS 0, retained"]
+  AGR -->|zod| MT["kelas/{sesi}/metrik<br/>QoS 0, retained"]
+```
+
+- **D1:** `online.hp` = perangkat berstatus `online` di DB (bukan `latar`), belum dicabut.
+- **D2:** leaderboard = total langkah, 5 teratas, nilai 0 tidak ditampilkan; nilai sama → peringkat
+  sama (1, 1, 3). Saat tantangan berjalan (3.8) memakai angka tantangan.
+- **D3:** `activities` hanya menghitung HP `online` dengan telemetri ≤ 10 detik terakhir.
+- **D4:** `rejected` dan `late` adalah total sejak sesi mulai; angka lain per detik (dibagi lama
+  selang sebenarnya).
+- **D5 (3.7c):** langganan monitor dipaksa QoS 0, supaya balasan PUBACK tidak menguras ember paket
+  U3 saat banyak HP sambung ulang (temuan S1).
+- **D6:** saat server menyala, total langkah/lompatan per HP sesi aktif dipulihkan dari jumlah di
+  tabel jendela (bisa sedikit lebih besar karena pesan "terlambat" ikut terjumlah).
+- **T7:** latensi kelas p50/p95 dihitung dari median 20 latensi terakhir per HP; persentase hilang
+  per HP dibatasi 0–100 %, nilai kelas = median.
+- Perbaikan review 3.7a: **R1** galat penghitung tidak pernah mengganggu terima/tolak pesan;
+  **R2** baris DB dihitung di luar blok simpan; **R3** sampel hanya dihitung untuk pesan baru dan
+  `n` ≤ window_ms/1000 × 200 Hz; **R4** penghitung memakai urutan "terakhir dipakai" dan sesi yang
+  sudah selesai tidak tercatat ulang.
+- Belum ada sampai tugasnya: perangkat virtual (3.9), `challenge` dan `rules_fired` (3.8).
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.

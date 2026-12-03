@@ -694,3 +694,136 @@ describe("repositori: hitungPerangkatAktif dan kerangkaDipakai (tugas 3.4)", () 
     expect(repo.kerangkaDipakai("sesi0001", "x' OR '1'='1")).toBe(false);
   });
 });
+
+describe("repositori: pertanyaan statistik (3.7b)", () => {
+  const tambah = (id: string, nama: string, jenis: "hp" | "virtual" = "hp", sesi = "sesi0001") =>
+    repo.tambahPerangkat(perangkatBaru({ id, nama_panggilan: nama, jenis, sesi_id: sesi }));
+  beforeEach(() => repo.buatSesi(sesiBaru()));
+
+  describe("daftarSesiAktif", () => {
+    it("kosong bila tidak ada sesi", () => {
+      db.prepare("DELETE FROM sesi").run();
+      expect(repo.daftarSesiAktif()).toEqual([]);
+    });
+
+    it("hanya mengembalikan sesi berstatus aktif", () => {
+      buatSesiSelesai("sesi0002", "XYZ234", "Lama", 10);
+      expect(repo.daftarSesiAktif().map((s) => s.id)).toEqual(["sesi0001"]);
+      repo.akhiriSesi("sesi0001", 5000);
+      expect(repo.daftarSesiAktif()).toEqual([]);
+    });
+  });
+
+  describe("hitungOnline", () => {
+    it("sesi tanpa perangkat: 0", () => {
+      expect(repo.hitungOnline("sesi0001", "hp")).toBe(0);
+      expect(repo.hitungOnline("tidakada", "virtual")).toBe(0);
+    });
+
+    it("hanya status online yang dihitung; latar dan offline tidak", () => {
+      tambah("hp000001", "Aaa");
+      tambah("hp000002", "Bbb");
+      tambah("hp000003", "Ccc");
+      repo.perbaruiStatusPerangkat("hp000001", "online", 1);
+      repo.perbaruiStatusPerangkat("hp000002", "latar", 1);
+      // hp000003 tetap offline (bawaan)
+      expect(repo.hitungOnline("sesi0001", "hp")).toBe(1);
+    });
+
+    it("perangkat yang dicabut tidak dihitung walau statusnya online", () => {
+      tambah("hp000001", "Aaa");
+      tambah("hp000002", "Bbb");
+      repo.perbaruiStatusPerangkat("hp000001", "online", 1);
+      repo.perbaruiStatusPerangkat("hp000002", "online", 1);
+      expect(repo.hitungOnline("sesi0001", "hp")).toBe(2);
+      repo.cabutPerangkat("hp000002", 50);
+      expect(repo.hitungOnline("sesi0001", "hp")).toBe(1);
+    });
+
+    it("dipisah menurut jenis hp dan virtual", () => {
+      tambah("hp000001", "Aaa");
+      tambah("vr000001", "Vvx", "virtual");
+      tambah("vr000002", "Vvy", "virtual");
+      for (const id of ["hp000001", "vr000001", "vr000002"]) repo.perbaruiStatusPerangkat(id, "online", 1);
+      expect(repo.hitungOnline("sesi0001", "hp")).toBe(1);
+      expect(repo.hitungOnline("sesi0001", "virtual")).toBe(2);
+    });
+
+    it("tidak mencampur sesi lain", () => {
+      buatSesiSelesai("sesi0002", "XYZ234", "Lain", 10);
+      tambah("hp000001", "Aaa");
+      tambah("hp000009", "Zzz", "hp", "sesi0002");
+      repo.perbaruiStatusPerangkat("hp000009", "online", 1);
+      expect(repo.hitungOnline("sesi0001", "hp")).toBe(0);
+      expect(repo.hitungOnline("sesi0002", "hp")).toBe(1);
+    });
+  });
+
+  describe("namaPerangkatSesi", () => {
+    it("mengembalikan id, nama panggilan, dan jenis, TANPA token_hash dan data lain", () => {
+      tambah("hp000001", "Andi");
+      tambah("vr000001", "Bot", "virtual");
+      const hasil = repo.namaPerangkatSesi("sesi0001");
+      expect(hasil).toHaveLength(2);
+      for (const h of hasil) expect(Object.keys(h).sort()).toEqual(["id", "jenis", "nama_panggilan"]);
+      expect(JSON.stringify(hasil)).not.toContain("hash");
+      expect(hasil.find((h) => h.id === "hp000001")).toEqual({ id: "hp000001", nama_panggilan: "Andi", jenis: "hp" });
+      expect(hasil.find((h) => h.id === "vr000001")!.jenis).toBe("virtual");
+    });
+
+    it("perangkat yang dicabut tidak ikut; sesi lain tidak ikut", () => {
+      buatSesiSelesai("sesi0002", "XYZ234", "Lain", 10);
+      tambah("hp000001", "Andi");
+      tambah("hp000002", "Budi");
+      tambah("hp000009", "Zed", "hp", "sesi0002");
+      repo.cabutPerangkat("hp000002", 5);
+      expect(repo.namaPerangkatSesi("sesi0001").map((p) => p.id)).toEqual(["hp000001"]);
+    });
+
+    it("sesi kosong atau tidak dikenal: daftar kosong", () => {
+      expect(repo.namaPerangkatSesi("sesi0001")).toEqual([]);
+      expect(repo.namaPerangkatSesi("tidakada")).toEqual([]);
+    });
+  });
+
+  describe("totalPerPerangkat", () => {
+    it("tanpa jendela: kosong", () => {
+      tambah("hp000001", "Aaa");
+      expect(repo.totalPerPerangkat("sesi0001")).toEqual([]);
+    });
+
+    it("menjumlahkan langkah dan lompatan per perangkat", () => {
+      tambah("hp000001", "Aaa");
+      tambah("hp000002", "Bbb");
+      repo.simpanBatch(
+        [
+          jendela({ perangkat_id: "hp000001", seq: 1, langkah: 3, lompatan: 1 }),
+          jendela({ perangkat_id: "hp000001", seq: 2, langkah: 4, lompatan: 0 }),
+          jendela({ perangkat_id: "hp000002", seq: 1, langkah: 10, lompatan: 2 }),
+        ],
+        new Map(),
+      );
+      const hasil = repo.totalPerPerangkat("sesi0001");
+      expect(hasil).toHaveLength(2);
+      expect(hasil.find((h) => h.perangkat_id === "hp000001")).toEqual({ perangkat_id: "hp000001", langkah: 7, lompatan: 1 });
+      expect(hasil.find((h) => h.perangkat_id === "hp000002")).toEqual({ perangkat_id: "hp000002", langkah: 10, lompatan: 2 });
+    });
+
+    it("perangkat yang dicabut dan sesi lain tidak ikut dijumlahkan", () => {
+      buatSesiSelesai("sesi0002", "XYZ234", "Lain", 10);
+      tambah("hp000001", "Aaa");
+      tambah("hp000002", "Bbb");
+      tambah("hp000009", "Zzz", "hp", "sesi0002");
+      repo.simpanBatch(
+        [
+          jendela({ perangkat_id: "hp000001", seq: 1, langkah: 3 }),
+          jendela({ perangkat_id: "hp000002", seq: 1, langkah: 8 }),
+          jendela({ sesi_id: "sesi0002", perangkat_id: "hp000009", seq: 1, langkah: 99 }),
+        ],
+        new Map(),
+      );
+      repo.cabutPerangkat("hp000002", 9);
+      expect(repo.totalPerPerangkat("sesi0001")).toEqual([{ perangkat_id: "hp000001", langkah: 3, lompatan: 0 }]);
+    });
+  });
+});

@@ -6,7 +6,7 @@ import type { EventEmitter } from "node:events";
 import { connect as connectNet } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { connect, type IClientOptions, type MqttClient } from "mqtt";
-import { skemaMonitorTokenJawaban, topikPerangkat, topikSesi } from "@iot/shared";
+import { skemaMetrik, skemaMonitorTokenJawaban, skemaStatistik, topikPerangkat, topikSesi } from "@iot/shared";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bangunAplikasi } from "../aplikasi.js";
@@ -41,7 +41,13 @@ afterEach(async () => {
 const tokenPerangkat: Record<string, string> = {};
 
 async function siapkan(
-  o: { batasWaktuConnectMs?: number; maksKoneksiMqtt?: number; sebelumListen?: (repo: Repositori) => void } = {},
+  o: {
+    batasWaktuConnectMs?: number;
+    maksKoneksiMqtt?: number;
+    sebelumListen?: (repo: Repositori) => void;
+    /** true = biarkan timer Agregator (statistik/metrik tiap 1 dtk) berjalan; bawaan: dihentikan */
+    agregator?: boolean;
+  } = {},
 ) {
   const jam = { t: AWAL };
   const db = bukaBasisData(":memory:");
@@ -70,6 +76,11 @@ async function siapkan(
   }
   o.sebelumListen?.(repo);
   await app.listen({ port: 0, host: "127.0.0.1" });
+  // Sejak 3.7b server menyiarkan statistik/metrik tiap 1 dtk ke `kelas/{sesi}/#` dan menolkan
+  // penghitung. Itu membuat tes yang menghitung pesan monitor atau memanggil penghitung.ambil()
+  // bergantung pada waktu (S-A pernah gagal sesekali). Timer dihentikan di semua tes kecuali
+  // yang memang menguji Agregator (`agregator: true`).
+  if (!o.agregator) app.mqtt.agregator.berhenti();
   const alamat = app.server.address();
   const port = typeof alamat === "object" && alamat ? alamat.port : 0;
   return { app, repo, db, jam, port, url: `ws://127.0.0.1:${port}/mqtt` };
@@ -1621,3 +1632,59 @@ async function vi_waitFor(kondisi: () => boolean): Promise<void> {
     if (!kondisi()) throw new Error("belum terpenuhi");
   }, OPSI_WAIT);
 }
+
+describe("broker: Agregator menyiarkan statistik dan metrik (3.7b)", () => {
+  const siaranAgregator = (k: Klien, jenis: "statistik" | "metrik") =>
+    k.pesan.filter((p) => p.topic === topikSesi(SESI, jenis));
+
+  it("monitor menerima statistik dan metrik retained yang sah menurut skema dalam ~2 detik, sesudah akhiri sesi tidak ada yang baru", async () => {
+    const env = await siapkan({ agregator: true });
+    const call = await dosen(env);
+    const t = await tokenMonitor(env);
+    const mon = await sambung(env, { clientId: t.monitor_id, password: t.token });
+    await langganan(mon, `kelas/${SESI}/#`);
+    const k = await sambungSah(env, A);
+    k.c.publish(topikTelemetri(A), telemetriSah(0, { activity: "jalan", steps: 3 }), { qos: 0 });
+
+    await vi.waitFor(
+      () => {
+        if (siaranAgregator(mon, "statistik").length === 0 || siaranAgregator(mon, "metrik").length === 0) {
+          throw new Error("belum ada siaran");
+        }
+      },
+      { timeout: 2500, interval: 20 },
+    );
+    const stat = skemaStatistik.parse(JSON.parse(siaranAgregator(mon, "statistik").at(-1)!.isi));
+    const metrik = skemaMetrik.parse(JSON.parse(siaranAgregator(mon, "metrik").at(-1)!.isi));
+    expect(stat.challenge).toBeNull();
+    expect(metrik.l3.rules_fired).toBe(0);
+    // Dua klien (HP + monitor) tersambung di sesi ini.
+    expect(metrik.l4.subscribers).toBe(2);
+
+    // Pesan disimpan sebagai retained: pelanggan baru langsung menerimanya.
+    expect(await adaRetained(env, topikSesi(SESI, "statistik"))).toBe(true);
+    expect(await adaRetained(env, topikSesi(SESI, "metrik"))).toBe(true);
+
+    // Akhiri sesi: retained dihapus dan tidak ada statistik/metrik baru sesudahnya.
+    expect((await call("POST", `/api/dosen/sesi/${SESI}/akhiri`)).statusCode).toBe(200);
+    await vi_waitFor(() => k.tertutup() && mon.tertutup());
+    await tunggu(1300); // lebih dari satu selang agregasi
+    expect(await adaRetained(env, topikSesi(SESI, "statistik"))).toBe(false);
+    expect(await adaRetained(env, topikSesi(SESI, "metrik"))).toBe(false);
+    const nonKosong = (jenis: "statistik" | "metrik") => siaranAgregator(mon, jenis).filter((p) => p.isi !== "");
+    const sebelum = nonKosong("statistik").length;
+    await tunggu(1100);
+    expect(nonKosong("statistik")).toHaveLength(sebelum);
+    expect(await adaRetained(env, topikSesi(SESI, "statistik"))).toBe(false);
+  }, 20000);
+
+  it("server yang dimatikan menghentikan timer Agregator (tidak ada publish setelah tutup)", async () => {
+    const env = await siapkan({ agregator: true });
+    const terbit = vi.spyOn(env.app.mqtt, "terbitkan");
+    await env.app.close();
+    app = null;
+    terbit.mockClear();
+    await tunggu(1300);
+    expect(terbit).not.toHaveBeenCalled();
+  }, 10000);
+});
