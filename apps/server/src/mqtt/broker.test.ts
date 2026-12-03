@@ -1645,6 +1645,26 @@ describe("broker: monitor selalu QoS 0 (D5, temuan S1)", () => {
     expect(await langganan(mon, `kelas/${SESI}/#`, 1)).toBe(0);
   });
 
+  // R2 (review 3.7c): `it.fails` di atas juga "lulus" bila gagal karena sebab lain (mis. waktu habis).
+  // Tes biasa ini memeriksa perilaku Aedes SEKARANG secara langsung. Ubah bila Aedes diperbaiki.
+  it("SUBACK monitor yang meminta QoS 1 saat ini berisi 1 (perilaku Aedes; pengiriman tetap QoS 0)", async () => {
+    const env = await siapkan();
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    expect(await langganan(mon, `kelas/${SESI}/#`, 1)).toBe(1);
+  });
+
+  it("R1: pesan retained yang diterbitkan dengan QoS 1 disimpan dan dikirim ke monitor sebagai QoS 0", async () => {
+    const env = await siapkan();
+    env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, type: "uji" }, 1, true);
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    const qos = catatQos(mon);
+    await langganan(mon, `kelas/${SESI}/#`, 1);
+    await vi_waitFor(() => mon.pesan.length >= 1);
+    expect(qos[0]).toBe(0);
+  });
+
   it("monitor yang meminta QoS 1 menerima siaran dan perintah QoS 1 sebagai QoS 0", async () => {
     const env = await siapkan();
     const t = await tokenMonitor(env);

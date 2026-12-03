@@ -442,7 +442,10 @@ Catatan review keamanan 3.7b (keputusan lead 03-12-2026):
 - Catatan 3.7c (keterbatasan Aedes): SUBACK untuk monitor yang meminta QoS 1 tetap berisi 1, karena
   Aedes mengisi SUBACK dari permintaan klien sebelum `authorizeSubscribe` dipanggil. Pengiriman
   sebenarnya QoS 0 (D5 tetap berlaku); tes `it.fails` di broker.test.ts memberi tanda bila Aedes
-  kelak memperbaikinya.
+  kelak memperbaikinya, ditambah tes biasa yang memeriksa nilai SUBACK sekarang (= 1) (R2).
+- **R1 (review 3.7c):** pesan retained dari server **selalu QoS 0** (dipaksa di `terbitkan()`).
+  Aedes mengirim retained ke pelanggan baru dengan QoS yang tersimpan, jadi retained QoS 1 akan
+  membuat monitor membalas PUBACK lagi.
 - **T4 (diterima):** `samples_per_s` masih bisa dibesar-besarkan dalam batas laju pesan; hanya
   angka tampilan.
 
