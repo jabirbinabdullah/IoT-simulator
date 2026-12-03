@@ -2,7 +2,7 @@
  * Broker MQTT (L2) tertanam di proses server: Aedes lewat WebSocket di path /mqtt (ADR-004).
  *
  *   HP/proyektor ──upgrade /mqtt──► [batas koneksi per IP, total, belum-login] ──► ws (maxPayload 4 KB)
- *       ──► penjaga ukuran paket MQTT (≤ 2 KB, sebelum pengurai Aedes) ──► Aedes: preConnect (bentuk CONNECT) ──► authenticate (token) ──► terhubung
+ *       ──► penjaga paket MQTT (≤ 2 KB, ≤ 300 paket/+20 per dtk per koneksi; sebelum pengurai Aedes) ──► Aedes: preConnect (bentuk CONNECT) ──► authenticate (token) ──► terhubung
  *       ──► authorizePublish / authorizeSubscribe (acl.ts) ──► 'publish' → ingest (tugas 3.6)
  *
  * Server sendiri mem-publish lewat aedes.publish() langsung (tidak melewati hook ACL).
@@ -91,6 +91,8 @@ export class LayananMqtt {
   private readonly belumLogin = new Set<Duplex>();
   /** tolak_auth: paling banyak 1× per menit per "perangkat:alasan", sisanya dihitung (S2, R-B, R-3) */
   private readonly peredamAuth: PeredamPeristiwa<DataTolakAuth>;
+  /** log "galat ingest" paling banyak 1× per menit, sisanya dihitung (re-review 3.6, U4) */
+  private readonly peredamLogIngest: PeredamPeristiwa<unknown>;
   private readonly maksKoneksi: number;
   private readonly batasWaktuConnectMs: number;
   private log: FastifyInstance["log"] | null = null;
@@ -109,6 +111,10 @@ export class LayananMqtt {
       // `berulang` = percobaan yang diredam sejak baris sebelumnya (review ulang 3.5 R-B).
       catat: ({ ktx, alasan }, berulang) =>
         this.catatTolak(ktx, "tolak_auth", alasan, berulang > 0 ? { berulang } : {}),
+    });
+    this.peredamLogIngest = new PeredamPeristiwa<unknown>({
+      jam: opsi.jam,
+      catat: (galat, berulang) => this.log?.error({ err: galat, berulang }, "galat ingest"),
     });
     this.ingest = new LayananIngest({
       repo: opsi.repo,
@@ -163,15 +169,20 @@ export class LayananMqtt {
           paket.payload = payload;
           const t = uraiTopik(paket.topic);
           if (t && (t.jenis === "telemetri" || t.jenis === "status")) {
+            let putus = false;
             try {
               const h = this.ingest.terima({ sesiId: ktx.sesiId, perangkatId: ktx.perangkatId }, t.jenis, payload);
               if (h.ok) this.lolosIngest.add(payload);
               // T2: ember keras habis → putus (galat di hook ini membuat Aedes menutup klien).
-              else if (h.putus) return selesai(new Error("banjir pesan"));
+              else if (h.putus) putus = true;
             } catch (galat) {
               // T9: galat tak terduga = gagal tertutup: pesan tidak diteruskan, broker tetap hidup.
-              this.log?.error({ err: galat }, "galat ingest");
+              // U4: log diredam 1× per menit (dengan hitungan `berulang`), supaya tidak membanjiri log.
+              this.peredamLogIngest.lapor("galat_ingest", galat);
             }
+            // U4: `selesai` dipanggil tepat satu kali, di luar try, supaya galat di dalamnya tidak
+            // membuat callback terpanggil dua kali.
+            return selesai(putus ? new Error("banjir pesan") : null);
           }
           return selesai(null);
         }
@@ -407,6 +418,7 @@ export class LayananMqtt {
     this.emberIp.bersihkan();
     this.opsi.tokenMonitor.bersihkan();
     this.peredamAuth.bersihkan();
+    this.peredamLogIngest.bersihkan();
     this.ingest.bersihkan();
   }
 
@@ -474,7 +486,8 @@ export class LayananMqtt {
 
       const aliran = createWebSocketStream(ws);
       // Arah masuk lewat penjaga ukuran paket (T1); arah keluar langsung ke WebSocket.
-      const penjaga = new PenjagaPaketMqtt();
+      // U3: ember paket per koneksi (semua jenis paket) memakai jam server yang sama.
+      const penjaga = new PenjagaPaketMqtt(undefined, { jam: this.opsi.jam });
       aliran.pipe(penjaga);
       // Tipe @types/node untuk Duplex.from({readable, writable}) hanya mengenal web stream,
       // padahal Node juga menerima stream Node biasa (dokumentasi stream.Duplex.from).
@@ -496,7 +509,7 @@ export class LayananMqtt {
       };
       aliran.on("close", lepas);
       aliran.on("error", lepas);
-      penjaga.on("error", lepas); // paket terlalu besar / panjang rusak → putus
+      penjaga.on("error", lepas); // paket terlalu besar / panjang rusak / banjir paket (U3) → putus
       koneksi.on("close", lepas);
       koneksi.on("error", lepas);
       this.aedes.handle(koneksi, req);

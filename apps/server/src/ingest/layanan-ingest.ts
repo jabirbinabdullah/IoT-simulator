@@ -11,7 +11,7 @@
  *
  * API `terima()` juga akan dipakai perangkat virtual (tugas 3.9), supaya jalurnya sama.
  */
-import type { Aktivitas } from "@iot/shared";
+import { JENDELA_MIN_MS, type Aktivitas } from "@iot/shared";
 import type { BarisJendela, JenisPeristiwa, Repositori, StatusPerangkat } from "../db/repositori.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
 import { PeredamPeristiwa } from "../keamanan/peredam-peristiwa.js";
@@ -38,6 +38,17 @@ export const MAKS_ANTREAN = 10_000;
 export const SELANG_FLUSH_MS = 1000;
 /** K6: latensi dibatasi 0–60 detik. */
 export const LATENSI_MAKS_MS = 60_000;
+
+/**
+ * U1 (re-review 3.6): celah seq terbesar yang masih dihitung "hilang". HP mengirim paling cepat
+ * satu jendela per JENDELA_MIN_MS, jadi sejak telemetri sah terakhir paling banyak
+ * floor(selang / JENDELA_MIN_MS) + 1 jendela yang bisa terlewat; tetap dibatasi CELAH_SEQ_MAKS.
+ */
+function celahBoleh(k: KeadaanPerangkat, kini: number): number {
+  if (k.telemetriTerakhir === null) return 1;
+  const selang = Math.max(0, kini - k.telemetriTerakhir);
+  return Math.min(CELAH_SEQ_MAKS, Math.floor(selang / JENDELA_MIN_MS) + 1);
+}
 
 export interface IdentitasPerangkat {
   sesiId: string;
@@ -178,6 +189,8 @@ export class LayananIngest {
     this.keadaan.delete(perangkatId);
     this.emberPesan.lupakan(perangkatId);
     this.emberKeras.lupakan(perangkatId);
+    // U2: hitungan status yang tertunda milik perangkat ini juga dibuang.
+    this.peredamStatus.lupakan((d) => d.perangkatId === perangkatId);
   }
 
   /**
@@ -253,9 +266,11 @@ export class LayananIngest {
     // K4: celah seq = hilang; seq mundur/ganda = terlambat (disimpan, tidak masuk total).
     let terlambat = false;
     if (k.seqMaks === null || t.seq > k.seqMaks) {
-      // T3: celah sangat besar dianggap reset, supaya seq palsu tidak merusak angka "hilang".
+      // T3 + U1: celah hanya dihitung "hilang" bila masuk akal menurut jam server: sejak telemetri
+      // sah terakhir paling banyak satu jendela per JENDELA_MIN_MS (+1). Celah lebih besar dianggap
+      // reset, supaya seq palsu (mis. lompat 1000 tiap pesan) tidak menggelembungkan angka "hilang".
       const celah = k.seqMaks === null ? 0 : t.seq - k.seqMaks - 1;
-      if (celah <= CELAH_SEQ_MAKS) k.hilang += celah;
+      if (celah > 0 && celah <= celahBoleh(k, kini)) k.hilang += celah;
       k.seqMaks = t.seq;
     } else {
       terlambat = true;

@@ -1431,6 +1431,67 @@ describe("broker: perbaikan review 3.6", () => {
     await vi_waitFor(() => mon.pesan.length === 1);
     expect(JSON.parse(mon.pesan[0]!.isi)).toMatchObject({ seq: 1 });
   });
+
+  it("U4: galat ingest berulang hanya dicatat 1 kali per menit; log berikutnya membawa 'berulang'; klien tidak diputus", async () => {
+    const env = await siapkan();
+    const k = await sambungSah(env, A);
+    const logGalat = vi.spyOn(env.app.log, "error");
+    const spy = vi.spyOn(env.app.mqtt.ingest, "terima").mockImplementation(() => {
+      throw new Error("galat tak terduga");
+    });
+    for (let i = 0; i < 5; i++) k.c.publish(topikTelemetri(A), telemetriSah(i), { qos: 0 });
+    await vi_waitFor(() => spy.mock.calls.length === 5);
+    await tunggu(100);
+    const galatIngest = () =>
+      logGalat.mock.calls.filter((c) => c[1] === "galat ingest").map((c) => c[0] as { berulang: number });
+    expect(galatIngest()).toHaveLength(1);
+    expect(galatIngest()[0]!.berulang).toBe(0);
+    expect(k.c.connected).toBe(true);
+    expect(k.tertutup()).toBe(false);
+    // setelah semenit: sisa hitungan (4 yang diredam) dicatat oleh pembersihan berkala
+    env.jam.t += 60_000;
+    env.app.mqtt.bersihkanBerkala();
+    expect(galatIngest()).toHaveLength(2);
+    expect(galatIngest()[1]!.berulang).toBe(4);
+    // galat baru sesudah selang: dicatat lagi (tanpa sisa)
+    k.c.publish(topikTelemetri(A), telemetriSah(9), { qos: 0 });
+    await vi_waitFor(() => spy.mock.calls.length === 6);
+    await tunggu(100);
+    expect(galatIngest()).toHaveLength(3);
+    expect(galatIngest()[2]!.berulang).toBe(0);
+    expect(k.c.connected).toBe(true);
+  });
+
+  it("U4: banjir pesan (ember keras habis) memutus klien dan tidak menimbulkan galat broker ganda", async () => {
+    const env = await siapkan();
+    const k = await sambungSah(env, A);
+    const logGalat = vi.spyOn(env.app.log, "error");
+    vi.spyOn(env.app.mqtt.ingest, "terima").mockImplementation(() => ({
+      ok: false,
+      jenis: "tolak_rate",
+      alasan: "putus",
+      putus: true,
+    }));
+    k.c.publish(topikTelemetri(A), telemetriSah(0), { qos: 0 });
+    await vi_waitFor(() => k.tertutup());
+    expect(logGalat.mock.calls.filter((c) => c[1] === "galat ingest")).toHaveLength(0);
+    expect(env.app.server.listening).toBe(true);
+  });
+});
+
+describe("broker: ember paket per koneksi (U3)", () => {
+  it("banjir PINGREQ memutus koneksi, lalu klien lain tetap bisa tersambung", async () => {
+    const env = await siapkan();
+    const k = await sambungSah(env, A);
+    // Jam aplikasi dibekukan di AWAL, jadi ember tidak terisi ulang: 300 paket pertama lolos
+    // (termasuk CONNECT), sisanya memutus koneksi.
+    const ping = Buffer.from([0xc0, 0x00]);
+    const stream = (k.c as unknown as { stream: { write(b: Buffer): void } }).stream;
+    for (let i = 0; i < 400; i++) stream.write(ping);
+    await vi_waitFor(() => k.tertutup());
+    const k2 = await sambungSah(env, B);
+    expect(k2.c.connected).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
