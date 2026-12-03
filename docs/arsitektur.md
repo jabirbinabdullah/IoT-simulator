@@ -283,12 +283,21 @@ Pemasangan (tugas 3.5, disetujui lead 02-12-2026), kode di `apps/server/src/mqtt
   maks 300 koneksi sekaligus, maks 60 koneksi yang **belum login**, dan CONNECT harus selesai
   dalam 10 detik (review 3.5 S1/S2). Bila 60 koneksi belum-login sudah penuh, yang **paling lama**
   digusur, bukan koneksi baru yang ditolak; HP sah login dalam < 1 detik, jadi soket penyerang
-  yang menggantung selalu tergusur lebih dulu (review ulang 3.5 S-A). `Origin` tidak dicek karena autentikasi memakai token,
+  yang menggantung selalu tergusur lebih dulu (review ulang 3.5 S-A). Penggusuran baru terjadi
+  setelah upgrade WebSocket diterima sah, jadi permintaan upgrade yang rusak tidak bisa menggusur
+  siapa pun (3.5c, R-1). Batas 300 bisa diatur lewat opsi `maksKoneksiMqtt` supaya jawaban `503`
+  bisa dites (3.5c, R-2b). Bila total 300 sudah penuh, koneksi baru langsung dijawab `503` tanpa
+  menggusur. Ini diterima: perlu ±240 klien sudah login + 60 soket menggantung, dan soket itu
+  tetap diputus batas waktu CONNECT 10 detik (review 3.5c, R-a). `Origin` tidak dicek karena autentikasi memakai token,
   bukan cookie.
 - **Ukuran paket:** penjaga `mqtt/penjaga-paket.ts` membaca header setiap paket MQTT dan memutus
   koneksi bila panjangnya > 2 KB, **sebelum** pengurai Aedes menampungnya (review 3.5 T1).
 - **Catatan peristiwa:** `tolak_auth` paling banyak 1× per menit per perangkat per alasan, dengan
-  `berulang: n` = jumlah percobaan yang diredam sejak baris sebelumnya (review ulang 3.5 R-B);
+  `berulang: n` = jumlah percobaan yang diredam sejak baris sebelumnya (review ulang 3.5 R-B).
+  Pembersih tiap menit menulis sisa hitungan yang belum tercatat sebagai satu baris, lalu
+  menghapus entrinya (3.5c, R-3; modul umum `keamanan/peredam-peristiwa.ts`). Jadi per perangkat
+  per alasan paling banyak 1 baris per menit **ditambah** 1 baris sisa hitungan; `waktu` baris
+  sisa = saat pembersih berjalan (hingga ±2 menit setelah percobaan terakhir);
   Last Will dari klien yang sudah dinonaktifkan server tidak dicatat sebagai `tolak_acl`.
 - **Keluarkan / sesi berakhir:** server mengirim `dikeluarkan` / `sesi_berakhir` (QoS 1), lalu
   memutus klien ±2 detik kemudian. Publish setelah itu (termasuk Last Will) ditolak. Token

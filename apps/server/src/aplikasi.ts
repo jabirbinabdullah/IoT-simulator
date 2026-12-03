@@ -64,6 +64,8 @@ export interface OpsiAplikasi {
   jedaPutusMs?: number;
   /** batas waktu menyelesaikan CONNECT MQTT (bawaan 10 dtk); tes memakai nilai kecil */
   batasWaktuConnectMs?: number;
+  /** batas koneksi WebSocket MQTT sekaligus (bawaan MAKS_KONEKSI 300); tes memakai nilai kecil */
+  maksKoneksiMqtt?: number;
   /** false = tanpa log (bawaan untuk tes) */
   logger?: FastifyServerOptions["logger"];
 }
@@ -116,6 +118,7 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
     tokenMonitor,
     ...(opsi.jedaPutusMs !== undefined ? { jedaPutusMs: opsi.jedaPutusMs } : {}),
     ...(opsi.batasWaktuConnectMs !== undefined ? { batasWaktuConnectMs: opsi.batasWaktuConnectMs } : {}),
+    ...(opsi.maksKoneksiMqtt !== undefined ? { maksKoneksi: opsi.maksKoneksiMqtt } : {}),
   });
   mqtt.pasang(app);
   app.decorate("mqtt", mqtt);

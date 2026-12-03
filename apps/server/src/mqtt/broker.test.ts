@@ -3,6 +3,7 @@
  * sungguhan lewat WebSocket. Jam aplikasi dipalsukan; jeda putus dibuat 50 ms supaya cepat.
  */
 import type { EventEmitter } from "node:events";
+import { connect as connectNet } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { connect, type IClientOptions, type MqttClient } from "mqtt";
 import { skemaMonitorTokenJawaban, topikPerangkat, topikSesi } from "@iot/shared";
@@ -13,6 +14,7 @@ import { bukaBasisData } from "../db/basisdata.js";
 import { buatRepositori, type Repositori } from "../db/repositori.js";
 import { buatToken, hashToken } from "../keamanan/token.js";
 import { bacaKonfigurasi } from "../konfigurasi.js";
+import { MAKS_KONEKSI } from "./broker.js";
 
 const SANDI = "kata-sandi-dosen-kuat";
 const AWAL = 1_764_480_000_000;
@@ -38,7 +40,7 @@ afterEach(async () => {
 
 const tokenPerangkat: Record<string, string> = {};
 
-async function siapkan(o: { batasWaktuConnectMs?: number } = {}) {
+async function siapkan(o: { batasWaktuConnectMs?: number; maksKoneksiMqtt?: number } = {}) {
   const jam = { t: AWAL };
   const repo = buatRepositori(bukaBasisData(":memory:"));
   app = bangunAplikasi({
@@ -47,6 +49,7 @@ async function siapkan(o: { batasWaktuConnectMs?: number } = {}) {
     jam: () => jam.t,
     jedaPutusMs: 50,
     ...(o.batasWaktuConnectMs !== undefined ? { batasWaktuConnectMs: o.batasWaktuConnectMs } : {}),
+    ...(o.maksKoneksiMqtt !== undefined ? { maksKoneksiMqtt: o.maksKoneksiMqtt } : {}),
   });
   repo.buatSesi({ id: SESI, kode: "ABC234", judul: "Kelas", dibuat_pada: AWAL });
   for (const [i, id] of [A, B].entries()) {
@@ -913,6 +916,120 @@ describe("broker: tolak_auth yang diredam dihitung (R-B)", () => {
     }));
     expect(per.filter((x) => x.p === A).map((x) => x.b ?? 0).sort()).toEqual([0, 2]);
     expect(per.filter((x) => x.p === B).map((x) => x.b ?? 0).sort()).toEqual([0, 1]);
+  });
+});
+
+describe("broker: batas total koneksi maksKoneksiMqtt (R-2b)", () => {
+  it("dengan batas 2: koneksi ke-3 dijawab 503; setelah satu ditutup, koneksi baru bisa masuk", async () => {
+    const env = await siapkan({ maksKoneksiMqtt: 2 });
+    const w1 = bukaMentah(env, "198.51.100.31");
+    const w2 = bukaMentah(env, "198.51.100.32");
+    await new Promise<void>((s) => w1.once("open", () => s()));
+    await new Promise<void>((s) => w2.once("open", () => s()));
+    expect(env.app.mqtt.jumlahSoket).toBe(2);
+    expect(await kodeUpgrade(env.url, { "cf-connecting-ip": "198.51.100.33" })).toBe(503);
+    expect(env.app.mqtt.jumlahSoket).toBe(2);
+
+    w1.terminate();
+    await vi_waitFor(() => env.app.mqtt.jumlahSoket === 1);
+    expect(await kodeUpgrade(env.url, { "cf-connecting-ip": "198.51.100.34" })).toBe(101);
+  });
+
+  it("tanpa opsi, bawaan 300 (MAKS_KONEKSI) dan koneksi biasa diterima", async () => {
+    expect(MAKS_KONEKSI).toBe(300);
+    const env = await siapkan();
+    expect(await kodeUpgrade(env.url, { "cf-connecting-ip": "198.51.100.35" })).toBe(101);
+  });
+});
+
+describe("broker: upgrade rusak tidak menggusur soket belum-login (R-1)", () => {
+  /** Kirim permintaan upgrade lewat soket TCP mentah; kembalikan baris status jawaban. */
+  const upgradeMentah = (env: Lingkungan, header: Record<string, string>) =>
+    new Promise<string>((selesai) => {
+      const s = connectNet({ host: "127.0.0.1", port: env.port });
+      const awal = ["GET /mqtt HTTP/1.1", `Host: 127.0.0.1:${env.port}`, "Connection: Upgrade", "Upgrade: websocket"];
+      for (const [k, v] of Object.entries(header)) awal.push(`${k}: ${v}`);
+      let data = "";
+      s.on("data", (d) => {
+        data += d.toString();
+      });
+      s.on("error", () => {});
+      s.on("close", () => selesai(data.split("\r\n")[0] ?? ""));
+      s.write(awal.join("\r\n") + "\r\n\r\n");
+      setTimeout(() => s.destroy(), 1500).unref();
+    });
+
+  it("60 belum-login penuh: upgrade rusak (kunci/versi tidak sah) ditolak dan tidak menggusur siapa pun; upgrade sah ke-61 menggusur yang tertua", async () => {
+    const env = await siapkan();
+    const ws: WebSocket[] = [];
+    for (let i = 0; i < 60; i++) {
+      const w = bukaMentah(env, `203.0.113.${i + 1}`);
+      await new Promise<void>((s) => w.once("open", () => s()));
+      ws.push(w);
+    }
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(60);
+
+    const kunciRusak = await upgradeMentah(env, {
+      "Sec-WebSocket-Key": "bukan-kunci-sah",
+      "Sec-WebSocket-Version": "13",
+      "Sec-WebSocket-Protocol": "mqtt",
+      "cf-connecting-ip": "198.51.100.41",
+    });
+    expect(kunciRusak).toMatch(/^HTTP\/1\.1 400/);
+    const versiSalah = await upgradeMentah(env, {
+      "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+      "Sec-WebSocket-Version": "7",
+      "Sec-WebSocket-Protocol": "mqtt",
+      "cf-connecting-ip": "198.51.100.42",
+    });
+    expect(versiSalah).toMatch(/^HTTP\/1\.1 400/);
+
+    await tunggu(100);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(60);
+    expect(env.app.mqtt.jumlahSoket).toBe(60);
+    expect(ws[0]!.readyState).toBe(WebSocket.OPEN);
+
+    expect(await kodeUpgrade(env.url, { "cf-connecting-ip": "203.0.113.201" })).toBe(101);
+    await vi_waitFor(() => ws[0]!.readyState === WebSocket.CLOSED);
+    expect(ws[1]!.readyState).toBe(WebSocket.OPEN);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(60);
+  }, 20000);
+});
+
+describe("broker: bersihkanBerkala menulis hitungan yang tertunda (R-3)", () => {
+  const detailTolak = (env: Lingkungan) =>
+    peristiwa(env.repo, "tolak_auth")
+      .slice()
+      .sort((x, y) => x.waktu - y.waktu || x.id - y.id)
+      .map((e) => JSON.parse(e.detail!) as Record<string, unknown>);
+
+  it("token salah 4× dalam semenit, jam maju 60 dtk, bersihkan: baris kedua berulang 3; percobaan berikutnya tanpa berulang", async () => {
+    const env = await siapkan();
+    for (let i = 0; i < 4; i++) {
+      expect((await sambung(env, { clientId: A, password: "f".repeat(64) })).berhasil).toBe(false);
+    }
+    expect(detailTolak(env)).toEqual([{ alasan: "token_salah" }]);
+
+    env.jam.t += 60_000;
+    env.app.mqtt.bersihkanBerkala();
+    expect(detailTolak(env)).toEqual([{ alasan: "token_salah" }, { alasan: "token_salah", berulang: 3 }]);
+
+    // Dipanggil lagi: tidak menulis ganda.
+    env.app.mqtt.bersihkanBerkala();
+    expect(peristiwa(env.repo, "tolak_auth")).toHaveLength(2);
+
+    expect((await sambung(env, { clientId: A, password: "f".repeat(64) })).berhasil).toBe(false);
+    const d = detailTolak(env);
+    expect(d).toHaveLength(3);
+    expect("berulang" in d[2]!).toBe(false);
+  });
+
+  it("bersihkan sebelum 60 detik tidak menulis apa-apa", async () => {
+    const env = await siapkan();
+    for (let i = 0; i < 3; i++) await sambung(env, { clientId: A, password: "f".repeat(64) });
+    env.jam.t += 59_000;
+    env.app.mqtt.bersihkanBerkala();
+    expect(detailTolak(env)).toEqual([{ alasan: "token_salah" }]);
   });
 });
 
