@@ -83,8 +83,15 @@ export interface KeadaanPerangkat {
   /** jumlah pesan yang hilang (celah seq) dan yang terlambat (seq ≤ seqMaks) */
   hilang: number;
   terlambat: number;
+  /** jumlah telemetri BARU yang diterima (penyebut persentase hilang, 3.7b) */
+  diterima: number;
   latensiTerakhirMs: number | null;
+  /** T7 (3.7b): ≤ RIWAYAT_LATENSI latensi terakhir; statistik memakai mediannya per perangkat */
+  latensiRiwayat: number[];
 }
+
+/** Jumlah latensi terakhir yang disimpan per perangkat (T7, 3.7b). */
+export const RIWAYAT_LATENSI = 20;
 
 interface DataTolak {
   sesiId: string;
@@ -187,6 +194,21 @@ export class LayananIngest {
     this.ubahStatus(p, k, "offline");
   }
 
+  /**
+   * D6 (3.7b): pulihkan total langkah/lompatan dari DB saat server menyala, supaya restart di
+   * tengah kuliah tidak membuat total kembali 0. Hanya untuk perangkat yang belum ada di memori.
+   * Catatan: jumlah dari DB juga memuat pesan "terlambat", jadi bisa sedikit lebih besar dari
+   * total sebelum restart.
+   */
+  pulihkanTotal(sesiId: string, baris: readonly { perangkat_id: string; langkah: number; lompatan: number }[]): void {
+    for (const b of baris) {
+      if (this.keadaan.has(b.perangkat_id)) continue;
+      const k = this.ambilAtauBuat({ sesiId, perangkatId: b.perangkat_id });
+      k.langkahTotal = b.langkah;
+      k.lompatanTotal = b.lompatan;
+    }
+  }
+
   /** Perangkat dikeluarkan: lupakan keadaannya (baris antrean tetap ditulis). */
   lupakanPerangkat(perangkatId: string): void {
     this.keadaan.delete(perangkatId);
@@ -271,8 +293,6 @@ export class LayananIngest {
     }
 
     const t = h.pesan;
-    // 3.7a: sampel dan byte mentah (dibatasi n × 64 di penghitung, T7).
-    penghitung?.telemetri(p.sesiId, t.n, t.bytes_raw);
     // K4: celah seq = hilang; seq mundur/ganda = terlambat (disimpan, tidak masuk total).
     let terlambat = false;
     if (k.seqMaks === null || t.seq > k.seqMaks) {
@@ -286,6 +306,9 @@ export class LayananIngest {
       terlambat = true;
       k.terlambat++;
     }
+    // 3.7a + R3: sampel dan byte mentah hanya untuk pesan BARU (seq ulangan tidak dihitung lagi);
+    // penghitung membatasi n menurut window_ms dan byte mentah ≤ n × 64 (T7).
+    if (!terlambat) penghitung?.telemetri(p.sesiId, t.n, t.bytes_raw, t.window_ms);
 
     // K3 / B10: izin langkah/lompatan bertambah menurut jam server sejak pesan sebelumnya.
     const selang = Math.max(0, kini - k.izinWaktu) / 1000;
@@ -314,6 +337,13 @@ export class LayananIngest {
     const latensi =
       k.offsetJamMs === null ? null : Math.min(LATENSI_MAKS_MS, Math.max(0, kini - (t.ts + k.offsetJamMs)));
     k.latensiTerakhirMs = latensi;
+    if (!terlambat) {
+      k.diterima++;
+      if (latensi !== null) {
+        k.latensiRiwayat.push(latensi);
+        if (k.latensiRiwayat.length > RIWAYAT_LATENSI) k.latensiRiwayat.shift();
+      }
+    }
 
     if (this.antrean.length >= MAKS_ANTREAN) {
       this.dibuang++;
@@ -350,18 +380,25 @@ export class LayananIngest {
     const terlihat = this.terlihat;
     this.antrean = [];
     this.terlihat = new Map();
+    let berhasil = false;
     try {
       this.opsi.repo.simpanBatch(jendela, terlihat);
-      // 3.7a: baris DB per sesi (hanya yang benar-benar tertulis).
-      const penghitung = this.opsi.penghitung;
-      if (penghitung) {
-        const perSesi = new Map<string, number>();
-        for (const j of jendela) perSesi.set(j.sesi_id, (perSesi.get(j.sesi_id) ?? 0) + 1);
-        for (const [sesiId, jumlah] of perSesi) penghitung.barisDb(sesiId, jumlah);
-      }
+      berhasil = true;
     } catch (galat) {
       this.dibuang += jendela.length;
       this.opsi.padaGalat?.(galat, "simpan batch ingest gagal");
+    }
+    // 3.7a + R2: baris DB per sesi dihitung DI LUAR try simpan, supaya galat penghitung tidak
+    // tercatat sebagai "batch gagal" padahal barisnya sudah tertulis.
+    const penghitung = this.opsi.penghitung;
+    if (berhasil && penghitung) {
+      try {
+        const perSesi = new Map<string, number>();
+        for (const j of jendela) perSesi.set(j.sesi_id, (perSesi.get(j.sesi_id) ?? 0) + 1);
+        for (const [sesiId, jumlah] of perSesi) penghitung.barisDb(sesiId, jumlah);
+      } catch {
+        // metrik tidak boleh mengganggu ingest
+      }
     }
   }
 
@@ -384,7 +421,9 @@ export class LayananIngest {
         telemetriTerakhir: null,
         hilang: 0,
         terlambat: 0,
+        diterima: 0,
         latensiTerakhirMs: null,
+        latensiRiwayat: [],
       };
       this.keadaan.set(p.perangkatId, k);
     }

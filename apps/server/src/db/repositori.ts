@@ -200,6 +200,21 @@ export function buatRepositori(db: BasisData) {
     peristiwaTerbaru: db.prepare<[string, number], BarisPeristiwa>(
       "SELECT * FROM peristiwa WHERE sesi_id = ? ORDER BY waktu DESC, id DESC LIMIT ?",
     ),
+
+    // statistik (tugas 3.7b)
+    daftarSesiAktif: db.prepare<[], BarisSesi>("SELECT * FROM sesi WHERE status = 'aktif'"),
+    hitungOnline: db.prepare<[string, JenisPerangkat], { jumlah: number }>(
+      "SELECT COUNT(*) AS jumlah FROM perangkat WHERE sesi_id = ? AND jenis = ? AND status = 'online' AND dicabut_pada IS NULL",
+    ),
+    namaPerangkatSesi: db.prepare<[string], { id: string; nama_panggilan: string; jenis: JenisPerangkat }>(
+      "SELECT id, nama_panggilan, jenis FROM perangkat WHERE sesi_id = ? AND dicabut_pada IS NULL",
+    ),
+    totalPerPerangkat: db.prepare<[string], { perangkat_id: string; langkah: number; lompatan: number }>(
+      `SELECT j.perangkat_id, SUM(j.langkah) AS langkah, SUM(j.lompatan) AS lompatan
+       FROM jendela_aktivitas j JOIN perangkat p ON p.id = j.perangkat_id
+       WHERE j.sesi_id = ? AND p.dicabut_pada IS NULL
+       GROUP BY j.perangkat_id`,
+    ),
   };
 
   const catat = (p: PeristiwaBaru) =>
@@ -331,6 +346,16 @@ export function buatRepositori(db: BasisData) {
     },
     peristiwaTerbaru: (sesiId: string, batas: number): BarisPeristiwa[] =>
       s.peristiwaTerbaru.all(sesiId, batas),
+
+    // --- statistik (tugas 3.7b) ---
+    daftarSesiAktif: (): BarisSesi[] => s.daftarSesiAktif.all(),
+    /** D1: perangkat berstatus 'online' (bukan 'latar'), belum dicabut. */
+    hitungOnline: (sesiId: string, jenis: JenisPerangkat): number =>
+      s.hitungOnline.get(sesiId, jenis)?.jumlah ?? 0,
+    /** Nama panggilan + jenis perangkat aktif (tanpa token_hash) untuk leaderboard. */
+    namaPerangkatSesi: (sesiId: string) => s.namaPerangkatSesi.all(sesiId),
+    /** D6: total langkah/lompatan tersimpan per perangkat (belum dicabut), untuk pemulihan saat menyala. */
+    totalPerPerangkat: (sesiId: string) => s.totalPerPerangkat.all(sesiId),
   };
 }
 

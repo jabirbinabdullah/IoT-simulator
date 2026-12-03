@@ -13,6 +13,7 @@ import {
   LATENSI_MAKS_MS,
   LayananIngest,
   MAKS_ANTREAN,
+  RIWAYAT_LATENSI,
   type IdentitasPerangkat,
 } from "./layanan-ingest.js";
 
@@ -743,10 +744,18 @@ describe("ingest: penghitung metrik (3.7a)", () => {
     expect(ph.ambil(SESI)).toMatchObject({ sampel: 10, byteMentah: 640 });
   });
 
-  it("telemetri terlambat (seq mundur) tetap dihitung sampelnya", () => {
+  it("R3: telemetri terlambat (seq mundur) dan seq ganda TIDAK dihitung sampelnya", () => {
     ingest.terima(A, "telemetri", tel({ seq: 10, n: 100, bytes_raw: 1000 }));
-    ingest.terima(A, "telemetri", tel({ seq: 3, n: 100, bytes_raw: 1000 }));
-    expect(ph.ambil(SESI)).toMatchObject({ sampel: 200, byteMentah: 2000 });
+    ingest.terima(A, "telemetri", tel({ seq: 3, n: 100, bytes_raw: 1000 })); // mundur
+    ingest.terima(A, "telemetri", tel({ seq: 10, n: 100, bytes_raw: 1000 })); // ganda
+    expect(ingest.ambilKeadaan(A.perangkatId)!.terlambat).toBe(2);
+    expect(ph.ambil(SESI)).toMatchObject({ sampel: 100, byteMentah: 1000 });
+  });
+
+  it("R3: n dibatasi menurut window_ms (ceil(window_ms/1000 x 200)) lewat ingest", () => {
+    // skema mengizinkan n sampai 1000 pada jendela 500 ms; penghitung memotongnya ke 100 sampel
+    ingest.terima(A, "telemetri", tel({ window_ms: 500, n: 1000, bytes_raw: 100_000 }));
+    expect(ph.ambil(SESI)).toMatchObject({ sampel: 100, byteMentah: 100 * 64 });
   });
 
   it("baris DB baru dihitung setelah flush berhasil, per sesi", () => {
@@ -781,5 +790,132 @@ describe("ingest: penghitung metrik (3.7a)", () => {
     ingest = buatIngest();
     expect(ingest.terima(A, "telemetri", tel()).ok).toBe(true);
     expect(ingest.terima(A, "telemetri", Buffer.from("x")).ok).toBe(false);
+  });
+});
+
+describe("ingest R2: galat penghitung setelah batch berhasil", () => {
+  it("penghitung.barisDb yang melempar: batch tetap tertulis, tidak ada log 'batch gagal', dibuang tetap 0", () => {
+    const rusak = new Penghitung();
+    rusak.barisDb = () => {
+      throw new Error("penghitung rusak");
+    };
+    ingest.berhenti();
+    ingest = new LayananIngest({
+      repo,
+      jam: () => jam.t,
+      penghitung: rusak,
+      padaGalat: (g, k) => galat.push({ galat: g, konteks: k }),
+    });
+    ingest.terima(A, "telemetri", tel());
+    ingest.terima(B, "telemetri", tel());
+    expect(() => ingest.flush()).not.toThrow();
+    expect(jendelaDb(A.perangkatId)).toHaveLength(1);
+    expect(jendelaDb(B.perangkatId)).toHaveLength(1);
+    expect(galat.filter((g) => g.konteks === "simpan batch ingest gagal")).toHaveLength(0);
+    expect(galat).toHaveLength(0);
+    expect(ingest.dibuang).toBe(0);
+  });
+
+  it("batch yang memang gagal tetap dilaporkan dan dihitung dibuang (R2 tidak melemahkan galat asli)", () => {
+    const ph = new Penghitung();
+    ingest.berhenti();
+    ingest = new LayananIngest({
+      repo,
+      jam: () => jam.t,
+      penghitung: ph,
+      padaGalat: (g, k) => galat.push({ galat: g, konteks: k }),
+    });
+    ingest.terima({ sesiId: SESI, perangkatId: "hantu" }, "telemetri", tel()); // FK gagal
+    ingest.flush();
+    expect(galat.map((g) => g.konteks)).toEqual(["simpan batch ingest gagal"]);
+    expect(ingest.dibuang).toBe(1);
+    expect(ph.ambil(SESI).barisDb).toBe(0);
+  });
+});
+
+describe("ingest 3.7b: diterima dan latensiRiwayat", () => {
+  beforeEach(() => {
+    ingest.terima(A, "status", status("online", { clock_offset_ms: 0 }));
+  });
+
+  it("perangkat baru: diterima 0 dan riwayat kosong", () => {
+    ingest.koneksiBaru(B);
+    const k = ingest.ambilKeadaan(B.perangkatId)!;
+    expect(k.diterima).toBe(0);
+    expect(k.latensiRiwayat).toEqual([]);
+  });
+
+  it("pesan baru menambah diterima dan latensi masuk riwayat", () => {
+    ingest.terima(A, "telemetri", tel({ ts: AWAL - 100 }));
+    ingest.terima(A, "telemetri", tel({ ts: AWAL - 300 }));
+    const k = ingest.ambilKeadaan(A.perangkatId)!;
+    expect(k.diterima).toBe(2);
+    expect(k.latensiRiwayat).toEqual([100, 300]);
+  });
+
+  it("pesan terlambat atau seq ganda tidak menambah diterima maupun riwayat", () => {
+    ingest.terima(A, "telemetri", tel({ seq: 10, ts: AWAL - 100 }));
+    ingest.terima(A, "telemetri", tel({ seq: 4, ts: AWAL - 900 }));
+    ingest.terima(A, "telemetri", tel({ seq: 10, ts: AWAL - 900 }));
+    const k = ingest.ambilKeadaan(A.perangkatId)!;
+    expect(k.terlambat).toBe(2);
+    expect(k.diterima).toBe(1);
+    expect(k.latensiRiwayat).toEqual([100]);
+  });
+
+  it("tanpa selisih jam (latensi null): diterima naik tetapi riwayat tidak", () => {
+    ingest.terima(B, "telemetri", tel());
+    const k = ingest.ambilKeadaan(B.perangkatId)!;
+    expect(k.diterima).toBe(1);
+    expect(k.latensiRiwayat).toEqual([]);
+  });
+
+  it("riwayat dibatasi 20 terakhir (yang tertua dibuang)", () => {
+    expect(RIWAYAT_LATENSI).toBe(20);
+    for (let i = 1; i <= 25; i++) ingest.terima(A, "telemetri", tel({ ts: AWAL - i * 10 }));
+    const k = ingest.ambilKeadaan(A.perangkatId)!;
+    expect(k.latensiRiwayat).toHaveLength(20);
+    expect(k.latensiRiwayat[0]).toBe(60); // pesan ke-6
+    expect(k.latensiRiwayat[19]).toBe(250); // pesan ke-25
+    expect(k.diterima).toBe(25);
+  });
+
+  it("koneksiBaru tidak menghapus riwayat latensi yang sudah ada", () => {
+    ingest.terima(A, "telemetri", tel({ ts: AWAL - 50 }));
+    ingest.koneksiBaru(A);
+    expect(ingest.ambilKeadaan(A.perangkatId)!.latensiRiwayat).toEqual([50]);
+  });
+});
+
+describe("ingest D6: pulihkanTotal", () => {
+  it("mengisi total langkah dan lompatan untuk perangkat yang belum ada di memori", () => {
+    ingest.pulihkanTotal(SESI, [
+      { perangkat_id: A.perangkatId, langkah: 120, lompatan: 7 },
+      { perangkat_id: B.perangkatId, langkah: 5, lompatan: 0 },
+    ]);
+    expect(ingest.ambilKeadaan(A.perangkatId)).toMatchObject({ langkahTotal: 120, lompatanTotal: 7 });
+    expect(ingest.ambilKeadaan(B.perangkatId)).toMatchObject({ langkahTotal: 5, lompatanTotal: 0 });
+    expect([...ingest.keadaanSesi(SESI)].map(([id]) => id).sort()).toEqual([A.perangkatId, B.perangkatId]);
+  });
+
+  it("tidak menimpa perangkat yang sudah ada di memori", () => {
+    ingest.terima(A, "telemetri", tel({ activity: "jalan", steps: 4 }));
+    ingest.pulihkanTotal(SESI, [{ perangkat_id: A.perangkatId, langkah: 999, lompatan: 999 }]);
+    expect(ingest.ambilKeadaan(A.perangkatId)!.langkahTotal).toBe(4);
+  });
+
+  it("daftar kosong tidak melakukan apa-apa", () => {
+    ingest.pulihkanTotal(SESI, []);
+    expect([...ingest.keadaanSesi(SESI)]).toHaveLength(0);
+  });
+
+  it("perangkat hasil pulihan mulai dari status offline dan tanpa telemetri terakhir; total berlanjut", () => {
+    ingest.pulihkanTotal(SESI, [{ perangkat_id: A.perangkatId, langkah: 50, lompatan: 2 }]);
+    const k = ingest.ambilKeadaan(A.perangkatId)!;
+    expect(k.status).toBe("offline");
+    expect(k.telemetriTerakhir).toBeNull();
+    expect(k.diterima).toBe(0);
+    ingest.terima(A, "telemetri", tel({ activity: "jalan", steps: 3 }));
+    expect(ingest.ambilKeadaan(A.perangkatId)!.langkahTotal).toBe(53);
   });
 });
