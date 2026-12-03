@@ -19,8 +19,9 @@ import { Duplex } from "node:stream";
 import { Aedes, type Client } from "aedes";
 import type { FastifyInstance } from "fastify";
 import { createWebSocketStream, WebSocketServer } from "ws";
-import { topikPerangkat, topikSesi, VERSI_SKEMA, type Perintah, type Siaran } from "@iot/shared";
+import { topikPerangkat, topikSesi, uraiTopik, VERSI_SKEMA, type Perintah, type Siaran } from "@iot/shared";
 import type { Repositori } from "../db/repositori.js";
+import { LayananIngest } from "../ingest/layanan-ingest.js";
 import { buatIdPendek } from "../keamanan/acak.js";
 import { ipKlien, kunciLajuIp } from "../keamanan/ip-klien.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
@@ -76,6 +77,12 @@ const galatAuth = (): Error & { returnCode: 5 } =>
  */
 export class LayananMqtt {
   readonly aedes: Aedes;
+  /** ingest telemetri/status (tugas 3.6); keadaan per perangkat dibaca statistik di 3.7 */
+  readonly ingest: LayananIngest;
+  /** payload pesan perangkat yang lolos ingest (untuk authorizeForward) */
+  private readonly lolosIngest = new WeakSet<Buffer>();
+  /** koneksi lama yang sedang digantikan koneksi baru ber-ID sama (K5) */
+  private readonly digantikan = new WeakSet<Client>();
   private readonly konteks = new WeakMap<Client, KonteksKlien>();
   /** klien yang sedang tersambung per ID perangkat/monitor (untuk memutus) */
   private readonly klienAktif = new Map<string, Client>();
@@ -101,6 +108,11 @@ export class LayananMqtt {
       catat: ({ ktx, alasan }, berulang) =>
         this.catatTolak(ktx, "tolak_auth", alasan, berulang > 0 ? { berulang } : {}),
     });
+    this.ingest = new LayananIngest({
+      repo: opsi.repo,
+      jam: opsi.jam,
+      padaGalat: (galat, pesan) => this.log?.error({ err: galat }, pesan),
+    });
     this.emberIp = new EmberToken({ ...BATAS_KONEKSI_IP, jam: opsi.jam });
     this.wss = new WebSocketServer({ noServer: true, maxPayload: MAKS_PAYLOAD_WS });
     this.aedes = new Aedes({
@@ -123,6 +135,16 @@ export class LayananMqtt {
         const ktx = this.autentikasi(username, password);
         if (!ktx) return selesai(galatAuth(), false);
         this.konteks.set(client, ktx);
+        // Koneksi lama dengan ID yang sama akan digantikan. Nonaktifkan SEKARANG, sebelum Aedes
+        // menutupnya, supaya Last Will "offline"-nya ditolak dan tidak menimpa status "online"
+        // koneksi baru (catatan B9 dari review 3.5, K5).
+        const lama = this.klienAktif.get(client.id);
+        const ktxLama = lama && lama !== client ? this.konteks.get(lama) : undefined;
+        if (lama && ktxLama) {
+          ktxLama.aktif = false;
+          // Putusnya koneksi lama bukan "offline": tidak boleh muncul baris offline palsu (temuan tester 3.6).
+          this.digantikan.add(lama);
+        }
         selesai(null, true);
       },
       authorizePublish: (client, paket, selesai) => {
@@ -131,6 +153,19 @@ export class LayananMqtt {
         if (!client) return selesai(new Error("publish tanpa klien ditolak"));
         const ktx = this.konteks.get(client);
         const hasil = ktx ? cekPublish(ktx, paket) : ({ ok: false, alasan: "tidak_aktif" } as const);
+        if (hasil.ok && ktx?.peran === "perangkat") {
+          // Ingest (tugas 3.6): pesan yang gagal skema/laju DIBUANG tanpa memutus klien (K1, K2).
+          // Aedes tetap "menerbitkan" paketnya, tetapi authorizeForward hanya meneruskan payload
+          // yang tercatat lolos, jadi proyektor tidak pernah menerima pesan rusak.
+          const payload = typeof paket.payload === "string" ? Buffer.from(paket.payload) : paket.payload;
+          paket.payload = payload;
+          const t = uraiTopik(paket.topic);
+          if (t && (t.jenis === "telemetri" || t.jenis === "status")) {
+            const h = this.ingest.terima({ sesiId: ktx.sesiId, perangkatId: ktx.perangkatId }, t.jenis, payload);
+            if (h.ok) this.lolosIngest.add(payload);
+          }
+          return selesai(null);
+        }
         if (hasil.ok) return selesai(null);
         // "tidak_aktif" = klien sudah dinonaktifkan server (dikeluarkan/sesi berakhir), mis.
         // Last Will-nya. Itu bukan pelanggaran, jadi tidak dicatat (review 3.5 R1).
@@ -143,6 +178,16 @@ export class LayananMqtt {
         const hasil = ktx ? cekSubscribe(ktx, langganan.topic, langganan.qos) : null;
         if (!hasil?.ok) return selesai(null, null); // granted 0x80, klien tidak diputus
         selesai(null, { ...langganan, qos: hasil.qos });
+      },
+      // Pesan perangkat (telemetri/status) hanya diteruskan ke pelanggan (proyektor) bila lolos
+      // ingest. Aedes membungkus paket tetapi memakai Buffer payload yang SAMA, jadi WeakSet
+      // berdasarkan Buffer itu cukup. Gagal tertutup: yang tidak tercatat tidak diteruskan.
+      authorizeForward: (_client, paket) => {
+        const t = uraiTopik(paket.topic);
+        if (t && (t.jenis === "telemetri" || t.jenis === "status")) {
+          return Buffer.isBuffer(paket.payload) && this.lolosIngest.has(paket.payload) ? paket : null;
+        }
+        return paket;
       },
     });
 
@@ -159,11 +204,24 @@ export class LayananMqtt {
         return;
       }
       const lama = this.klienAktif.get(client.id);
-      if (lama && lama !== client) lama.close();
+      if (lama && lama !== client) {
+        const ktxLama = this.konteks.get(lama);
+        if (ktxLama) ktxLama.aktif = false;
+        lama.close();
+      }
       this.klienAktif.set(client.id, client);
+      // K5: status di DB ditentukan server. Koneksi baru = online, pelacakan seq dimulai ulang.
+      if (ktx.peran === "perangkat") this.ingest.koneksiBaru({ sesiId: ktx.sesiId, perangkatId: ktx.perangkatId });
     });
     this.aedes.on("clientDisconnect", (client) => {
-      if (this.klienAktif.get(client.id) === client) this.klienAktif.delete(client.id);
+      const aktif = this.klienAktif.get(client.id);
+      if (aktif === client) this.klienAktif.delete(client.id);
+      else if (aktif !== undefined) return; // ID ini sudah dipegang koneksi lain yang hidup
+      // Koneksi yang digantikan tidak mengubah status. Koneksi baru yang putus sebelum
+      // clientReady (aktif === undefined) tetap membuat status offline.
+      if (this.digantikan.has(client)) return;
+      const ktx = this.konteks.get(client);
+      if (ktx?.peran === "perangkat") this.ingest.koneksiPutus({ sesiId: ktx.sesiId, perangkatId: ktx.perangkatId });
     });
     // Galat koneksi (paket rusak, ditolak ACL, dll.) sudah ditangani Aedes dengan menutup
     // koneksi. Didengarkan supaya tidak menjadi galat tak tertangani.
@@ -185,6 +243,7 @@ export class LayananMqtt {
     );
     app.addHook("onReady", async () => {
       await this.aedes.listen();
+      this.ingest.mulai();
       const pembersih = setInterval(() => this.bersihkanBerkala(), 60_000);
       pembersih.unref();
       this.pembersih = pembersih;
@@ -219,6 +278,7 @@ export class LayananMqtt {
   keluarkanPerangkat(sesiId: string, perangkatId: string): void {
     const perintah: Perintah = { v: VERSI_SKEMA, id: buatIdPendek(), ts: this.opsi.jam(), type: "dikeluarkan" };
     this.terbitkan(topikPerangkat(sesiId, perangkatId, "perintah"), perintah, 1);
+    this.ingest.lupakanPerangkat(perangkatId);
     const client = this.klienAktif.get(perangkatId);
     if (!client) return;
     const ktx = this.konteks.get(client);
@@ -232,8 +292,21 @@ export class LayananMqtt {
    */
   sesiBerakhir(sesiId: string): void {
     const siaran: Siaran = { v: VERSI_SKEMA, ts: this.opsi.jam(), type: "sesi_berakhir" };
-    this.terbitkan(topikSesi(sesiId, "siaran"), siaran, 1);
+    // Hapus pesan retained statistik/metrik (payload kosong + retain), supaya pelanggan baru
+    // tidak menerima angka sesi lama (catatan B9 dari review 3.5). Dikirim SETELAH siaran selesai
+    // diproses: publish QoS 0 pada tick yang sama membuat siaran QoS 1 hilang di monitor
+    // (temuan tester 3.6).
+    this.terbitkan(topikSesi(sesiId, "siaran"), siaran, 1, false, () => {
+      for (const jenis of ["statistik", "metrik"] as const) {
+        this.aedes.publish(
+          { cmd: "publish", topic: topikSesi(sesiId, jenis), payload: Buffer.alloc(0), qos: 0, retain: true, dup: false },
+          () => {},
+        );
+      }
+    });
     this.opsi.tokenMonitor.hapusSesi(sesiId);
+    // Antrean ditulis (atau dibuang bila sesi sudah dihapus), status perangkat menjadi offline.
+    this.ingest.selesaiSesi(sesiId);
     const klien: Client[] = [];
     for (const client of this.klienAktif.values()) {
       const ktx = this.konteks.get(client);
@@ -246,10 +319,10 @@ export class LayananMqtt {
   }
 
   /** Publish dari server (tidak melewati ACL). */
-  terbitkan(topik: string, isi: unknown, qos: 0 | 1, retain = false): void {
+  terbitkan(topik: string, isi: unknown, qos: 0 | 1, retain = false, selesai: () => void = () => {}): void {
     this.aedes.publish(
       { cmd: "publish", topic: topik, payload: Buffer.from(JSON.stringify(isi)), qos, retain, dup: false },
-      () => {},
+      () => selesai(),
     );
   }
 
@@ -315,6 +388,7 @@ export class LayananMqtt {
     this.emberIp.bersihkan();
     this.opsi.tokenMonitor.bersihkan();
     this.peredamAuth.bersihkan();
+    this.ingest.bersihkan();
   }
 
   private catatTolak(
@@ -410,6 +484,8 @@ export class LayananMqtt {
     for (const s of this.soket) s.destroy();
     await new Promise<void>((selesai) => this.aedes.close(() => selesai()));
     await new Promise<void>((selesai) => this.wss.close(() => selesai()));
+    // Sisa antrean ingest ditulis sebelum database ditutup pemanggil.
+    this.ingest.berhenti();
     this.emberIp.bersihkan();
   }
 }

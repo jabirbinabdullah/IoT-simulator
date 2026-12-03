@@ -295,6 +295,58 @@ describe("repositori: sisipkanBanyakJendela", () => {
   });
 });
 
+describe("repositori: simpanBatch (ingest 3.6)", () => {
+  beforeEach(siapkan);
+  const terakhirTerlihat = (id = "perang0001") => repo.ambilPerangkat(id)!.terakhir_terlihat;
+
+  it("menyimpan jendela dan memperbarui terakhir_terlihat, mengembalikan jumlah jendela", () => {
+    const n = repo.simpanBatch([jendela({ seq: 1 }), jendela({ seq: 2 })], new Map([["perang0001", 5000]]));
+    expect(n).toBe(2);
+    expect(jumlah("jendela_aktivitas")).toBe(2);
+    expect(terakhirTerlihat()).toBe(5000);
+  });
+
+  it("tanpa jendela dan tanpa terlihat: 0 dan tidak ada perubahan", () => {
+    expect(repo.simpanBatch([], new Map())).toBe(0);
+    expect(jumlah("jendela_aktivitas")).toBe(0);
+    expect(terakhirTerlihat()).toBeNull();
+  });
+
+  it("hanya terlihat tanpa jendela tetap memperbarui terakhir_terlihat", () => {
+    expect(repo.simpanBatch([], new Map([["perang0001", 777]]))).toBe(0);
+    expect(terakhirTerlihat()).toBe(777);
+  });
+
+  it("hanya jendela tanpa terlihat tidak mengubah terakhir_terlihat", () => {
+    expect(repo.simpanBatch([jendela()], new Map())).toBe(1);
+    expect(terakhirTerlihat()).toBeNull();
+  });
+
+  it("perangkat yang sudah dicabut: terakhir_terlihat tidak diubah", () => {
+    repo.perbaruiTerakhirTerlihat("perang0001", 100);
+    repo.cabutPerangkat("perang0001", 200);
+    repo.simpanBatch([], new Map([["perang0001", 9999]]));
+    expect(terakhirTerlihat()).toBe(100);
+  });
+
+  it("id perangkat yang tidak ada di peta terlihat diabaikan tanpa galat", () => {
+    expect(() => repo.simpanBatch([jendela()], new Map([["hantu", 1]]))).not.toThrow();
+    expect(jumlah("jendela_aktivitas")).toBe(1);
+  });
+
+  it("galat FK pada satu jendela membatalkan SELURUH batch, termasuk terakhir_terlihat (rollback)", () => {
+    const batch = [jendela({ seq: 1 }), jendela({ seq: 2 }), jendela({ seq: 3, perangkat_id: "hantu" })];
+    expect(() => repo.simpanBatch(batch, new Map([["perang0001", 5000]]))).toThrow(/FOREIGN KEY/);
+    expect(jumlah("jendela_aktivitas")).toBe(0);
+    expect(terakhirTerlihat()).toBeNull();
+  });
+
+  it("setelah rollback, batch berikutnya yang sah tetap bisa disimpan", () => {
+    expect(() => repo.simpanBatch([jendela({ perangkat_id: "hantu" })], new Map())).toThrow();
+    expect(repo.simpanBatch([jendela()], new Map([["perang0001", 1]]))).toBe(1);
+  });
+});
+
 describe("repositori: peristiwa", () => {
   beforeEach(siapkan);
 

@@ -225,6 +225,18 @@ export function buatRepositori(db: BasisData) {
     return daftar.length;
   });
 
+  /**
+   * Batch ingest (tugas 3.6): jendela baru + terakhir_terlihat perangkat dalam SATU transaksi.
+   * Galat (mis. FK karena sesi baru dihapus) membatalkan seluruh batch.
+   */
+  const simpanBatch = db.transaction(
+    (jendela: readonly BarisJendela[], terlihat: ReadonlyMap<string, number>) => {
+      for (const j of jendela) s.sisipkanJendela.run(j);
+      for (const [id, waktu] of terlihat) s.perbaruiTerakhirTerlihat.run(waktu, id);
+      return jendela.length;
+    },
+  );
+
   return {
     // --- sesi ---
     buatSesi(sesi: Pick<BarisSesi, "id" | "kode" | "judul" | "dibuat_pada">): void {
@@ -295,6 +307,12 @@ export function buatRepositori(db: BasisData) {
     // --- jendela_aktivitas ---
     sisipkanBanyakJendela: (daftar: readonly BarisJendela[]): number =>
       daftar.length === 0 ? 0 : sisipkanBanyakJendela(daftar),
+    /**
+     * Simpan batch ingest: jendela + terakhir_terlihat (perangkat → waktu server terakhir) dalam
+     * satu transaksi. terakhir_terlihat perangkat yang sudah dicabut tidak diubah.
+     */
+    simpanBatch: (jendela: readonly BarisJendela[], terlihat: ReadonlyMap<string, number>): number =>
+      jendela.length === 0 && terlihat.size === 0 ? 0 : simpanBatch(jendela, terlihat),
 
     // --- peristiwa ---
     catatPeristiwa(p: PeristiwaBaru): void {

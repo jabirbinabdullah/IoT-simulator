@@ -303,6 +303,49 @@ Pemasangan (tugas 3.5, disetujui lead 02-12-2026), kode di `apps/server/src/mqtt
   memutus klien ±2 detik kemudian. Publish setelah itu (termasuk Last Will) ditolak. Token
   monitor sesi itu ikut hangus.
 
+### Ingest (tugas 3.6, disetujui lead 03-12-2026, K1–K6), kode di `apps/server/src/ingest/`
+
+```mermaid
+flowchart TD
+  HP["HP: PUBLISH telemetri/status"] --> ACL{"authorizePublish:<br/>ACL + ukuran ≤ 1 KB"}
+  ACL -->|langgar| PUTUS["putus + tolak_acl"]
+  ACL -->|ok| R{"ember pesan per perangkat<br/>40, +2/dtk (K2)"}
+  R -->|habis| B1["buang + tolak_rate"]
+  R -->|ok| Z{"UTF-8 + JSON + zod<br/>+ |ts − jam server| ≤ 1 hari"}
+  Z -->|gagal| B2["buang + tolak_skema<br/>(alasan + path saja)"]
+  Z -->|ok| ING["potong langkah ≤ 4/dtk, lompatan ≤ 3/dtk (K3)<br/>lacak seq (K4), latensi (K6)"]
+  ING --> Q["antrean memori (maks 10.000)"] -->|tiap 1 dtk| DB[("1 transaksi: jendela +<br/>terakhir_terlihat")]
+  ING --> MEM["keadaan per perangkat di memori → statistik 3.7"]
+  B1 & B2 -.-> F["authorizeForward: hanya payload yang lolos<br/>yang diteruskan ke proyektor"]
+```
+
+- **K1:** pesan gagal JSON/skema/`ts` **dibuang** dan dicatat `tolak_skema` `{alasan: json|skema|ts, path}`;
+  koneksi tidak diputus (HP asli memakai skema zod yang sama, jadi HP dengan bug tidak terjebak
+  sambung-ulang). Pesan yang dibuang tidak pernah sampai ke proyektor (`authorizeForward`).
+- **K2:** ember pesan per perangkat kapasitas 40, isi ulang 2/detik (normal 0,5/detik;
+  store-and-forward ≤ 30 jendela sekaligus). Kelebihan dibuang + `tolak_rate {alasan: pesan}`.
+  Batas laju dicek **sebelum** `JSON.parse`.
+- **K3 (B10):** langkah dan lompatan dibatasi menurut jam server: izin langkah 240 (+4/detik),
+  lompatan 180 (+3/detik). Kelebihan dipotong; yang disimpan ke DB adalah angka setelah dipotong,
+  dan dicatat `tolak_rate {alasan: langkah_dipotong | lompatan_dipotong, dipotong}`.
+- **K4:** `seq` lebih besar dari sebelumnya → celahnya dihitung "hilang". `seq` mundur/ganda →
+  disimpan, tetapi langkah/lompatannya **tidak** masuk total ("terlambat"). Pelacakan `seq`
+  dimulai ulang pada setiap koneksi baru (HP yang dimuat ulang mulai dari seq 0).
+- **K5:** status di DB ditentukan server: klien siap → `online`, putus tanpa koneksi pengganti →
+  `offline`, pesan status → `latar`/`online`/`offline`. Peristiwa hanya ditulis bila status
+  berubah. Koneksi lama dengan ID sama dinonaktifkan saat koneksi baru lolos autentikasi,
+  sehingga Last Will-nya tidak menimpa status `online` (catatan B9).
+- **K6:** `latensi_ms = diterima − (ts + clock_offset_ms)`, dibatasi 0–60.000; `null` bila HP
+  belum mengirim `clock_offset_ms` di status `online`.
+- `received_at`/`diterima_pada` dan `bytes_terkirim` (panjang payload) diisi server.
+- Semua peristiwa penolakan memakai peredam (1 baris per menit per perangkat per alasan +
+  baris sisa hitungan).
+- Sesi berakhir: antrean ditulis, perangkat sesi menjadi `offline`, pesan retained
+  `statistik`/`metrik` dihapus (payload kosong + retain). Sesi dihapus: baris antrean sesi itu
+  dibuang supaya FK tidak menggagalkan satu batch. Server ditutup: sisa antrean ditulis.
+- Total langkah/lompatan disimpan di memori; bila server restart di tengah kuliah, total kembali
+  ke 0 (catatan untuk 3.7).
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.
@@ -334,7 +377,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 flowchart LR
   X["Penyerang / mahasiswa iseng"] -->|"tebak kode sesi"| J["/api/join<br/>rate limit per IP + kode 6 karakter<br/>(≈ 887 juta kombinasi)"]
   X -->|"palsukan HP lain"| A["ACL: publish hanya ke topik sendiri<br/>token 256-bit, hash SHA-256"]
-  X -->|"banjiri pesan"| R["rate limit 5 pesan/dtk/perangkat<br/>payload maks 1 KB → putus"]
+  X -->|"banjiri pesan"| R["rate limit 40 pesan, +2/dtk/perangkat<br/>payload maks 1 KB → putus"]
   X -->|"pesan rusak / XSS"| V["validasi zod + escape di UI<br/>nama disaring"]
   X -->|"masuk panel dosen"| L["kata sandi .env + cookie httpOnly/Secure<br/>+ batas 5 percobaan/menit"]
   X -->|"intip data"| P["tanpa data mentah, tanpa NIM/email,<br/>hapus sesi satu tombol, retensi 7 hari"]
@@ -488,7 +531,8 @@ Butir tambahan dari review keamanan Fase 2 (tugas 2.9, temuan C2):
 - [ ] **B9 Ukuran pesan:** server WebSocket memakai `maxPayload` ±4 KB. Panjang byte payload
   dicek (≤ `UKURAN_MAKS_PAYLOAD`) **sebelum** `toString()`/`JSON.parse`; pelanggaran → koneksi
   diputus. `bodyLimit` Fastify kecil (mis. 4 KB). *(3.5: `maxPayload` 4 KB dan cek panjang byte
-  di `authorizePublish` sudah dipasang; `JSON.parse` + zod menyusul di ingest 3.6.)*
+  di `authorizePublish` sudah dipasang; 3.6: UTF-8 ketat + `JSON.parse` + zod setelah cek
+  panjang byte dan batas laju.)*
   **Penting (review 3.5 T1):** `maxPayload` hanya membatasi SATU pesan WebSocket, bukan satu
   paket MQTT. Pesan-pesan disambung menjadi satu aliran, dan pengurai MQTT akan menampung paket
   sebesar yang diklaim headernya (hingga ±256 MB) sebelum login. Karena itu ada penjaga ukuran
