@@ -99,6 +99,26 @@ export interface PeristiwaBaru {
   detail?: Record<string, string | number | boolean | null> | null;
 }
 
+/** Baris tabel tantangan (tugas 3.8b). */
+export interface BarisTantangan {
+  id: string;
+  sesi_id: string;
+  jenis: "lompat_n" | "langkah_n" | "semua_diam";
+  target: number;
+  mulai_pada: number;
+  berakhir_pada: number;
+  status: "berjalan" | "selesai" | "batal";
+  berhasil: 0 | 1 | null;
+}
+
+/** Hasil satu perangkat dalam satu tantangan (tabel hasil_tantangan). */
+export interface HasilTantanganBaru {
+  perangkat_id: string;
+  progres: number;
+  selesai_pada: number | null;
+  peringkat: number | null;
+}
+
 export interface BarisPeristiwa {
   id: number;
   sesi_id: string;
@@ -215,6 +235,30 @@ export function buatRepositori(db: BasisData) {
        WHERE j.sesi_id = ? AND p.dicabut_pada IS NULL
        GROUP BY j.perangkat_id`,
     ),
+
+    // tantangan (tugas 3.8b)
+    buatTantangan: db.prepare<[Omit<BarisTantangan, "status" | "berhasil">]>(
+      `INSERT INTO tantangan (id, sesi_id, jenis, target, mulai_pada, berakhir_pada)
+       VALUES (@id, @sesi_id, @jenis, @target, @mulai_pada, @berakhir_pada)`,
+    ),
+    ambilTantangan: db.prepare<[string], BarisTantangan>("SELECT * FROM tantangan WHERE id = ?"),
+    akhiriTantangan: db.prepare<["selesai" | "batal", 0 | 1 | null, number, string]>(
+      "UPDATE tantangan SET status = ?, berhasil = ?, berakhir_pada = ? WHERE id = ? AND status = 'berjalan'",
+    ),
+    batalkanTantanganBerjalan: db.prepare<[number]>(
+      "UPDATE tantangan SET status = 'batal', berakhir_pada = MIN(berakhir_pada, ?) WHERE status = 'berjalan'",
+    ),
+    simpanHasilTantangan: db.prepare<[HasilTantanganBaru & { tantangan_id: string }]>(
+      // Hanya perangkat yang belum dicabut (S2, review 3.8a).
+      `INSERT INTO hasil_tantangan (tantangan_id, perangkat_id, progres, selesai_pada, peringkat)
+       SELECT @tantangan_id, @perangkat_id, @progres, @selesai_pada, @peringkat
+       WHERE EXISTS (SELECT 1 FROM perangkat WHERE id = @perangkat_id AND dicabut_pada IS NULL)
+       ON CONFLICT (tantangan_id, perangkat_id) DO UPDATE SET
+         progres = excluded.progres, selesai_pada = excluded.selesai_pada, peringkat = excluded.peringkat`,
+    ),
+    hasilTantangan: db.prepare<[string], HasilTantanganBaru>(
+      "SELECT perangkat_id, progres, selesai_pada, peringkat FROM hasil_tantangan WHERE tantangan_id = ? ORDER BY perangkat_id",
+    ),
   };
 
   const catat = (p: PeristiwaBaru) =>
@@ -256,7 +300,63 @@ export function buatRepositori(db: BasisData) {
     },
   );
 
+  /** Tantangan baru + peristiwa tantangan_mulai dalam satu transaksi. */
+  const buatTantangan = db.transaction((t: Omit<BarisTantangan, "status" | "berhasil">) => {
+    s.buatTantangan.run(t);
+    catat({
+      sesi_id: t.sesi_id,
+      perangkat_id: null,
+      waktu: t.mulai_pada,
+      jenis: "tantangan_mulai",
+      detail: { id: t.id, jenis: t.jenis, target: t.target },
+    });
+  });
+
+  /**
+   * Tantangan berakhir (K6): status + hasil semua perangkat + peristiwa dalam satu transaksi.
+   * Tidak melakukan apa-apa bila tantangan sudah tidak berjalan.
+   */
+  const akhiriTantangan = db.transaction(
+    (
+      id: string,
+      akhir: { status: "selesai" | "batal"; berhasil: boolean | null; waktu: number },
+      hasil: readonly HasilTantanganBaru[],
+    ): boolean => {
+      const berhasil = akhir.berhasil === null ? null : akhir.berhasil ? 1 : 0;
+      if (s.akhiriTantangan.run(akhir.status, berhasil, akhir.waktu, id).changes !== 1) return false;
+      for (const h of hasil) s.simpanHasilTantangan.run({ ...h, tantangan_id: id });
+      const sesiId = s.ambilTantangan.get(id)!.sesi_id;
+      catat({
+        sesi_id: sesiId,
+        perangkat_id: null,
+        waktu: akhir.waktu,
+        jenis: "tantangan_selesai",
+        detail: { id, status: akhir.status, berhasil: akhir.berhasil },
+      });
+      return true;
+    },
+  );
+
   return {
+    // --- tantangan (tugas 3.8b) ---
+    buatTantangan(t: Omit<BarisTantangan, "status" | "berhasil">): void {
+      buatTantangan(t);
+    },
+    ambilTantangan: (id: string): BarisTantangan | undefined => s.ambilTantangan.get(id),
+    /** true bila tantangan tadinya berjalan dan sekarang tercatat berakhir. */
+    akhiriTantangan: (
+      id: string,
+      akhir: { status: "selesai" | "batal"; berhasil: boolean | null; waktu: number },
+      hasil: readonly HasilTantanganBaru[],
+    ): boolean => akhiriTantangan(id, akhir, hasil),
+    /** K6: saat server menyala, tantangan yang masih "berjalan" (sisa proses lama) menjadi batal. */
+    batalkanTantanganBerjalan: (waktu: number): number => s.batalkanTantanganBerjalan.run(waktu).changes,
+    /** Hasil satu HP saat ia selesai (K6). Perangkat yang sudah dicabut dilewati (S2). */
+    simpanHasilTantangan: (tantanganId: string, h: HasilTantanganBaru): void => {
+      s.simpanHasilTantangan.run({ ...h, tantangan_id: tantanganId });
+    },
+    hasilTantangan: (tantanganId: string): HasilTantanganBaru[] => s.hasilTantangan.all(tantanganId),
+
     // --- sesi ---
     buatSesi(sesi: Pick<BarisSesi, "id" | "kode" | "judul" | "dibuat_pada">): void {
       s.buatSesi.run(sesi.id, sesi.kode, sesi.judul, sesi.dibuat_pada);

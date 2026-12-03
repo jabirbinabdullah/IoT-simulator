@@ -20,8 +20,15 @@ import { Aedes, type Client } from "aedes";
 import type { FastifyInstance } from "fastify";
 import { createWebSocketStream, WebSocketServer } from "ws";
 import { topikPerangkat, topikSesi, uraiTopik, VERSI_SKEMA, type Perintah, type Siaran } from "@iot/shared";
+import {
+  MesinTantangan,
+  type Aksi,
+  type HasilMulai,
+  type JenisTantangan,
+  type TantanganBerakhir,
+} from "../aturan/mesin-tantangan.js";
 import type { Repositori } from "../db/repositori.js";
-import { LayananIngest } from "../ingest/layanan-ingest.js";
+import { LayananIngest, type IdentitasPerangkat } from "../ingest/layanan-ingest.js";
 import { buatIdPendek } from "../keamanan/acak.js";
 import { ipKlien, kunciLajuIp } from "../keamanan/ip-klien.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
@@ -86,6 +93,8 @@ export class LayananMqtt {
   readonly penghitung: Penghitung;
   /** siaran statistik + metrik tiap 1 dtk (3.7b) */
   readonly agregator: Agregator;
+  /** mesin tantangan (3.8b); progres hanya di memori, DB ditulis saat HP selesai/tantangan berakhir (K6) */
+  readonly tantangan: MesinTantangan;
   /** payload pesan perangkat yang lolos ingest (untuk authorizeForward) */
   private readonly lolosIngest = new WeakSet<Buffer>();
   /** koneksi lama yang sedang digantikan koneksi baru ber-ID sama (K5) */
@@ -124,11 +133,13 @@ export class LayananMqtt {
       catat: (galat, berulang) => this.log?.error({ err: galat, berulang }, "galat ingest"),
     });
     this.penghitung = new Penghitung();
+    this.tantangan = new MesinTantangan(opsi.jam);
     this.ingest = new LayananIngest({
       repo: opsi.repo,
       jam: opsi.jam,
       penghitung: this.penghitung,
       padaGalat: (galat, pesan) => this.log?.error({ err: galat }, pesan),
+      padaTelemetri: (p, angka) => this.telemetriTantangan(p, angka),
     });
     this.agregator = new Agregator({
       repo: opsi.repo,
@@ -138,6 +149,8 @@ export class LayananMqtt {
       terbitkan: (topik, isi) => this.terbitkan(topik, isi, 0, true),
       jumlahKlienSesi: (sesiId) => this.jumlahKlienSesi(sesiId),
       padaGalat: (galat, pesan) => this.log?.error({ err: galat }, pesan),
+      tantangan: this.tantangan,
+      padaAksi: (aksi) => this.jalankanAksi(aksi),
     });
     this.emberIp = new EmberToken({ ...BATAS_KONEKSI_IP, jam: opsi.jam });
     this.wss = new WebSocketServer({ noServer: true, maxPayload: MAKS_PAYLOAD_WS });
@@ -299,6 +312,8 @@ export class LayananMqtt {
     app.addHook("onReady", async () => {
       // T6: saat menyala belum ada koneksi MQTT; status "online" sisa proses lama (crash) dibuang.
       this.opsi.repo.offlinkanSemua();
+      // K6: tantangan "berjalan" sisa proses lama tidak dipulihkan; dicatat batal.
+      this.opsi.repo.batalkanTantanganBerjalan(this.opsi.jam());
       await this.aedes.listen();
       this.ingest.mulai();
       // D6: total langkah/lompatan sesi aktif dipulihkan dari DB, lalu siaran statistik dimulai.
@@ -346,6 +361,8 @@ export class LayananMqtt {
     const perintah: Perintah = { v: VERSI_SKEMA, id: buatIdPendek(), ts: this.opsi.jam(), type: "dikeluarkan" };
     this.terbitkan(topikPerangkat(sesiId, perangkatId, "perintah"), perintah, 1);
     this.ingest.lupakanPerangkat(perangkatId);
+    // S2: progres tantangan dibuang dan telemetri yang masih dalam perjalanan diabaikan.
+    this.tantangan.lupakanPerangkat(sesiId, perangkatId);
     const client = this.klienAktif.get(perangkatId);
     if (!client) return;
     const ktx = this.konteks.get(client);
@@ -372,6 +389,14 @@ export class LayananMqtt {
       }
     });
     this.opsi.tokenMonitor.hapusSesi(sesiId);
+    // K6: tantangan berjalan menjadi batal (tanpa siaran sendiri; sesi_berakhir sudah cukup).
+    // Bila sesi sudah dihapus, barisnya sudah ikut terhapus (CASCADE), jadi DB tidak ditulis.
+    try {
+      const batal = this.tantangan.selesaiSesi(sesiId);
+      if (batal && this.opsi.repo.ambilSesi(sesiId)) this.simpanAkhir(batal);
+    } catch (galat) {
+      this.log?.error({ err: galat }, "batalkan tantangan saat sesi berakhir gagal");
+    }
     // Antrean ditulis (atau dibuang bila sesi sudah dihapus), status perangkat menjadi offline.
     this.ingest.selesaiSesi(sesiId);
     const klien: Client[] = [];
@@ -383,6 +408,123 @@ export class LayananMqtt {
       }
     }
     this.tundaPutus(klien);
+  }
+
+  // -------------------------------------------------------------------------
+  // Tantangan (tugas 3.8b)
+
+  /**
+   * Mulai tantangan di sesi aktif (rute dosen sudah memeriksa sesi dan body). Baris DB +
+   * peristiwa ditulis dulu; bila gagal, tantangan di mesin dibatalkan lagi dan galat dilempar.
+   * Berhasil → siaran tantangan_mulai (QoS 1).
+   */
+  mulaiTantangan(sesiId: string, m: { kind: JenisTantangan; target: number; durasiS: number }): HasilMulai {
+    const hasil = this.tantangan.mulai(sesiId, {
+      id: buatIdPendek(),
+      kind: m.kind,
+      target: m.target,
+      durasiMs: m.durasiS * 1000,
+      onlineAwal: this.opsi.repo.hitungOnline(sesiId, "hp"),
+    });
+    if (!hasil.ok) return hasil;
+    const t = hasil.tantangan;
+    try {
+      this.opsi.repo.buatTantangan({
+        id: t.id,
+        sesi_id: sesiId,
+        jenis: t.kind,
+        target: t.target,
+        mulai_pada: t.mulaiPada,
+        berakhir_pada: t.endsAt,
+      });
+    } catch (galat) {
+      this.tantangan.batal(sesiId);
+      throw galat;
+    }
+    const siaran: Siaran = {
+      v: VERSI_SKEMA,
+      ts: t.mulaiPada,
+      type: "tantangan_mulai",
+      challenge: { id: t.id, kind: t.kind, target: t.target, ends_at: t.endsAt },
+    };
+    this.terbitkan(topikSesi(sesiId, "siaran"), siaran, 1);
+    return hasil;
+  }
+
+  /** Batalkan tantangan berjalan (dosen): DB + siaran tantangan_selesai. false bila tidak ada. */
+  batalTantangan(sesiId: string): boolean {
+    const batal = this.tantangan.batal(sesiId);
+    if (!batal) return false;
+    this.jalankanAksi([{ jenis: "berakhir", sesiId, ...batal }]);
+    return true;
+  }
+
+  /**
+   * Kait ingest: telemetri sah dan baru. Hanya HP asli yang belum dicabut dan memang milik sesi
+   * koneksinya yang dihitung (K8, S2, S3). Identitas `p` berasal dari koneksi, bukan isi pesan.
+   */
+  private telemetriTantangan(p: IdentitasPerangkat, angka: { langkah: number; lompatan: number }): void {
+    const aktif = this.tantangan.aktif(p.sesiId);
+    if (!aktif || aktif.kind === "semua_diam") return;
+    const perangkat = this.opsi.repo.ambilPerangkat(p.perangkatId);
+    if (!perangkat || perangkat.jenis !== "hp" || perangkat.dicabut_pada !== null || perangkat.sesi_id !== p.sesiId) {
+      return;
+    }
+    const aksi = this.tantangan.telemetri(p.sesiId, p.perangkatId, angka);
+    if (aksi.length > 0) this.jalankanAksi(aksi);
+  }
+
+  /**
+   * Menjalankan aksi mesin. Pesan ke HP dikirim lebih dulu; galat DB hanya dicatat ke log,
+   * supaya HP tetap menerima hasilnya.
+   */
+  private jalankanAksi(aksi: readonly Aksi[]): void {
+    for (const a of aksi) {
+      if (a.jenis === "hp_selesai") {
+        const perintah: Perintah = {
+          v: VERSI_SKEMA,
+          id: buatIdPendek(),
+          ts: a.waktu,
+          type: "tantangan_selesai",
+          challenge_id: a.tantanganId,
+          rank: a.rank,
+        };
+        this.terbitkan(topikPerangkat(a.sesiId, a.perangkatId, "perintah"), perintah, 1);
+        try {
+          this.opsi.repo.simpanHasilTantangan(a.tantanganId, {
+            perangkat_id: a.perangkatId,
+            progres: a.progres,
+            selesai_pada: a.waktu,
+            peringkat: a.rank,
+          });
+        } catch (galat) {
+          this.log?.error({ err: galat }, "simpan hasil tantangan gagal");
+        }
+      } else {
+        const siaran: Siaran = { v: VERSI_SKEMA, ts: a.waktu, type: "tantangan_selesai", challenge_id: a.tantangan.id };
+        if (a.success !== undefined) siaran.success = a.success;
+        this.terbitkan(topikSesi(a.sesiId, "siaran"), siaran, 1);
+        try {
+          this.simpanAkhir(a);
+        } catch (galat) {
+          this.log?.error({ err: galat }, "simpan akhir tantangan gagal");
+        }
+      }
+    }
+  }
+
+  /** K6: status + hasil semua HP (yang belum dicabut, S2) + peristiwa dalam satu transaksi. */
+  private simpanAkhir(b: TantanganBerakhir): void {
+    this.opsi.repo.akhiriTantangan(
+      b.tantangan.id,
+      { status: b.status, berhasil: b.success ?? null, waktu: b.waktu },
+      b.hasil.map((h) => ({
+        perangkat_id: h.perangkatId,
+        progres: h.progres,
+        selesai_pada: h.selesaiPada,
+        peringkat: h.rank,
+      })),
+    );
   }
 
   /**

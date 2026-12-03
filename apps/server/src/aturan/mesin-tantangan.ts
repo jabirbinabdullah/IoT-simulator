@@ -22,24 +22,35 @@
  * Jam selalu jam server (B10).
  */
 import type { JENIS_TANTANGAN } from "@iot/shared";
+import { BATAS_LANGKAH, BATAS_LOMPATAN } from "../ingest/layanan-ingest.js";
 
 export type JenisTantangan = (typeof JENIS_TANTANGAN)[number];
 
-/** T8/K1: unit progres paling banyak per detik (sama dengan laju isi ulang K3 di ingest). */
+/**
+ * T8/K1: unit progres paling banyak per detik. Diambil dari laju isi ulang K3 di ingest, supaya
+ * hanya ada satu sumber angka (review 3.8a, R3).
+ */
 export const PLAFON_PER_DETIK: Readonly<Record<"lompat_n" | "langkah_n", number>> = {
-  lompat_n: 3,
-  langkah_n: 4,
+  lompat_n: BATAS_LOMPATAN.isiPerDetik,
+  langkah_n: BATAS_LANGKAH.isiPerDetik,
 };
 /** K1: telemetri pertama mewakili satu jendela (± 2 dtk) yang sudah berlalu. */
 export const JEDA_AWAL_MS = 2000;
 /** K4: porsi minimal HP online yang diam. */
 export const AMBANG_DIAM = 0.9;
+/**
+ * S4 (review 3.8a): semua_diam hanya bisa berhasil bila HP online paling sedikit setengah dari
+ * jumlah online saat tantangan dimulai (kelas tidak bisa "menang" dengan menutup aplikasi).
+ */
+export const PORSI_ONLINE_MIN = 0.5;
 
 export interface MulaiTantangan {
   id: string;
   kind: JenisTantangan;
   target: number;
   durasiMs: number;
+  /** HP asli online (D1) saat tantangan dimulai; dasar syarat S4 untuk semua_diam */
+  onlineAwal: number;
 }
 
 export interface TantanganAktif {
@@ -48,6 +59,7 @@ export interface TantanganAktif {
   target: number;
   mulaiPada: number;
   endsAt: number;
+  onlineAwal: number;
 }
 
 export interface HasilPerangkat {
@@ -100,6 +112,11 @@ interface KeadaanSesi {
   urutanSelesai: number;
   /** semua_diam: waktu pertama syarat terpenuhi tanpa terputus; null = belum/terputus */
   diamSejak: number | null;
+  /**
+   * S2 (review 3.8a): perangkat yang sudah dikeluarkan di sesi ini. Telemetri yang masih dalam
+   * perjalanan tidak boleh menghidupkan progresnya lagi. Ukurannya dibatasi jumlah perangkat sesi.
+   */
+  dikeluarkan: Set<string>;
   /** K7: total sejak sesi mulai */
   rulesFired: number;
 }
@@ -120,6 +137,7 @@ export class MesinTantangan {
       target: m.target,
       mulaiPada: kini,
       endsAt: kini + m.durasiMs,
+      onlineAwal: Math.max(0, m.onlineAwal),
     };
     s.tantangan = tantangan;
     s.progres = new Map();
@@ -146,7 +164,7 @@ export class MesinTantangan {
   telemetri(sesiId: string, perangkatId: string, angka: { langkah: number; lompatan: number }): Aksi[] {
     const s = this.sesi.get(sesiId);
     const t = s?.tantangan;
-    if (!s || !t || t.kind === "semua_diam") return [];
+    if (!s || !t || t.kind === "semua_diam" || s.dikeluarkan.has(perangkatId)) return [];
     const kini = this.jam();
     // Waktu habis: tidak dihitung lagi walau periksa() belum sempat berjalan.
     if (kini >= t.endsAt || kini < t.mulaiPada) return [];
@@ -159,10 +177,11 @@ export class MesinTantangan {
     if (p.selesaiPada !== null) return [];
 
     const unit = t.kind === "lompat_n" ? angka.lompatan : angka.langkah;
-    const plafon = Math.floor((PLAFON_PER_DETIK[t.kind] * (kini - p.titikMulai)) / 1000);
+    // R1 (review 3.8a): bila jam server mundur, plafon tidak negatif dan progres tidak pernah turun.
+    const plafon = Math.max(0, Math.floor((PLAFON_PER_DETIK[t.kind] * (kini - p.titikMulai)) / 1000));
     // Kelebihan dibuang, tidak ditabung (T8). Angka aneh (negatif/NaN) dianggap 0.
     const tambah = Number.isFinite(unit) && unit > 0 ? Math.floor(unit) : 0;
-    p.progres = Math.min(p.progres + tambah, plafon, t.target);
+    p.progres = Math.max(p.progres, Math.min(p.progres + tambah, plafon, t.target));
 
     if (p.progres < t.target) return [];
     p.selesaiPada = kini;
@@ -181,7 +200,9 @@ export class MesinTantangan {
     const kini = this.jam();
 
     if (t.kind === "semua_diam") {
-      const terpenuhi = kelas.online >= 1 && kelas.diam >= AMBANG_DIAM * kelas.online;
+      const terpenuhi =
+        kelas.online >= Math.max(1, PORSI_ONLINE_MIN * t.onlineAwal) &&
+        kelas.diam >= AMBANG_DIAM * kelas.online;
       if (!terpenuhi) s.diamSejak = null;
       else {
         s.diamSejak ??= kini;
@@ -249,9 +270,17 @@ export class MesinTantangan {
     return this.sesi.get(sesiId)?.rulesFired ?? 0;
   }
 
-  /** Perangkat dikeluarkan: progresnya dibuang (tidak tampil lagi, tidak ditulis ke DB). */
-  lupakanPerangkat(perangkatId: string): void {
-    for (const s of this.sesi.values()) s.progres.delete(perangkatId);
+  /**
+   * Perangkat dikeluarkan: progresnya dibuang (tidak tampil lagi, tidak ditulis ke DB), dan
+   * telemetri berikutnya dari ID itu diabaikan selama sesi ini (S2). Sesi tanpa keadaan di mesin
+   * tidak dibuatkan entri: tantangan berikutnya hanya bisa dimulai dosen, dan perangkat yang sudah
+   * dicabut tidak bisa login lagi.
+   */
+  lupakanPerangkat(sesiId: string, perangkatId: string): void {
+    const s = this.sesi.get(sesiId);
+    if (!s) return;
+    s.progres.delete(perangkatId);
+    s.dikeluarkan.add(perangkatId);
   }
 
   /**
@@ -281,7 +310,7 @@ export class MesinTantangan {
   private ambilAtauBuat(sesiId: string): KeadaanSesi {
     let s = this.sesi.get(sesiId);
     if (!s) {
-      s = { tantangan: null, progres: new Map(), urutanSelesai: 0, diamSejak: null, rulesFired: 0 };
+      s = { tantangan: null, progres: new Map(), urutanSelesai: 0, diamSejak: null, rulesFired: 0, dikeluarkan: new Set() };
       this.sesi.set(sesiId, s);
     }
     return s;

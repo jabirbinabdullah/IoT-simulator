@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { BATAS_LANGKAH, BATAS_LOMPATAN } from "../ingest/layanan-ingest.js";
 import { AMBANG_DIAM, JEDA_AWAL_MS, MesinTantangan, PLAFON_PER_DETIK } from "./mesin-tantangan.js";
 
 const T0 = 1_000_000;
@@ -11,7 +12,7 @@ beforeEach(() => {
 });
 
 const mulaiLompat = (target = 10, durasiMs = 600_000, sesi = "s1", id = "t1") =>
-  m.mulai(sesi, { id, kind: "lompat_n", target, durasiMs });
+  m.mulai(sesi, { id, kind: "lompat_n", target, durasiMs, onlineAwal: 0 });
 
 /** Progres seorang HP, dibaca lewat leaderboard (0 bila tidak tampil). */
 function progresDari(id: string, sesi = "s1"): number {
@@ -75,20 +76,20 @@ describe("plafon progres (T8/K1)", () => {
   });
 
   it("langkah_n memakai 4 per detik dan field langkah", () => {
-    m.mulai("s1", { id: "t1", kind: "langkah_n", target: 100, durasiMs: 600_000 });
+    m.mulai("s1", { id: "t1", kind: "langkah_n", target: 100, durasiMs: 600_000, onlineAwal: 0 });
     kini = T0 + 1000;
     m.telemetri("s1", "hp1", { langkah: 50, lompatan: 0 });
     expect(progresDari("hp1")).toBe(4);
   });
 
   it("langkah_n mengabaikan lompatan, dan lompat_n mengabaikan langkah", () => {
-    m.mulai("s1", { id: "t1", kind: "langkah_n", target: 100, durasiMs: 600_000 });
+    m.mulai("s1", { id: "t1", kind: "langkah_n", target: 100, durasiMs: 600_000, onlineAwal: 0 });
     kini = T0 + 1000;
     m.telemetri("s1", "hp1", { langkah: 0, lompatan: 50 });
     expect(progresDari("hp1")).toBe(0);
 
     const m2 = new MesinTantangan(() => kini);
-    m2.mulai("x", { id: "t", kind: "lompat_n", target: 100, durasiMs: 600_000 });
+    m2.mulai("x", { id: "t", kind: "lompat_n", target: 100, durasiMs: 600_000, onlineAwal: 0 });
     m2.telemetri("x", "hp1", { langkah: 50, lompatan: 0 });
     expect(m2.leaderboard("x", new Map([["hp1", "a"]]), 10)).toEqual([]);
   });
@@ -157,7 +158,7 @@ describe("telemetri yang diabaikan dan input rusak", () => {
   });
 
   it("semua_diam mengabaikan telemetri", () => {
-    m.mulai("s1", { id: "d", kind: "semua_diam", target: 5, durasiMs: 60_000 });
+    m.mulai("s1", { id: "d", kind: "semua_diam", target: 5, durasiMs: 60_000, onlineAwal: 0 });
     kini = T0 + 1000;
     expect(m.telemetri("s1", "hp1", { langkah: 100, lompatan: 100 })).toEqual([]);
     expect(m.ringkasan("s1")?.completed).toBe(0);
@@ -224,7 +225,7 @@ describe("periksa(): tantangan individu", () => {
 
 describe("periksa(): semua_diam (K4)", () => {
   const mulaiDiam = (target = 5, durasiMs = 60_000) =>
-    m.mulai("s1", { id: "d", kind: "semua_diam", target, durasiMs });
+    m.mulai("s1", { id: "d", kind: "semua_diam", target, durasiMs, onlineAwal: 0 });
 
   it("berhasil setelah target detik berturut-turut semua diam", () => {
     mulaiDiam(5);
@@ -302,7 +303,7 @@ describe("satu tantangan per sesi (K5, K7)", () => {
     const h = mulaiLompat(3, 5000);
     expect(h).toEqual({
       ok: true,
-      tantangan: { id: "t1", kind: "lompat_n", target: 3, mulaiPada: T0, endsAt: T0 + 5000 },
+      tantangan: { id: "t1", kind: "lompat_n", target: 3, mulaiPada: T0, endsAt: T0 + 5000, onlineAwal: 0 },
     });
   });
 
@@ -415,7 +416,7 @@ describe("leaderboard (K2)", () => {
 
   it("semua_diam dan tanpa tantangan menghasilkan null", () => {
     expect(m.leaderboard("s1", nama(), 10)).toBeNull();
-    m.mulai("s1", { id: "d", kind: "semua_diam", target: 5, durasiMs: 60_000 });
+    m.mulai("s1", { id: "d", kind: "semua_diam", target: 5, durasiMs: 60_000, onlineAwal: 0 });
     expect(m.leaderboard("s1", nama(), 10)).toBeNull();
   });
 
@@ -464,22 +465,67 @@ describe("ringkasan, batal, lupakanPerangkat, selesaiSesi", () => {
     expect(m.batal("tidakada")).toBeNull();
   });
 
-  it("lupakanPerangkat membuang progres HP itu dari semua sesi", () => {
+  it("lupakanPerangkat membuang progres HP itu hanya di sesinya", () => {
     mulaiLompat(3);
     mulaiLompat(3, 600_000, "s2", "t2");
     kini = T0 + 1000;
     m.telemetri("s1", "a", { langkah: 0, lompatan: 3 });
     m.telemetri("s1", "b", { langkah: 0, lompatan: 2 });
     m.telemetri("s2", "a", { langkah: 0, lompatan: 2 });
-    m.lupakanPerangkat("a");
+    m.lupakanPerangkat("s1", "a");
     expect(m.ringkasan("s1")?.completed).toBe(0);
     expect(progresDari("a", "s1")).toBe(0);
-    expect(progresDari("a", "s2")).toBe(0);
+    expect(progresDari("a", "s2")).toBe(2);
     expect(progresDari("b", "s1")).toBe(2);
   });
 
-  it("lupakanPerangkat untuk HP tak dikenal tidak error", () => {
-    expect(() => m.lupakanPerangkat("tidakada")).not.toThrow();
+  it("S2: telemetri yang tiba setelah dikeluarkan tidak menghidupkan progres lagi (juga di hasil akhir)", () => {
+    mulaiLompat(3);
+    kini = T0 + 1000;
+    m.telemetri("s1", "a", { langkah: 0, lompatan: 1 });
+    m.lupakanPerangkat("s1", "a");
+    kini = T0 + 5000;
+    expect(m.telemetri("s1", "a", { langkah: 0, lompatan: 3 })).toEqual([]);
+    expect(progresDari("a", "s1")).toBe(0);
+    expect(m.batal("s1")?.hasil.map((h) => h.perangkatId)).toEqual([]);
+    // Tantangan berikutnya di sesi yang sama juga mengabaikannya.
+    mulaiLompat(3, 600_000, "s1", "t9");
+    kini = T0 + 9000;
+    expect(m.telemetri("s1", "a", { langkah: 0, lompatan: 3 })).toEqual([]);
+  });
+
+  it("lupakanPerangkat untuk sesi/HP tak dikenal tidak error", () => {
+    expect(() => m.lupakanPerangkat("tidakada", "x")).not.toThrow();
+  });
+
+  it("R1: jam mundur tidak membuat progres turun atau negatif", () => {
+    mulaiLompat(100);
+    kini = T0 + 4000;
+    m.telemetri("s1", "a", { langkah: 0, lompatan: 9 }); // pesan pertama: titik mulai kini − 2 dtk → 6
+    expect(progresDari("a", "s1")).toBe(6);
+    kini = T0 + 2500; // jam mundur 1,5 dtk: plafon akan negatif tanpa R1
+    m.telemetri("s1", "a", { langkah: 0, lompatan: 5 });
+    expect(progresDari("a", "s1")).toBe(6);
+  });
+
+  it("R3: plafon sama dengan laju isi ulang ingest K3", () => {
+    expect(PLAFON_PER_DETIK.lompat_n).toBe(BATAS_LOMPATAN.isiPerDetik);
+    expect(PLAFON_PER_DETIK.langkah_n).toBe(BATAS_LANGKAH.isiPerDetik);
+  });
+
+  it("S4: semua_diam gagal bila online turun di bawah setengah jumlah online saat mulai", () => {
+    m.mulai("s1", { id: "d", kind: "semua_diam", target: 2, durasiMs: 60_000, onlineAwal: 10 });
+    for (let d = 1; d <= 5; d++) {
+      kini = T0 + d * 1000;
+      expect(m.periksa("s1", { online: 4, diam: 4 })).toEqual([]);
+    }
+    // 5 dari 10 (tepat setengah) cukup.
+    for (let d = 6; d <= 8; d++) {
+      kini = T0 + d * 1000;
+      const aksi = m.periksa("s1", { online: 5, diam: 5 });
+      if (d < 8) expect(aksi).toEqual([]);
+      else expect(aksi[0]).toMatchObject({ jenis: "berakhir", success: true });
+    }
   });
 
   it("selesaiSesi membatalkan tantangan, membuang keadaan, dan rules_fired kembali 0", () => {

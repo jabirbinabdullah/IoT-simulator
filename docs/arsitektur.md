@@ -430,7 +430,7 @@ flowchart LR
   **R2** baris DB dihitung di luar blok simpan; **R3** sampel hanya dihitung untuk pesan baru dan
   `n` ≤ window_ms/1000 × 200 Hz; **R4** penghitung memakai urutan "terakhir dipakai" dan sesi yang
   sudah selesai tidak tercatat ulang.
-- Belum ada sampai tugasnya: perangkat virtual (3.9), `challenge` dan `rules_fired` (3.8).
+- Belum ada sampai tugasnya: perangkat virtual (3.9). `challenge` dan `rules_fired` diisi sejak 3.8b.
 
 Catatan review keamanan 3.7b (keputusan lead 03-12-2026):
 
@@ -508,6 +508,42 @@ keluarkan massal + ganti nama.
   tersimpan, jadi bisa hilang); galat mesin tantangan tidak pernah mengganggu ingest (gagal
   tertutup, seperti `hitungAman`).
 
+Keputusan review keamanan 3.8a (lead, 03-12-2026), dikerjakan di 3.8b:
+
+- **S1 (diterima):** skrip palsu dengan token sah bisa menempel plafon 3/4 per detik dan menang
+  dari HP jujur; server tidak bisa memeriksa sensor. Penanganan di kelas: kunci join + keluarkan.
+  Penanda "progres selalu tepat di plafon" untuk panel dosen ditunda ke Fase 6.
+- **S2:** mesin menyimpan daftar perangkat yang dikeluarkan per sesi; telemetri dari ID itu
+  diabaikan (juga yang masih dalam perjalanan), dan hasil di DB hanya ditulis untuk perangkat
+  yang belum dicabut.
+- **S4:** `semua_diam` hanya bisa berhasil bila HP online ≥ setengah jumlah HP online saat
+  tantangan dimulai (dan ≥ 1). Gangguan satu HP iseng diterima; ditangani dengan keluarkan.
+- **R1:** plafon tidak pernah negatif dan progres tidak pernah turun bila jam server mundur.
+- **R2 (diterima):** jendela store-and-forward dari sebelum tantangan bisa ikut terhitung, tetap
+  di bawah plafon K1.
+- **R3:** plafon diambil dari konstanta K3 ingest (`BATAS_LOMPATAN`/`BATAS_LANGKAH`), satu sumber.
+
+**Kewajiban penyambung (S3, R4)**, kode di `mqtt/broker.ts`, `statistik/agregator.ts`,
+`ingest/layanan-ingest.ts`, `rute/dosen.ts`:
+
+1. Ingest memanggil kait `padaTelemetri` hanya untuk telemetri sah yang **baru**, dengan angka
+   setelah dipotong K3; galat kait ditelan dan tidak mengubah hasil terima.
+2. ID perangkat dan sesi berasal dari koneksi yang lolos autentikasi/ACL, bukan dari isi pesan.
+   Broker hanya meneruskan perangkat `jenis = 'hp'` yang belum dicabut dan memang milik sesi itu.
+3. Nama untuk leaderboard dibangun ulang tiap detik dari HP asli yang belum dicabut, jadi ganti
+   nama (K12) langsung tampil dan nama lama hilang.
+4. Keluarkan (tunggal dan massal) memanggil `lupakanPerangkat(sesi, id)` di ingest dan mesin,
+   **setelah** token dicabut di DB.
+5. Sesi berakhir dan sesi dihapus memanggil `selesaiSesi`: tantangan berjalan menjadi `batal`
+   (DB hanya ditulis bila sesi masih ada; tanpa siaran sendiri karena `sesi_berakhir` sudah cukup).
+6. Saat server menyala, tantangan `berjalan` sisa proses lama dicatat `batal` (K6).
+7. Agregator memanggil `periksa()` dengan angka kelas putaran ini, lalu mengisi `challenge` dan
+   leaderboard **sebelum** statistik diterbitkan (tantangan yang baru berakhir langsung tampil
+   `null`); galat mesin tidak menghentikan siaran statistik biasa.
+8. Aksi `hp_selesai` → perintah `tantangan_selesai {rank}` lalu baris `hasil_tantangan`; aksi
+   `berakhir` → siaran `tantangan_selesai` (+ `success` untuk `semua_diam`) lalu satu transaksi
+   status + hasil + peristiwa. Pesan ke HP dikirim lebih dulu; galat DB hanya dicatat ke log.
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.
@@ -525,7 +561,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `POST /api/dosen/sesi/{id}/ganti-kode` | dosen | kode join baru; HP yang sudah bergabung tidak terpengaruh |
 | `POST /api/dosen/sesi/{id}/akhiri` | dosen | akhiri sesi → siaran `sesi_berakhir` |
 | `DELETE /api/dosen/sesi/{id}` | dosen | hapus sesi beserta seluruh datanya |
-| `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai / batalkan tantangan |
+| `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai (`201 {id, kind, target, ends_at}`) / batalkan (`204`) tantangan; `409 tantangan_berjalan`, `409 tidak_ada_tantangan`, `409 sesi_sudah_selesai` (3.8b) |
 | `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke semua atau satu perangkat |
 | `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token, kirim perintah `dikeluarkan`, putuskan koneksi (204; 409 bila sudah dikeluarkan) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan yang tidak pantas |

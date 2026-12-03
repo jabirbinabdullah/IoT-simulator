@@ -982,3 +982,111 @@ describe("ingest D6: pulihkanTotal", () => {
     expect(ingest.ambilKeadaan(A.perangkatId)!.langkahTotal).toBe(53);
   });
 });
+
+describe("ingest 3.8b: kait padaTelemetri", () => {
+  type Angka = { langkah: number; lompatan: number };
+  let panggilan: Array<{ p: IdentitasPerangkat; angka: Angka }>;
+  let kait: (p: IdentitasPerangkat, angka: Angka) => void;
+  const buatDenganKait = () => {
+    ingest.berhenti();
+    ingest = new LayananIngest({
+      repo,
+      jam: () => jam.t,
+      padaGalat: (g, k) => galat.push({ galat: g, konteks: k }),
+      padaTelemetri: (p, angka) => kait(p, angka),
+    });
+  };
+  beforeEach(() => {
+    panggilan = [];
+    kait = (p, angka) => {
+      panggilan.push({ p, angka });
+    };
+    buatDenganKait();
+  });
+
+  // Skema membatasi satu pesan (jendela 5 dtk) paling banyak 17 lompatan; jumps > 0 hanya untuk
+  // activity "lompat" dan steps > 0 tidak boleh bersama "lompat". Jadi izin 180 dihabiskan lewat
+  // beberapa pesan (11 x 17 = 187 > 180).
+  const lompat = (jumps: number) => tel({ activity: "lompat", jumps, steps: 0 });
+  const habiskanIzinLompatan = () => {
+    for (let i = 0; i < 11; i++) expect(ingest.terima(A, "telemetri", lompat(17)).ok).toBe(true);
+  };
+
+  it("dipanggil sekali untuk telemetri baru dengan identitas koneksi dan angka langkah/lompatan", () => {
+    expect(ingest.terima(A, "telemetri", tel({ activity: "jalan", steps: 7 }))).toEqual({ ok: true });
+    expect(ingest.terima(A, "telemetri", lompat(3))).toEqual({ ok: true });
+    expect(panggilan).toEqual([
+      { p: A, angka: { langkah: 7, lompatan: 0 } },
+      { p: A, angka: { langkah: 0, lompatan: 3 } },
+    ]);
+  });
+
+  it("angka yang diberikan sudah dipotong izin K3 (pesan ke-11 hanya mendapat sisa 10 dari 17)", () => {
+    habiskanIzinLompatan();
+    expect(panggilan).toHaveLength(11);
+    expect(panggilan[9]!.angka.lompatan).toBe(17);
+    expect(panggilan[10]!.angka.lompatan).toBe(BATAS_LOMPATAN.kapasitas - 170);
+    expect(panggilan.reduce((n, c) => n + c.angka.lompatan, 0)).toBe(BATAS_LOMPATAN.kapasitas);
+  });
+
+  it("izin habis: kait tetap dipanggil dengan angka 0 pada pesan berikutnya", () => {
+    habiskanIzinLompatan();
+    ingest.terima(A, "telemetri", lompat(5));
+    expect(panggilan).toHaveLength(12);
+    expect(panggilan[11]!.angka.lompatan).toBe(0);
+  });
+
+  it("izin terisi sebagian setelah jeda: angka mengikuti isi ulang 3 per detik", () => {
+    habiskanIzinLompatan();
+    jam.t += 2000;
+    ingest.terima(A, "telemetri", lompat(17));
+    expect(panggilan[11]!.angka.lompatan).toBe(6);
+  });
+
+  it("tidak dipanggil untuk telemetri terlambat (seq mundur) atau ganda", () => {
+    ingest.terima(A, "telemetri", tel({ seq: 5, activity: "jalan", steps: 1 }));
+    ingest.terima(A, "telemetri", tel({ seq: 3, activity: "jalan", steps: 1 }));
+    ingest.terima(A, "telemetri", tel({ seq: 5, activity: "jalan", steps: 1 }));
+    expect(panggilan).toHaveLength(1);
+  });
+
+  it("tidak dipanggil untuk pesan status", () => {
+    expect(ingest.terima(A, "status", status("online"))).toEqual({ ok: true });
+    expect(ingest.terima(A, "status", status("latar"))).toEqual({ ok: true });
+    expect(panggilan).toHaveLength(0);
+  });
+
+  it("tidak dipanggil untuk pesan yang ditolak (skema rusak atau ember penuh)", () => {
+    expect(ingest.terima(A, "telemetri", Buffer.from("{{bukan json")).ok).toBe(false);
+    expect(ingest.terima(A, "telemetri", tel({ jumps: -5 })).ok).toBe(false);
+    expect(ingest.terima(A, "telemetri", tel({ jumps: 3 })).ok).toBe(false); // jumps hanya untuk activity lompat
+    for (let i = 0; i < 40; i++) ingest.terima(B, "telemetri", tel());
+    panggilan.length = 0;
+    expect(ingest.terima(B, "telemetri", tel()).ok).toBe(false); // tolak_rate
+    expect(panggilan).toHaveLength(0);
+  });
+
+  it("tiap perangkat dilaporkan dengan identitasnya sendiri", () => {
+    ingest.terima(A, "telemetri", tel());
+    ingest.terima(B, "telemetri", tel());
+    expect(panggilan.map((c) => c.p.perangkatId)).toEqual([A.perangkatId, B.perangkatId]);
+  });
+
+  it("galat di kait tidak mengubah hasil terima, dilaporkan ke padaGalat, dan keadaan tetap terhitung", () => {
+    kait = () => {
+      throw new Error("kait rusak");
+    };
+    expect(ingest.terima(A, "telemetri", lompat(2))).toEqual({ ok: true });
+    expect(galat).toHaveLength(1);
+    expect(galat[0]!.konteks).toContain("kait telemetri");
+    expect((galat[0]!.galat as Error).message).toBe("kait rusak");
+    expect(ingest.ambilKeadaan(A.perangkatId)).toMatchObject({ langkahTotal: 0, lompatanTotal: 2 });
+    expect(ingest.panjangAntrean).toBe(1);
+  });
+
+  it("tanpa kait, ingest berjalan seperti biasa", () => {
+    ingest.berhenti();
+    ingest = buatIngest();
+    expect(ingest.terima(A, "telemetri", tel()).ok).toBe(true);
+  });
+});

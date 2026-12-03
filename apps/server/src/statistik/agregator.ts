@@ -14,7 +14,11 @@
  * - D4: jumlah ditolak dan `late` = total sejak sesi mulai.
  * - T7: latensi kelas = p50/p95 dari MEDIAN per perangkat (HP yang memalsukan jam hanya merusak
  *        angkanya sendiri); U1: persentase hilang per HP dibatasi 0–100 %, nilai kelas = median.
- * - Belum ada: virtual (3.9), challenge dan rules_fired (3.8) → 0 / null.
+ * - 3.8b: tiap putaran, mesin tantangan diperiksa (semua_diam/waktu habis) SEBELUM statistik
+ *   disusun, jadi tantangan yang baru berakhir langsung tampil `null` (K3). challenge, leaderboard
+ *   tantangan (K2) dan rules_fired (K7) dibaca dari mesin; nama leaderboard dibangun ulang tiap
+ *   detik dari HP asli yang belum dicabut (S3), jadi nama hasil ganti nama langsung tampil.
+ * - Belum ada: virtual (3.9) → 0.
  */
 import {
   AKTIVITAS,
@@ -26,6 +30,7 @@ import {
   type Metrik,
   type Statistik,
 } from "@iot/shared";
+import type { Aksi, MesinTantangan } from "../aturan/mesin-tantangan.js";
 import type { Repositori } from "../db/repositori.js";
 import type { KeadaanPerangkat, LayananIngest } from "../ingest/layanan-ingest.js";
 import { median, type Penghitung } from "./penghitung.js";
@@ -49,6 +54,10 @@ export interface OpsiAgregator {
   /** jumlah klien MQTT tersambung di sesi ini (HP + monitor) */
   jumlahKlienSesi: (sesiId: string) => number;
   padaGalat?: (galat: unknown, konteks: string) => void;
+  /** mesin tantangan (3.8b); opsional supaya tes lama tetap sederhana */
+  tantangan?: MesinTantangan;
+  /** menjalankan aksi dari mesin (siaran, perintah, DB); dipanggil sebelum statistik disusun */
+  padaAksi?: (aksi: Aksi[]) => void;
 }
 
 /** Persentil nearest-rank (p dalam 0–100); null untuk daftar kosong. */
@@ -122,16 +131,16 @@ export class Agregator {
     // Hitungan dibagi lama selang sebenarnya; selang pertama/aneh dianggap 1 detik.
     const detik = sebelum === undefined || kini <= sebelum ? 1 : (kini - sebelum) / 1000;
 
+    // Hanya HP asli yang belum dicabut (K8, S3): nama dibangun ulang tiap putaran.
     const nama = new Map<string, string>();
-    const hp = new Set<string>();
     for (const p of this.opsi.repo.namaPerangkatSesi(sesiId)) {
-      nama.set(p.id, p.nama_panggilan);
-      if (p.jenis === "hp") hp.add(p.id);
+      if (p.jenis === "hp") nama.set(p.id, p.nama_panggilan);
     }
     const keadaan: [string, Readonly<KeadaanPerangkat>][] = [];
-    for (const [id, k] of this.opsi.ingest.keadaanSesi(sesiId)) if (hp.has(id)) keadaan.push([id, k]);
+    for (const [id, k] of this.opsi.ingest.keadaanSesi(sesiId)) if (nama.has(id)) keadaan.push([id, k]);
 
     const statistik = this.susunStatistik(sesiId, kini, keadaan, nama);
+    this.periksaTantangan(sesiId, statistik, nama);
     const metrik = this.susunMetrik(sesiId, kini, detik, keadaan, statistik);
 
     // Pesan server juga dicek skema, supaya klien tidak pernah menerima bentuk yang salah.
@@ -141,6 +150,30 @@ export class Agregator {
     const m = skemaMetrik.safeParse(metrik);
     if (m.success) this.opsi.terbitkan(topikSesi(sesiId, "metrik"), m.data);
     else this.lapor(m.error, "metrik tidak sesuai skema");
+  }
+
+  /**
+   * 3.8b: periksa aturan tantangan (K4 + waktu habis) memakai angka kelas putaran ini, jalankan
+   * aksinya, lalu isi challenge + leaderboard tantangan. Galat di sini tidak menghentikan siaran
+   * statistik biasa (statistik tetap terbit dengan challenge null / leaderboard biasa).
+   */
+  private periksaTantangan(sesiId: string, statistik: Statistik, nama: ReadonlyMap<string, string>): void {
+    const mesin = this.opsi.tantangan;
+    if (!mesin) return;
+    try {
+      const aksi = mesin.periksa(sesiId, { online: statistik.online.hp, diam: statistik.activities.diam });
+      if (aksi.length > 0) this.opsi.padaAksi?.(aksi);
+    } catch (galat) {
+      this.lapor(galat, "periksa tantangan gagal");
+    }
+    try {
+      statistik.challenge = mesin.ringkasan(sesiId);
+      const papan = mesin.leaderboard(sesiId, nama, MAKS_LEADERBOARD);
+      if (papan) statistik.leaderboard = papan;
+    } catch (galat) {
+      statistik.challenge = null;
+      this.lapor(galat, "ringkasan tantangan gagal");
+    }
   }
 
   private susunStatistik(
@@ -230,7 +263,7 @@ export class Agregator {
       l3: {
         proc_ms_p50: bulat(a.waktuProsesP50),
         db_rows_per_s: perDetik(a.barisDb),
-        rules_fired: 0,
+        rules_fired: this.opsi.tantangan?.rulesFired(sesiId) ?? 0,
       },
       l4: {
         subscribers: this.opsi.jumlahKlienSesi(sesiId),

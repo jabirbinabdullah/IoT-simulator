@@ -1766,3 +1766,224 @@ describe("broker: Agregator menyiarkan statistik dan metrik (3.7b)", () => {
     expect(terbit).not.toHaveBeenCalled();
   }, 10000);
 });
+
+describe("broker: tantangan ujung-ke-ujung (3.8b)", () => {
+  const MULAI = { action: "mulai", kind: "lompat_n", target: 10, duration_s: 10 };
+
+  /** Seperti dosen(), tetapi dengan body JSON (untuk rute tantangan). */
+  async function dosenBody(env: Lingkungan) {
+    const res = await env.app.inject({
+      method: "POST",
+      url: "/api/dosen/login",
+      remoteAddress: "127.0.0.1",
+      headers: { origin: ORIGIN },
+      payload: { password: SANDI },
+    });
+    const cookie = `dosen=${res.cookies.find((x) => x.name === "dosen")!.value}`;
+    return (url: string, payload?: unknown) =>
+      env.app.inject({ method: "POST", url, headers: { cookie, origin: ORIGIN }, payload: payload as object | undefined });
+  }
+  const urlTantangan = `/api/dosen/sesi/${SESI}/tantangan`;
+
+  /** HP tersambung dan berlangganan siaran sesi + perintah miliknya. */
+  async function hpSiap(env: Lingkungan, id: string) {
+    const k = await sambungSah(env, id);
+    expect(await langganan(k, topikSesi(SESI, "siaran"))).toBe(1);
+    expect(await langganan(k, topikPerintah(id))).toBe(1);
+    return k;
+  }
+  const jenisPesan = (k: Klien, topik: string) =>
+    k.pesan.filter((p) => p.topic === topik).map((p) => JSON.parse(p.isi) as Record<string, unknown>);
+  const siaranTipe = (k: Klien, type: string) => jenisPesan(k, topikSesi(SESI, "siaran")).filter((p) => p.type === type);
+  const perintahTipe = (k: Klien, id: string, type: string) =>
+    jenisPesan(k, topikPerintah(id)).filter((p) => p.type === type);
+  /** Telemetri lompat sah (jendela 2 dtk, paling banyak 7 lompatan). */
+  const kirimLompat = (env: Lingkungan, k: Klien, id: string, seq: number, jumps: number, window_ms = 2000) =>
+    k.c.publish(
+      topikTelemetri(id),
+      telemetriSah(seq, { ts: env.jam.t, activity: "lompat", jumps, window_ms }),
+      { qos: 0 },
+    );
+  /** Kirim lalu tunggu server selesai memprosesnya, supaya jam palsu tidak maju sebelum pesan diproses. */
+  const kirimLompatTunggu = async (env: Lingkungan, k: Klien, id: string, seq: number, jumps: number) => {
+    kirimLompat(env, k, id, seq, jumps);
+    await vi_waitFor(() => env.app.mqtt.ingest.ambilKeadaan(id)?.seqMaks === seq);
+  };
+  const tantanganDb = (env: Lingkungan) =>
+    env.db.prepare("SELECT * FROM tantangan").all() as Array<{ id: string; status: string; berhasil: number | null }>;
+
+  it("dosen mulai tantangan: HP menerima siaran tantangan_mulai yang cocok dengan jawaban REST", async () => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const a = await hpSiap(env, A);
+    const res = await post(urlTantangan, MULAI);
+    expect(res.statusCode).toBe(201);
+    await vi_waitFor(() => siaranTipe(a, "tantangan_mulai").length === 1);
+    expect(siaranTipe(a, "tantangan_mulai")[0]).toMatchObject({
+      type: "tantangan_mulai",
+      challenge: res.json(),
+    });
+  });
+
+  it("HP mencapai target lewat telemetri sah: menerima perintah tantangan_selesai rank 1 dan hasil tersimpan", async () => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const a = await hpSiap(env, A);
+    const id = (await post(urlTantangan, MULAI)).json().id as string;
+
+    env.jam.t += 4000;
+    await kirimLompatTunggu(env, a, A, 0, 7); // pesan pertama: plafon hanya 6 (jendela 2 dtk)
+    expect(env.app.mqtt.tantangan.leaderboard(SESI, new Map([[A, "Hp0"]]), 5)).toEqual([{ nickname: "Hp0", value: 6, rank: 1 }]);
+    expect(perintahTipe(a, A, "tantangan_selesai")).toHaveLength(0);
+    env.jam.t += 2000;
+    kirimLompat(env, a, A, 1, 7);
+
+    await vi_waitFor(() => perintahTipe(a, A, "tantangan_selesai").length === 1);
+    expect(perintahTipe(a, A, "tantangan_selesai")[0]).toMatchObject({ type: "tantangan_selesai", challenge_id: id, rank: 1 });
+    expect(env.repo.hasilTantangan(id)).toEqual([
+      { perangkat_id: A, progres: 10, selesai_pada: env.jam.t, peringkat: 1 },
+    ]);
+  });
+
+  it("dua HP selesai berurutan: peringkat 1 lalu 2", async () => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const a = await hpSiap(env, A);
+    const b = await hpSiap(env, B);
+    const id = (await post(urlTantangan, MULAI)).json().id as string;
+    env.jam.t += 4000;
+    await kirimLompatTunggu(env, a, A, 0, 7);
+    await kirimLompatTunggu(env, b, B, 0, 7);
+    env.jam.t += 2000;
+    kirimLompat(env, a, A, 1, 7);
+    await vi_waitFor(() => perintahTipe(a, A, "tantangan_selesai").length === 1);
+    kirimLompat(env, b, B, 1, 7);
+    await vi_waitFor(() => perintahTipe(b, B, "tantangan_selesai").length === 1);
+    expect(perintahTipe(a, A, "tantangan_selesai")[0]).toMatchObject({ rank: 1 });
+    expect(perintahTipe(b, B, "tantangan_selesai")[0]).toMatchObject({ rank: 2 });
+    expect(env.repo.hasilTantangan(id).map((h) => [h.perangkat_id, h.peringkat])).toEqual([[A, 1], [B, 2]]);
+  });
+
+  it("T8: satu pesan berisi lompatan terbanyak tepat setelah mulai TIDAK menyelesaikan tantangan", async () => {
+    // Catatan: skema telemetri membatasi satu pesan paling banyak 20 lompatan (jendela 6 dtk),
+    // jadi "180 lompatan" tidak bisa lewat skema; yang diuji di sini ialah 17 lompatan (jendela 5 dtk)
+    // untuk target 10. Pemotongan 180 sendiri sudah dicakup tes mesin dan ingest.
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const a = await hpSiap(env, A);
+    const id = (await post(urlTantangan, MULAI)).json().id as string;
+    kirimLompat(env, a, A, 0, 17, 5000); // jam tidak maju sejak mulai
+    await tunggu(150);
+    expect(perintahTipe(a, A, "tantangan_selesai")).toHaveLength(0);
+    expect(env.app.mqtt.tantangan.ringkasan(SESI)).toMatchObject({ id, completed: 0 });
+    expect(env.repo.hasilTantangan(id)).toEqual([]);
+    expect(env.app.mqtt.tantangan.leaderboard(SESI, new Map([[A, "Hp0"]]), 5)).toEqual([]);
+  });
+
+  it("waktu habis lalu tick Agregator: siaran tantangan_selesai dan status DB 'selesai'", async () => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const a = await hpSiap(env, A);
+    const id = (await post(urlTantangan, MULAI)).json().id as string;
+    env.jam.t += 10_000;
+    env.app.mqtt.agregator.tick();
+    await vi_waitFor(() => siaranTipe(a, "tantangan_selesai").length === 1);
+    expect(siaranTipe(a, "tantangan_selesai")[0]).toMatchObject({ challenge_id: id });
+    expect(tantanganDb(env)).toMatchObject([{ id, status: "selesai" }]);
+    expect(peristiwa(env.repo, "tantangan_selesai")).toHaveLength(1);
+    // tick berikutnya tidak menyiarkan lagi
+    env.app.mqtt.agregator.tick();
+    await tunggu(100);
+    expect(siaranTipe(a, "tantangan_selesai")).toHaveLength(1);
+  });
+
+  it("dosen batalkan: HP menerima siaran tantangan_selesai dan status DB 'batal'", async () => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const a = await hpSiap(env, A);
+    const id = (await post(urlTantangan, MULAI)).json().id as string;
+    expect((await post(urlTantangan, { action: "batal" })).statusCode).toBe(204);
+    await vi_waitFor(() => siaranTipe(a, "tantangan_selesai").length === 1);
+    expect(siaranTipe(a, "tantangan_selesai")[0]).toMatchObject({ challenge_id: id });
+    expect(tantanganDb(env)).toMatchObject([{ id, status: "batal" }]);
+  });
+
+  it("telemetri setelah tantangan dibatalkan tidak menghasilkan perintah apa pun", async () => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const a = await hpSiap(env, A);
+    await post(urlTantangan, MULAI);
+    await post(urlTantangan, { action: "batal" });
+    env.jam.t += 5000;
+    kirimLompat(env, a, A, 0, 7);
+    await tunggu(150);
+    expect(perintahTipe(a, A, "tantangan_selesai")).toHaveLength(0);
+  });
+
+  it("keluarkan perangkat saat tantangan: progresnya hilang dan tidak masuk hasil", async () => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const call = await dosen(env);
+    const a = await hpSiap(env, A);
+    const b = await hpSiap(env, B);
+    const id = (await post(urlTantangan, MULAI)).json().id as string;
+    env.jam.t += 4000;
+    kirimLompat(env, a, A, 0, 7);
+    kirimLompat(env, b, B, 0, 4);
+    const papan = () => env.app.mqtt.tantangan.leaderboard(SESI, new Map([[A, "Hp0"], [B, "Hp1"]]), 5);
+    await vi_waitFor(() => papan()?.length === 2);
+
+    expect((await call("POST", `/api/dosen/perangkat/${A}/keluarkan`)).statusCode).toBe(204);
+    await vi_waitFor(() => a.tertutup());
+    expect(papan()).toEqual([{ nickname: "Hp1", value: 4, rank: 1 }]);
+
+    await post(urlTantangan, { action: "batal" });
+    await vi_waitFor(() => tantanganDb(env)[0]!.status === "batal");
+    expect(env.repo.hasilTantangan(id).map((h) => h.perangkat_id)).toEqual([B]);
+  });
+
+  it("akhiri sesi saat tantangan berjalan: status DB 'batal' dan mesin bersih", async () => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const a = await hpSiap(env, A);
+    const id = (await post(urlTantangan, MULAI)).json().id as string;
+    expect((await post(`/api/dosen/sesi/${SESI}/akhiri`)).statusCode).toBe(200);
+    await vi_waitFor(() => a.tertutup());
+    expect(tantanganDb(env)).toMatchObject([{ id, status: "batal" }]);
+    expect(peristiwa(env.repo, "tantangan_selesai")).toHaveLength(1);
+    expect(env.app.mqtt.tantangan.aktif(SESI)).toBeNull();
+  });
+
+  it("hapus sesi saat tantangan berjalan: tidak error, baris ikut terhapus, mesin bersih", async () => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const call = await dosen(env);
+    const a = await hpSiap(env, A);
+    await post(urlTantangan, MULAI);
+    const res = await call("DELETE", `/api/dosen/sesi/${SESI}`);
+    expect(res.statusCode).toBe(204);
+    await vi_waitFor(() => a.tertutup());
+    expect(tantanganDb(env)).toEqual([]);
+    expect(env.app.mqtt.tantangan.aktif(SESI)).toBeNull();
+  });
+
+  it("server menyala ulang (onReady): tantangan sisa proses lama 'berjalan' menjadi 'batal'", async () => {
+    // Restart penuh disimulasikan: baris 'berjalan' disiapkan lewat repositori sebelum listen,
+    // sehingga hook onReady yang sungguhan yang membatalkannya.
+    const env = await siapkan({
+      sebelumListen: (repo) =>
+        repo.buatTantangan({
+          id: "sisalama1",
+          sesi_id: SESI,
+          jenis: "lompat_n",
+          target: 10,
+          mulai_pada: AWAL - 1000,
+          berakhir_pada: AWAL + 60_000,
+        }),
+    });
+    expect(env.repo.ambilTantangan("sisalama1")).toMatchObject({ status: "batal", berakhir_pada: AWAL });
+    // sesi tetap bisa memulai tantangan baru: mesin di memori memang kosong
+    const post = await dosenBody(env);
+    expect((await post(urlTantangan, MULAI)).statusCode).toBe(201);
+  });
+});
