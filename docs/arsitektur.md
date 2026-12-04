@@ -557,6 +557,22 @@ Keputusan review keamanan 3.8b (lead, 04-12-2026, "setuju semua"), dikerjakan se
 - **R-5:** `hasil_tantangan` hanya ditulis bila perangkat belum dicabut **dan** satu sesi dengan
   tantangannya (pertahanan lapis kedua di SQL).
 
+Keputusan rinci 3.8c perintah (lead, 04-12-2026):
+
+- **P1:** jawaban `200 {sent}` = jumlah pesan MQTT yang diterbitkan: getar/warna ke `semua` = satu
+  perintah per HP aktif (termasuk yang offline), `pesan` ke `semua` = 1 siaran `pengumuman`, ke
+  satu HP = 1. Angka ini memperlihatkan beda *unicast* dan *broadcast* di kelas.
+- **P2:** tujuan tunggal hanya HP asli milik sesi itu; ID yang tidak ada, milik sesi lain, atau
+  virtual → `404 perangkat_tidak_ditemukan`; sudah dikeluarkan → `409 sudah_dikeluarkan`.
+  Ditinjau ulang di 3.9.
+- **P3:** peristiwa `perintah` berisi `{type, to: semua|satu, jumlah}`; `perangkat_id` = HP
+  tujuan untuk perintah tunggal, `null` untuk `semua`.
+- **P4:** galat publish yang dilaporkan Aedes belakangan (lewat callback) juga dicatat ke log.
+- K10: `semua` punya ember tujuannya sendiri. Kedua ember diintip dulu lalu diambil bersama, jadi
+  permintaan yang ditolak satu ember tidak memakan jatah ember lain. Permintaan 400/404/409 tidak
+  memakan jatah. Panel dosen (Fase 7) menampilkan `429` dengan menunggu `Retry-After`, tanpa
+  mengulang otomatis.
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.
@@ -575,7 +591,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `POST /api/dosen/sesi/{id}/akhiri` | dosen | akhiri sesi → siaran `sesi_berakhir` |
 | `DELETE /api/dosen/sesi/{id}` | dosen | hapus sesi beserta seluruh datanya |
 | `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai (`201 {id, kind, target, ends_at}`) / batalkan (`204`) tantangan; `409 tantangan_berjalan`, `409 tidak_ada_tantangan`, `409 sesi_sudah_selesai` (3.8b); `429` bila lebih dari 1× per 2 dtk per sesi (R-2) |
-| `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke semua atau satu perangkat |
+| `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke `semua` atau satu HP → `200 {sent}`; `404 perangkat_tidak_ditemukan`, `409 sudah_dikeluarkan`, `409 sesi_sudah_selesai`, `429` (1/dtk per tujuan, 30/menit per sesi) (3.8c) |
 | `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token, kirim perintah `dikeluarkan`, putuskan koneksi (204; 409 bila sudah dikeluarkan) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan yang tidak pantas |
 | `GET /api/dosen/sesi/{id}/riwayat` | dosen | data agregat untuk grafik |

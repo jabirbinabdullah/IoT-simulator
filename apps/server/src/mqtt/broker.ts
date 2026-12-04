@@ -19,7 +19,15 @@ import { Duplex } from "node:stream";
 import { Aedes, type Client } from "aedes";
 import type { FastifyInstance } from "fastify";
 import { createWebSocketStream, WebSocketServer } from "ws";
-import { topikPerangkat, topikSesi, uraiTopik, VERSI_SKEMA, type Perintah, type Siaran } from "@iot/shared";
+import {
+  topikPerangkat,
+  topikSesi,
+  uraiTopik,
+  VERSI_SKEMA,
+  type Perintah,
+  type PerintahDosen,
+  type Siaran,
+} from "@iot/shared";
 import {
   MesinTantangan,
   type Aksi,
@@ -554,7 +562,13 @@ export class LayananMqtt {
    * QoS yang tersimpan (bukan QoS langganan untuk filter `#`), jadi retained QoS 1 akan membuat
    * monitor membalas PUBACK lagi dan melemahkan D5.
    */
-  terbitkan(topik: string, isi: unknown, qos: 0 | 1, retain = false, selesai: () => void = () => {}): void {
+  terbitkan(
+    topik: string,
+    isi: unknown,
+    qos: 0 | 1,
+    retain = false,
+    selesai: (galat?: Error) => void = () => {},
+  ): void {
     this.aedes.publish(
       {
         cmd: "publish",
@@ -564,17 +578,56 @@ export class LayananMqtt {
         retain,
         dup: false,
       },
-      () => selesai(),
+      (galat) => selesai(galat ?? undefined),
     );
   }
 
-  /** terbitkan QoS 1 yang tidak pernah melempar: galat hanya dicatat ke log (R-4). */
+  /**
+   * terbitkan QoS 1 yang tidak pernah melempar: galat hanya dicatat ke log (R-4). Galat yang
+   * dilaporkan Aedes belakangan lewat callback juga dicatat (keputusan lead P4, 3.8c).
+   */
   private terbitkanAman(topik: string, isi: unknown, pesanLog: string): void {
     try {
-      this.terbitkan(topik, isi, 1);
+      this.terbitkan(topik, isi, 1, false, (galat) => {
+        if (galat) this.log?.error({ err: galat }, pesanLog);
+      });
     } catch (galat) {
       this.log?.error({ err: galat }, pesanLog);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Perintah dosen (tugas 3.8c, K9, keputusan lead P1)
+
+  /**
+   * Kirim perintah dosen. Rute sudah memeriksa sesi aktif, bentuk body, laju (K10), dan bahwa
+   * tujuan tunggal adalah HP asli sesi ini yang belum dikeluarkan. Hasil: jumlah pesan MQTT.
+   *
+   *   pesan  ke "semua"  → 1 siaran `pengumuman` ke kelas/{sesi}/siaran     (broadcast)
+   *   getar/warna "semua" → 1 perintah per HP aktif (juga yang offline)     (unicast × N)
+   *   apa pun ke satu HP → 1 perintah ke kelas/{sesi}/perangkat/{id}/perintah
+   */
+  kirimPerintah(sesiId: string, p: PerintahDosen): number {
+    const { to, ...isi } = p;
+    const ts = this.opsi.jam();
+    if (to === "semua" && isi.type === "pesan") {
+      const siaran: Siaran = { v: VERSI_SKEMA, ts, type: "pengumuman", text: isi.text };
+      this.terbitkanAman(topikSesi(sesiId, "siaran"), siaran, "siaran pengumuman gagal");
+      return 1;
+    }
+    const tujuan =
+      to === "semua"
+        ? this.opsi.repo
+            .daftarPerangkatSesi(sesiId)
+            .filter((d) => d.jenis === "hp" && d.dicabut_pada === null)
+            .map((d) => d.id)
+        : [to];
+    for (const id of tujuan) {
+      // Tiap pesan punya id sendiri, supaya HP bisa mengenali pesan ganda (QoS 1).
+      const perintah: Perintah = { v: VERSI_SKEMA, id: buatIdPendek(), ts, ...isi };
+      this.terbitkanAman(topikPerangkat(sesiId, id, "perintah"), perintah, "perintah dosen gagal");
+    }
+    return tujuan.length;
   }
 
   // -------------------------------------------------------------------------

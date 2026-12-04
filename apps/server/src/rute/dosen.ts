@@ -19,8 +19,10 @@ import {
   skemaBuatSesi,
   skemaKunciJoin,
   skemaLoginDosen,
+  skemaPerintahDosen,
   skemaTantanganPermintaan,
   type MonitorTokenJawaban,
+  type PerintahJawaban,
   type TantanganAktif,
   type SesiDosen,
 } from "@iot/shared";
@@ -136,6 +138,10 @@ export const BATAS_LOGIN_IP = { kapasitas: 5, isiPerDetik: 5 / 60 };
 export const BATAS_LOGIN_GAGAL_GLOBAL = { kapasitas: 20, isiPerDetik: 20 / 600 };
 /** Mulai/batal tantangan: 1 kali per 2 detik per sesi (review 3.8b, R-2). */
 export const BATAS_TANTANGAN_SESI = { kapasitas: 1, isiPerDetik: 0.5 };
+/** Perintah dosen (K10, B5): 1 per detik per tujuan ("semua" = satu tujuan sendiri). */
+export const BATAS_PERINTAH_TUJUAN = { kapasitas: 1, isiPerDetik: 1 };
+/** Perintah dosen (K10, B5): 30 per menit per sesi. */
+export const BATAS_PERINTAH_SESI = { kapasitas: 30, isiPerDetik: 30 / 60 };
 
 const METODE_AMAN = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -147,7 +153,7 @@ export interface OpsiRuteDosen {
   jam: () => number;
   statusJoin: StatusJoin;
   /** broker MQTT: memutus perangkat yang dikeluarkan (tugas 3.5) */
-  mqtt: Pick<LayananMqtt, "keluarkanPerangkat" | "mulaiTantangan" | "batalTantangan">;
+  mqtt: Pick<LayananMqtt, "keluarkanPerangkat" | "mulaiTantangan" | "batalTantangan" | "kirimPerintah">;
   /** token MQTT hanya-baca untuk proyektor (tugas 3.5) */
   tokenMonitor: DaftarTokenMonitor;
   /** dipanggil saat sesi berakhir/dihapus: siaran MQTT + putuskan klien sesi itu */
@@ -181,11 +187,15 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
   const emberIp = new EmberToken({ ...BATAS_LOGIN_IP, jam: opsi.jam });
   const emberGagal = new EmberToken({ ...BATAS_LOGIN_GAGAL_GLOBAL, jam: opsi.jam });
   const emberTantangan = new EmberToken({ ...BATAS_TANTANGAN_SESI, jam: opsi.jam });
+  const emberPerintahTujuan = new EmberToken({ ...BATAS_PERINTAH_TUJUAN, jam: opsi.jam });
+  const emberPerintahSesi = new EmberToken({ ...BATAS_PERINTAH_SESI, jam: opsi.jam });
   const izinOrigin = originDiizinkan(opsi.urlPublik, opsi.port);
 
   const pembersih = setInterval(() => {
     emberIp.bersihkan();
     emberTantangan.bersihkan();
+    emberPerintahTujuan.bersihkan();
+    emberPerintahSesi.bersihkan();
     login.bersihkan();
   }, 60_000);
   pembersih.unref();
@@ -373,6 +383,50 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       const t = hasil.tantangan;
       const jawaban: TantanganAktif = { id: t.id, kind: t.kind, target: t.target, ends_at: t.endsAt };
       return balas.status(201).send(jawaban);
+    });
+
+    // --- perintah aktuator: getar / warna / pesan (tugas 3.8c, K9, K10, K13) ---
+    dosen.post("/sesi/:id/perintah", async (req, balas) => {
+      const sesi = sesiDariPath(req, balas);
+      if (!sesi) return balas;
+      const body = parse(skemaPerintahDosen, req.body, balas);
+      if (!body) return balas;
+      if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
+      if (body.to !== "semua") {
+        // P2: hanya HP asli milik sesi ini. Perangkat sesi lain atau virtual dijawab sama
+        // dengan yang tidak ada, supaya ID sesi lain tidak bisa diraba.
+        const p = repo.ambilPerangkat(body.to);
+        if (!p || p.sesi_id !== sesi.id || p.jenis !== "hp") {
+          return balas.status(404).send({ error: "perangkat_tidak_ditemukan" });
+        }
+        if (p.dicabut_pada !== null) return balas.status(409).send({ error: "sudah_dikeluarkan" });
+      }
+      // K10: kedua ember diintip dulu, baru diambil bersama, supaya permintaan yang ditolak
+      // satu ember tidak menghabiskan jatah ember lainnya.
+      const kunciTujuan = `${sesi.id}:${body.to}`;
+      const perTujuan = emberPerintahTujuan.tersedia(kunciTujuan);
+      if (!perTujuan.boleh) return tolakTerlaluSering(balas, perTujuan);
+      const perSesi = emberPerintahSesi.tersedia(sesi.id);
+      if (!perSesi.boleh) return tolakTerlaluSering(balas, perSesi);
+      emberPerintahTujuan.ambil(kunciTujuan);
+      emberPerintahSesi.ambil(sesi.id);
+
+      const sent = opsi.mqtt.kirimPerintah(sesi.id, body);
+      try {
+        // K13: tanpa isi teks/warna/pola; P3: perangkat_id diisi untuk tujuan tunggal.
+        repo.catatPeristiwa({
+          sesi_id: sesi.id,
+          perangkat_id: body.to === "semua" ? null : body.to,
+          waktu: opsi.jam(),
+          jenis: "perintah",
+          detail: { type: body.type, to: body.to === "semua" ? "semua" : "satu", jumlah: sent },
+        });
+      } catch (galat) {
+        // Pesan sudah terkirim; gagal mencatat tidak boleh membuat dosen mengira gagal lalu mengulang.
+        req.log.error({ err: galat }, "catat peristiwa perintah gagal");
+      }
+      const jawaban: PerintahJawaban = { sent };
+      return balas.status(200).send(jawaban);
     });
 
     // --- token monitor untuk proyektor (tugas 3.5) ---

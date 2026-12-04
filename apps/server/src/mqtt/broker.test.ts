@@ -6,7 +6,7 @@ import type { EventEmitter } from "node:events";
 import { connect as connectNet } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { connect, type IClientOptions, type MqttClient } from "mqtt";
-import { skemaMetrik, skemaMonitorTokenJawaban, skemaStatistik, topikPerangkat, topikSesi } from "@iot/shared";
+import { skemaMetrik, skemaMonitorTokenJawaban, skemaPerintah, skemaSiaran, skemaStatistik, topikPerangkat, topikSesi } from "@iot/shared";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OPSI_LOGGER, bangunAplikasi } from "../aplikasi.js";
@@ -2132,5 +2132,295 @@ describe("broker: perbaikan review 3.8b (R-1, R-3, R-4)", () => {
     expect((await post(urlT, { action: "batal" })).statusCode).toBe(204);
     expect(barisDb(env, id)?.status).toBe("batal");
     expect(log.join("")).toContain("siaran tantangan_selesai gagal");
+  });
+});
+
+describe("broker: perintah dosen ujung-ke-ujung (3.8c)", () => {
+  const C = "perang03";
+  const D = "perang04";
+  const GETAR = { to: "semua", type: "getar", pattern: [100, 50, 100] };
+  const urlPerintah = `/api/dosen/sesi/${SESI}/perintah`;
+
+  /** Dua HP tambahan: C (nanti dikeluarkan) dan D (terdaftar tetapi tidak pernah tersambung). */
+  const tambahCD = (repo: Repositori) => {
+    for (const [i, id] of [C, D].entries()) {
+      const token = buatToken();
+      tokenPerangkat[id] = token;
+      repo.tambahPerangkat({
+        id,
+        sesi_id: SESI,
+        nama_panggilan: `Hp${i + 2}`,
+        jenis: "hp",
+        platform: "android",
+        token_hash: hashToken(token),
+        bergabung_pada: AWAL,
+      });
+    }
+  };
+
+  async function masukDosen(env: Lingkungan) {
+    const res = await env.app.inject({
+      method: "POST",
+      url: "/api/dosen/login",
+      remoteAddress: "127.0.0.1",
+      headers: { origin: ORIGIN },
+      payload: { password: SANDI },
+    });
+    const cookie = `dosen=${res.cookies.find((x) => x.name === "dosen")!.value}`;
+    return (url: string, payload?: unknown) =>
+      env.app.inject({ method: "POST", url, headers: { cookie, origin: ORIGIN }, payload: payload as object | undefined });
+  }
+
+  /** HP tersambung dan berlangganan siaran sesi + perintah miliknya. */
+  async function hpSiap(env: Lingkungan, id: string) {
+    const k = await sambungSah(env, id);
+    expect(await langganan(k, topikSesi(SESI, "siaran"))).toBe(1);
+    expect(await langganan(k, topikPerintah(id))).toBe(1);
+    return k;
+  }
+  const isiTopik = (k: Klien, topik: string) =>
+    k.pesan.filter((p) => p.topic === topik).map((p) => JSON.parse(p.isi) as Record<string, unknown>);
+  const perintahDi = (k: Klien, id: string, type: string) => isiTopik(k, topikPerintah(id)).filter((p) => p.type === type);
+  const siaranDi = (k: Klien, type: string) => isiTopik(k, topikSesi(SESI, "siaran")).filter((p) => p.type === type);
+
+  it("getar ke semua: tiap HP aktif menerima perintahnya sendiri (sah, id unik), HP dikeluarkan tidak, sent = HP aktif termasuk yang offline", async () => {
+    const env = await siapkan({ sebelumListen: tambahCD });
+    const post = await masukDosen(env);
+    const a = await hpSiap(env, A);
+    const b = await hpSiap(env, B);
+    const c = await hpSiap(env, C);
+    expect((await post(`/api/dosen/perangkat/${C}/keluarkan`)).statusCode).toBe(204);
+    await vi_waitFor(() => perintahDi(c, C, "dikeluarkan").length === 1);
+
+    const res = await post(urlPerintah, GETAR);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ sent: 3 }); // A, B, dan D yang offline; C sudah dicabut
+
+    await vi_waitFor(() => perintahDi(a, A, "getar").length === 1 && perintahDi(b, B, "getar").length === 1);
+    const pa = perintahDi(a, A, "getar")[0]!;
+    const pb = perintahDi(b, B, "getar")[0]!;
+    for (const p of [pa, pb]) {
+      expect(skemaPerintah.safeParse(p).success).toBe(true);
+      expect(p).toMatchObject({ v: 1, type: "getar", pattern: [100, 50, 100], ts: AWAL });
+      expect(p).not.toHaveProperty("to");
+    }
+    expect(pa.id).not.toBe(pb.id);
+    await tunggu(150);
+    expect(perintahDi(c, C, "getar")).toHaveLength(0);
+    expect(perintahDi(a, A, "getar")).toHaveLength(1); // tidak ganda
+    expect(perintahDi(b, B, "getar")).toHaveLength(1);
+  });
+
+  it("warna ke semua: tiap HP menerima perintah warna sah dengan id berbeda", async () => {
+    const env = await siapkan();
+    const post = await masukDosen(env);
+    const a = await hpSiap(env, A);
+    const b = await hpSiap(env, B);
+    const res = await post(urlPerintah, { to: "semua", type: "warna", color: "#00ff00", duration_ms: 800 });
+    expect(res.json()).toEqual({ sent: 2 });
+    await vi_waitFor(() => perintahDi(a, A, "warna").length === 1 && perintahDi(b, B, "warna").length === 1);
+    const pa = perintahDi(a, A, "warna")[0]!;
+    const pb = perintahDi(b, B, "warna")[0]!;
+    expect(skemaPerintah.safeParse(pa).success && skemaPerintah.safeParse(pb).success).toBe(true);
+    expect(pa).toMatchObject({ color: "#00ff00", duration_ms: 800 });
+    expect(pa.id).not.toBe(pb.id);
+  });
+
+  it("pesan ke semua: semua HP dan monitor menerima 1 siaran pengumuman, tidak ada perintah 'pesan' per HP", async () => {
+    const env = await siapkan();
+    const post = await masukDosen(env);
+    const a = await hpSiap(env, A);
+    const b = await hpSiap(env, B);
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    await langganan(mon, `kelas/${SESI}/#`, 0);
+
+    const res = await post(urlPerintah, { to: "semua", type: "pesan", text: "Kumpul di depan" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ sent: 1 });
+
+    await vi_waitFor(() => [a, b, mon].every((k) => siaranDi(k, "pengumuman").length === 1));
+    for (const k of [a, b, mon]) {
+      const s = siaranDi(k, "pengumuman")[0]!;
+      expect(skemaSiaran.safeParse(s).success).toBe(true);
+      expect(s).toMatchObject({ v: 1, type: "pengumuman", text: "Kumpul di depan", ts: AWAL });
+    }
+    await tunggu(150);
+    for (const k of [a, b, mon]) {
+      expect(siaranDi(k, "pengumuman")).toHaveLength(1);
+      expect(k.pesan.filter((p) => p.topic.endsWith("/perintah"))).toHaveLength(0);
+    }
+  });
+
+  it("pesan ke satu HP: hanya HP itu menerima perintah 'pesan', tanpa siaran", async () => {
+    const env = await siapkan();
+    const post = await masukDosen(env);
+    const a = await hpSiap(env, A);
+    const b = await hpSiap(env, B);
+    const res = await post(urlPerintah, { to: A, type: "pesan", text: "Hai Rina" });
+    expect(res.json()).toEqual({ sent: 1 });
+    await vi_waitFor(() => perintahDi(a, A, "pesan").length === 1);
+    expect(skemaPerintah.safeParse(perintahDi(a, A, "pesan")[0]).success).toBe(true);
+    expect(perintahDi(a, A, "pesan")[0]).toMatchObject({ text: "Hai Rina" });
+    await tunggu(150);
+    expect(b.pesan).toHaveLength(0);
+    expect(siaranDi(a, "pengumuman")).toHaveLength(0);
+  });
+
+  it("warna ke satu HP: hanya HP itu yang menerima", async () => {
+    const env = await siapkan();
+    const post = await masukDosen(env);
+    const a = await hpSiap(env, A);
+    const b = await hpSiap(env, B);
+    const res = await post(urlPerintah, { to: B, type: "warna", color: "#123456", duration_ms: 1000 });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ sent: 1 });
+    await vi_waitFor(() => perintahDi(b, B, "warna").length === 1);
+    expect(skemaPerintah.safeParse(perintahDi(b, B, "warna")[0]).success).toBe(true);
+    await tunggu(150);
+    expect(a.pesan).toHaveLength(0);
+    expect(b.pesan).toHaveLength(1);
+  });
+
+  it("ACL: HP tidak bisa berlangganan perintah HP lain, jadi tidak menerimanya", async () => {
+    const env = await siapkan();
+    const post = await masukDosen(env);
+    const a = await hpSiap(env, A);
+    const b = await hpSiap(env, B);
+    expect(await langganan(a, topikPerintah(B))).toBe(128);
+    expect(await langganan(a, `kelas/${SESI}/perangkat/+/perintah`)).toBe(128);
+    expect((await post(urlPerintah, { to: B, type: "getar", pattern: [50] })).statusCode).toBe(200);
+    env.jam.t += 1000;
+    expect((await post(urlPerintah, GETAR)).json()).toEqual({ sent: 2 });
+    await vi_waitFor(() => perintahDi(b, B, "getar").length === 2);
+    await vi_waitFor(() => perintahDi(a, A, "getar").length === 1);
+    await tunggu(150);
+    expect(a.pesan.filter((p) => p.topic === topikPerintah(B))).toHaveLength(0);
+    expect(a.pesan.filter((p) => p.topic !== topikPerintah(A))).toHaveLength(0);
+  });
+
+  it("peristiwa 'perintah' tercatat tanpa isi pesan", async () => {
+    const env = await siapkan();
+    const post = await masukDosen(env);
+    await post(urlPerintah, { to: A, type: "pesan", text: "teks-rahasia-uji" });
+    const ev = peristiwa(env.repo, "perintah");
+    expect(ev).toHaveLength(1);
+    expect(ev[0]!.perangkat_id).toBe(A);
+    expect(JSON.parse(ev[0]!.detail!)).toEqual({ type: "pesan", to: "satu", jumlah: 1 });
+    expect(JSON.stringify(ev)).not.toContain("teks-rahasia-uji");
+  });
+
+  describe("P4: galat publish yang dilaporkan lewat callback Aedes", () => {
+    /** Tiruan: Aedes tidak melempar, tetapi memanggil callback dengan Error. */
+    const publishGagalLewatCallback = (env: Lingkungan) =>
+      vi.spyOn(env.app.mqtt.aedes, "publish").mockImplementation(((_paket: unknown, selesai: (g?: Error | null) => void) => {
+        selesai(new Error("publish gagal (tiruan callback)"));
+      }) as never);
+
+    it("perintah ke satu HP: log 'perintah dosen gagal' tercatat dan rute tetap 200", async () => {
+      const log: string[] = [];
+      const env = await siapkan({ tampungLog: log });
+      const post = await masukDosen(env);
+      const spy = publishGagalLewatCallback(env);
+      const res = await post(urlPerintah, { to: A, type: "getar", pattern: [100] });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ sent: 1 });
+      expect(spy).toHaveBeenCalledTimes(1);
+      const baris = log.join("").split("\n").filter((l) => l.includes("perintah dosen gagal"));
+      expect(baris).toHaveLength(1);
+      expect(baris[0]).toContain("publish gagal (tiruan callback)");
+      expect(peristiwa(env.repo, "perintah")).toHaveLength(1);
+    });
+
+    it("getar ke semua: satu baris log per HP yang gagal, rute tetap 200 {sent:2}", async () => {
+      const log: string[] = [];
+      const env = await siapkan({ tampungLog: log });
+      const post = await masukDosen(env);
+      publishGagalLewatCallback(env);
+      const res = await post(urlPerintah, GETAR);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ sent: 2 });
+      expect(log.join("").split("\n").filter((l) => l.includes("perintah dosen gagal"))).toHaveLength(2);
+    });
+
+    it("pesan ke semua: log 'siaran pengumuman gagal' tercatat dan rute tetap 200 {sent:1}", async () => {
+      const log: string[] = [];
+      const env = await siapkan({ tampungLog: log });
+      const post = await masukDosen(env);
+      publishGagalLewatCallback(env);
+      const res = await post(urlPerintah, { to: "semua", type: "pesan", text: "teks-unik-semua-uji" });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ sent: 1 });
+      expect(log.join("")).toContain("siaran pengumuman gagal");
+      expect(log.join("")).not.toContain("teks-unik-semua-uji"); // B2 (review 3.8c R-D)
+    });
+
+    it("pesan ke satu HP gagal: teks pesan tidak masuk log (B2, review 3.8c R-D)", async () => {
+      const log: string[] = [];
+      const env = await siapkan({ tampungLog: log });
+      const post = await masukDosen(env);
+      publishGagalLewatCallback(env);
+      const res = await post(urlPerintah, { to: A, type: "pesan", text: "teks-unik-satu-uji" });
+      expect(res.statusCode).toBe(200);
+      expect(log.join("")).toContain("perintah dosen gagal");
+      expect(log.join("")).not.toContain("teks-unik-satu-uji");
+    });
+
+    it("publish berhasil: tidak ada baris log galat", async () => {
+      const log: string[] = [];
+      const env = await siapkan({ tampungLog: log });
+      const post = await masukDosen(env);
+      await hpSiap(env, A);
+      expect((await post(urlPerintah, { to: A, type: "getar", pattern: [100] })).statusCode).toBe(200);
+      await tunggu(100);
+      expect(log.join("")).not.toContain("perintah dosen gagal");
+    });
+  });
+
+  describe("P4(b): HP dikeluarkan lewat rute lalu tantangan habis waktu (tindak lanjut R-1)", () => {
+    const MULAI = { action: "mulai", kind: "lompat_n", target: 10, duration_s: 60 };
+    const urlT = `/api/dosen/sesi/${SESI}/tantangan`;
+    const kirim = (env: Lingkungan, k: Klien, id: string, seq: number) =>
+      k.c.publish(topikTelemetri(id), telemetriSah(seq, { ts: env.jam.t, activity: "lompat", jumps: 7, window_ms: 2000 }), { qos: 0 });
+    const kirimTunggu = async (env: Lingkungan, k: Klien, id: string, seq: number) => {
+      kirim(env, k, id, seq);
+      await vi_waitFor(() => env.app.mqtt.ingest.ambilKeadaan(id)?.seqMaks === seq);
+    };
+    const barisHasil = (env: Lingkungan, tid: string) =>
+      env.db.prepare("SELECT perangkat_id FROM hasil_tantangan WHERE tantangan_id = ? ORDER BY perangkat_id").all(tid) as Array<{ perangkat_id: string }>;
+    const statusDb = (env: Lingkungan, tid: string) =>
+      (env.db.prepare("SELECT status FROM tantangan WHERE id = ?").get(tid) as { status: string } | undefined)?.status;
+
+    it("hasil HP yang dikeluarkan lewat rute hilang saat waktu habis; hasil HP lain tetap", async () => {
+      const env = await siapkan();
+      const post = await masukDosen(env);
+      const a = await hpSiap(env, A);
+      const b = await hpSiap(env, B);
+      const id = (await post(urlT, MULAI)).json().id as string;
+
+      env.jam.t += 4000;
+      await kirimTunggu(env, a, A, 0);
+      await kirimTunggu(env, b, B, 0);
+      env.jam.t += 2000;
+      kirim(env, a, A, 1);
+      await vi_waitFor(() => perintahDi(a, A, "tantangan_selesai").length === 1);
+      kirim(env, b, B, 1);
+      await vi_waitFor(() => perintahDi(b, B, "tantangan_selesai").length === 1);
+      expect(perintahDi(a, A, "tantangan_selesai")[0]).toMatchObject({ rank: 1 });
+      await vi_waitFor(() => barisHasil(env, id).length === 2 || statusDb(env, id) !== "berjalan");
+
+      // dikeluarkan lewat rute (bukan repo langsung)
+      expect((await post(`/api/dosen/perangkat/${A}/keluarkan`)).statusCode).toBe(204);
+      expect(env.repo.ambilPerangkat(A)!.dicabut_pada).not.toBeNull();
+
+      // waktu habis, bukan batal
+      env.jam.t = AWAL + 61_000;
+      env.app.mqtt.agregator.tick();
+      await vi_waitFor(() => statusDb(env, id) !== "berjalan");
+      expect(statusDb(env, id)).toBe("selesai");
+      expect(barisHasil(env, id).map((r) => r.perangkat_id)).toEqual([B]);
+      expect(env.repo.hasilTantangan(id).find((h) => h.perangkat_id === A)).toBeUndefined();
+      expect(env.repo.hasilTantangan(id).find((h) => h.perangkat_id === B)).toMatchObject({ progres: 10 });
+    });
   });
 });

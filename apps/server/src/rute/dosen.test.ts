@@ -1,6 +1,6 @@
 import { Writable } from "node:stream";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { kodeJoin, skemaMonitorTokenJawaban, skemaSesiDosen, skemaTantanganAktif } from "@iot/shared";
+import { kodeJoin, skemaMonitorTokenJawaban, skemaPerintahJawaban, skemaSesiDosen, skemaTantanganAktif } from "@iot/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OPSI_LOGGER, bangunAplikasi } from "../aplikasi.js";
 import { bukaBasisData } from "../db/basisdata.js";
@@ -1332,5 +1332,439 @@ describe("POST /api/dosen/sesi/:id/tantangan (3.8b)", () => {
     expect(repo.peristiwaTerbaru(sesi.id, 20).filter((e) => e.jenis === "tantangan_mulai")).toHaveLength(0);
     const asing = await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI, origin: "https://situs-jahat.example" });
     expect(asing.statusCode).toBe(403);
+  });
+});
+
+describe("POST /api/dosen/sesi/:id/perintah (3.8c)", () => {
+  const GETAR = { to: "semua", type: "getar", pattern: [100, 50, 100] };
+  const WARNA = { to: "semua", type: "warna", color: "#ff0000", duration_ms: 500 };
+  const PESAN = { to: "semua", type: "pesan", text: "Rahasia: jawabannya 42" };
+  const urlPerintah = (id: string) => `/api/dosen/sesi/${id}/perintah`;
+
+  /** Sesi aktif lewat API, dua HP asli (perang01, perang02), satu virtual, dan satu HP milik sesi lain. */
+  const siapkanSesi = async () => {
+    const s = siapkan();
+    // sesi lain dibuat dulu dan diakhiri, supaya sesi aktif baru lolos indeks "satu sesi aktif"
+    s.repo.buatSesi({ id: "sesilain", kode: "XYZ234", judul: "Lain", dibuat_pada: AWAL });
+    s.repo.akhiriSesi("sesilain", AWAL);
+    const cookie = await loginBerhasil();
+    const sesi = (await buatSesi(cookie)).json() as { id: string };
+    const tambah = (id: string, sesiId: string, jenis: "hp" | "virtual" = "hp") =>
+      s.repo.tambahPerangkat({
+        id,
+        sesi_id: sesiId,
+        nama_panggilan: `Nama-${id}`,
+        jenis,
+        platform: jenis === "hp" ? "android" : "sim",
+        token_hash: "h",
+        bergabung_pada: AWAL,
+      });
+    tambah("perang01", sesi.id);
+    tambah("perang02", sesi.id);
+    tambah("virtual1", sesi.id, "virtual");
+    tambah("hplain01", "sesilain");
+    const kirim = (payload: unknown, url = urlPerintah(sesi.id)) => minta(cookie, "POST", url, { payload });
+    const peristiwaPerintah = () => s.repo.peristiwaTerbaru(sesi.id, 200).filter((e) => e.jenis === "perintah");
+    return { ...s, cookie, sesi, tambah, kirim, peristiwaPerintah };
+  };
+
+  describe("jalur normal dan bentuk jawaban", () => {
+    it("getar ke satu HP: 200 {sent:1} dan broker dipanggil dengan isi yang sama", async () => {
+      const { kirim, sesi } = await siapkanSesi();
+      const spy = vi.spyOn(app.mqtt, "kirimPerintah");
+      const body = { to: "perang01", type: "getar", pattern: [200] };
+      const res = await kirim(body);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ sent: 1 });
+      expect(res.headers["cache-control"]).toBe("no-store");
+      expect(spy).toHaveBeenCalledWith(sesi.id, body);
+    });
+
+    it("warna dan pesan ke satu HP juga dijawab {sent:1}", async () => {
+      const { kirim, jam } = await siapkanSesi();
+      const a = await kirim({ ...WARNA, to: "perang01" });
+      expect(a.statusCode).toBe(200);
+      expect(a.json()).toEqual({ sent: 1 });
+      jam.t += 1000;
+      const b = await kirim({ ...PESAN, to: "perang02" });
+      expect(b.statusCode).toBe(200);
+      expect(b.json()).toEqual({ sent: 1 });
+    });
+
+    it("jawaban sesuai skemaPerintahJawaban (hanya kunci sent)", async () => {
+      const { kirim } = await siapkanSesi();
+      const res = await kirim({ ...GETAR, to: "perang01" });
+      expect(skemaPerintahJawaban.safeParse(res.json()).success).toBe(true);
+      expect(Object.keys(res.json())).toEqual(["sent"]);
+    });
+
+    it("getar/warna ke semua: sent = jumlah HP aktif (virtual dan yang dicabut tidak dihitung)", async () => {
+      const { kirim, repo, jam } = await siapkanSesi();
+      repo.tambahPerangkat({
+        id: "perang03",
+        sesi_id: repo.sesiAktifTerbaru()!.id,
+        nama_panggilan: "Tiga",
+        jenis: "hp",
+        platform: "ios",
+        token_hash: "h",
+        bergabung_pada: AWAL,
+      });
+      repo.cabutPerangkat("perang03", AWAL);
+      expect((await kirim(GETAR)).json()).toEqual({ sent: 2 });
+      jam.t += 1000;
+      expect((await kirim(WARNA)).json()).toEqual({ sent: 2 });
+    });
+
+    it("pesan ke semua: sent = 1 (satu siaran) berapa pun jumlah HP", async () => {
+      const { kirim } = await siapkanSesi();
+      expect((await kirim(PESAN)).json()).toEqual({ sent: 1 });
+    });
+
+    it("ke semua saat belum ada HP sama sekali: sent = 0 untuk getar", async () => {
+      const s = siapkan();
+      const cookie = await loginBerhasil();
+      const sesi = (await buatSesi(cookie)).json() as { id: string };
+      const res = await minta(cookie, "POST", urlPerintah(sesi.id), { payload: GETAR });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ sent: 0 });
+      expect(s.repo.peristiwaTerbaru(sesi.id, 10).filter((e) => e.jenis === "perintah")).toHaveLength(1);
+    });
+  });
+
+  describe("urutan cek dan kode galat", () => {
+    it("ID sesi tak valid 400 id_tidak_valid, ID tak dikenal 404 sesi_tidak_ditemukan", async () => {
+      const { kirim } = await siapkanSesi();
+      const a = await kirim(GETAR, urlPerintah("AB"));
+      expect(a.statusCode).toBe(400);
+      expect(a.json()).toEqual({ error: "id_tidak_valid" });
+      const b = await kirim(GETAR, urlPerintah("tidakada1"));
+      expect(b.statusCode).toBe(404);
+      expect(b.json()).toEqual({ error: "sesi_tidak_ditemukan" });
+    });
+
+    it("body rusak ditolak 400 dan tidak ada yang dikirim", async () => {
+      const { kirim, peristiwaPerintah } = await siapkanSesi();
+      const spy = vi.spyOn(app.mqtt, "kirimPerintah");
+      const salah: unknown[] = [
+        undefined,
+        {},
+        { type: "getar", pattern: [1] }, // tanpa to
+        { to: "semua", type: "getar" }, // tanpa pattern
+        { to: "semua", type: "getar", pattern: [] },
+        { to: "semua", type: "getar", pattern: new Array(11).fill(1) },
+        { to: "semua", type: "getar", pattern: [1001] },
+        { to: "semua", type: "getar", pattern: [-1] },
+        { to: "semua", type: "warna", color: "merah", duration_ms: 500 },
+        { to: "semua", type: "warna", color: "#ff0000", duration_ms: 0 },
+        { to: "semua", type: "warna", color: "#ff0000", duration_ms: 10_001 },
+        { to: "semua", type: "pesan", text: "" },
+        { to: "semua", type: "pesan", text: "   " },
+        { to: "semua", type: "pesan", text: "x".repeat(121) },
+        { to: "semua", type: "pesan", text: "baris1\nbaris2" },
+        { to: "semua", type: "dikeluarkan" },
+        { to: "semua", type: "tantangan_selesai", challenge_id: "abcdefgh", rank: 1 },
+        { ...GETAR, ekstra: 1 },
+        { ...GETAR, to: "BUKAN ID" },
+        { ...GETAR, to: 5 },
+      ];
+      for (const payload of salah) {
+        const res = await kirim(payload);
+        expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+      }
+      expect(spy).not.toHaveBeenCalled();
+      expect(peristiwaPerintah()).toHaveLength(0);
+    });
+
+    it("sesi sudah selesai: 409 sesi_sudah_selesai dan tidak ada yang dikirim", async () => {
+      const { kirim, sesi, cookie, peristiwaPerintah } = await siapkanSesi();
+      await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/akhiri`);
+      const spy = vi.spyOn(app.mqtt, "kirimPerintah");
+      const res = await kirim({ ...GETAR, to: "perang01" });
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: "sesi_sudah_selesai" });
+      expect(spy).not.toHaveBeenCalled();
+      expect(peristiwaPerintah()).toHaveLength(0);
+    });
+
+    it("body rusak lebih dulu daripada sesi selesai: 400, bukan 409", async () => {
+      const { kirim, sesi, cookie } = await siapkanSesi();
+      await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/akhiri`);
+      expect((await kirim({ to: "semua", type: "getar" })).statusCode).toBe(400);
+    });
+
+    it("tujuan yang tidak ada: 404 perangkat_tidak_ditemukan", async () => {
+      const { kirim } = await siapkanSesi();
+      const res = await kirim({ ...GETAR, to: "tidakada1" });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "perangkat_tidak_ditemukan" });
+    });
+
+    it("HP milik sesi lain dijawab sama dengan yang tidak ada (404), tanpa kirim", async () => {
+      const { kirim, peristiwaPerintah } = await siapkanSesi();
+      const spy = vi.spyOn(app.mqtt, "kirimPerintah");
+      const res = await kirim({ ...GETAR, to: "hplain01" });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "perangkat_tidak_ditemukan" });
+      expect(spy).not.toHaveBeenCalled();
+      expect(peristiwaPerintah()).toHaveLength(0);
+    });
+
+    it("perangkat virtual tidak bisa dituju: 404 perangkat_tidak_ditemukan", async () => {
+      const { kirim } = await siapkanSesi();
+      const res = await kirim({ ...GETAR, to: "virtual1" });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "perangkat_tidak_ditemukan" });
+    });
+
+    it("HP yang sudah dikeluarkan: 409 sudah_dikeluarkan dan tidak ada yang dikirim", async () => {
+      const { kirim, repo, peristiwaPerintah } = await siapkanSesi();
+      repo.cabutPerangkat("perang01", AWAL);
+      const spy = vi.spyOn(app.mqtt, "kirimPerintah");
+      const res = await kirim({ ...GETAR, to: "perang01" });
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: "sudah_dikeluarkan" });
+      expect(spy).not.toHaveBeenCalled();
+      expect(peristiwaPerintah()).toHaveLength(0);
+    });
+  });
+
+  describe("peristiwa perintah (K13, P3)", () => {
+    it("ke satu HP: detail persis {type,to:'satu',jumlah:1} dan perangkat_id = HP itu", async () => {
+      const { kirim, peristiwaPerintah } = await siapkanSesi();
+      await kirim({ to: "perang02", type: "warna", color: "#00ff00", duration_ms: 300 });
+      const ev = peristiwaPerintah();
+      expect(ev).toHaveLength(1);
+      expect(ev[0]!.perangkat_id).toBe("perang02");
+      expect(ev[0]!.waktu).toBe(AWAL);
+      expect(JSON.parse(ev[0]!.detail!)).toEqual({ type: "warna", to: "satu", jumlah: 1 });
+    });
+
+    it("ke semua: perangkat_id null dan detail {type,to:'semua',jumlah:N}", async () => {
+      const { kirim, peristiwaPerintah, jam } = await siapkanSesi();
+      await kirim(GETAR);
+      jam.t += 1000;
+      await kirim(PESAN);
+      const ev = peristiwaPerintah();
+      expect(ev).toHaveLength(2);
+      const rinci = ev.map((e) => ({ id: e.perangkat_id, d: JSON.parse(e.detail!) }));
+      expect(rinci).toContainEqual({ id: null, d: { type: "getar", to: "semua", jumlah: 2 } });
+      expect(rinci).toContainEqual({ id: null, d: { type: "pesan", to: "semua", jumlah: 1 } });
+    });
+
+    it("tidak memuat teks pesan, warna, maupun pola getar", async () => {
+      const { kirim, peristiwaPerintah, jam } = await siapkanSesi();
+      await kirim(PESAN);
+      jam.t += 1000;
+      await kirim({ ...WARNA, color: "#abcdef" });
+      jam.t += 1000;
+      await kirim({ ...GETAR, pattern: [777, 333] });
+      const semua = JSON.stringify(peristiwaPerintah());
+      expect(semua).not.toContain("Rahasia");
+      expect(semua).not.toContain("jawabannya");
+      expect(semua).not.toContain("abcdef");
+      expect(semua).not.toContain("777");
+      expect(semua).not.toContain("pattern");
+      expect(semua).not.toContain("duration_ms");
+    });
+
+    it("galat saat mencatat peristiwa: tetap 200 {sent} dan galat masuk log", async () => {
+      const baris: string[] = [];
+      const s = siapkan({
+        logger: {
+          ...OPSI_LOGGER,
+          stream: new Writable({
+            write(p, _e, selesai) {
+              baris.push(p.toString());
+              selesai();
+            },
+          }),
+        },
+        ubahRepo: (r) => ({
+          ...r,
+          catatPeristiwa: (p) => {
+            if (p.jenis === "perintah") throw new Error("db rusak (tiruan)");
+            r.catatPeristiwa(p);
+          },
+        }),
+      });
+      const cookie = await loginBerhasil();
+      const sesi = (await buatSesi(cookie)).json() as { id: string };
+      s.repo.tambahPerangkat({
+        id: "perang01",
+        sesi_id: sesi.id,
+        nama_panggilan: "Rina",
+        jenis: "hp",
+        platform: "android",
+        token_hash: "h",
+        bergabung_pada: AWAL,
+      });
+      const res = await minta(cookie, "POST", urlPerintah(sesi.id), { payload: { ...GETAR, to: "perang01" } });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ sent: 1 });
+      expect(baris.join("")).toContain("catat peristiwa perintah gagal");
+    });
+  });
+
+  describe("batas laju (K10)", () => {
+    const retryAfter = (r: LightMyRequestResponse) => Number(r.headers["retry-after"]);
+
+    it("per tujuan: permintaan kedua ke HP yang sama dalam 1 detik ditolak 429 + Retry-After", async () => {
+      const { kirim, peristiwaPerintah } = await siapkanSesi();
+      const spy = vi.spyOn(app.mqtt, "kirimPerintah");
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(200);
+      const res = await kirim({ ...GETAR, to: "perang01" });
+      expect(res.statusCode).toBe(429);
+      expect(res.json()).toEqual({ error: "terlalu_sering" });
+      expect(retryAfter(res)).toBe(1);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(peristiwaPerintah()).toHaveLength(1);
+    });
+
+    it("per tujuan: setelah 1 detik boleh lagi, 999 ms belum", async () => {
+      const { kirim, jam } = await siapkanSesi();
+      await kirim({ ...GETAR, to: "perang01" });
+      jam.t += 999;
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(429);
+      jam.t += 1;
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(200);
+    });
+
+    it("jenis perintah berbeda ke tujuan yang sama tetap berbagi jatah", async () => {
+      const { kirim } = await siapkanSesi();
+      await kirim({ ...GETAR, to: "perang01" });
+      expect((await kirim({ ...PESAN, to: "perang01" })).statusCode).toBe(429);
+    });
+
+    it("tujuan berbeda tidak saling memblokir", async () => {
+      const { kirim } = await siapkanSesi();
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(200);
+      expect((await kirim({ ...GETAR, to: "perang02" })).statusCode).toBe(200);
+    });
+
+    it("'semua' punya ember sendiri, terpisah dari satu HP", async () => {
+      const { kirim } = await siapkanSesi();
+      expect((await kirim(GETAR)).statusCode).toBe(200);
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(200);
+      expect((await kirim(GETAR)).statusCode).toBe(429);
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(429);
+    });
+
+    it("per sesi: 30 permintaan ke 30 tujuan berbeda lolos, ke-31 ditolak 429 dengan Retry-After 2", async () => {
+      const { kirim, tambah, sesi } = await siapkanSesi();
+      const ids = Array.from({ length: 29 }, (_, i) => `massal${String(i).padStart(2, "0")}`);
+      for (const id of ids) tambah(id, sesi.id);
+      const tujuan = ["semua", "perang01", ...ids]; // 31 tujuan berbeda
+      expect(tujuan).toHaveLength(31);
+      for (const to of tujuan.slice(0, 30)) {
+        const res = await kirim({ ...GETAR, to });
+        expect(res.statusCode, to).toBe(200);
+      }
+      const res = await kirim({ ...GETAR, to: tujuan[30] });
+      expect(res.statusCode).toBe(429);
+      expect(res.json()).toEqual({ error: "terlalu_sering" });
+      expect(retryAfter(res)).toBe(2);
+    });
+
+    it("per sesi: terisi lagi setelah 2 detik, 1 detik belum cukup", async () => {
+      const { kirim, tambah, sesi, jam } = await siapkanSesi();
+      const ids = Array.from({ length: 30 }, (_, i) => `massal${String(i).padStart(2, "0")}`);
+      for (const id of ids) tambah(id, sesi.id);
+      for (const id of ids) expect((await kirim({ ...GETAR, to: id })).statusCode).toBe(200);
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(429);
+      jam.t += 1000;
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(429);
+      jam.t += 1000;
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(200);
+    });
+
+    it("per sesi: 1 permintaan per detik terus-menerus akhirnya ditolak (isi ulang 0,5/dtk < pemakaian 1/dtk)", async () => {
+      const { kirim, jam } = await siapkanSesi();
+      let diterima = 0;
+      let ditolakPada = 0;
+      for (let i = 1; i <= 70 && !ditolakPada; i++) {
+        const res = await kirim({ ...GETAR, to: "perang01" });
+        if (res.statusCode === 200) diterima++;
+        else {
+          expect(res.statusCode).toBe(429);
+          ditolakPada = i;
+        }
+        jam.t += 1000;
+      }
+      expect(ditolakPada).toBeGreaterThan(0);
+      expect(diterima).toBe(59);
+    });
+
+    it("ditolak ember sesi tidak memakan ember tujuan (Retry-After tetap 2, bukan 1)", async () => {
+      const { kirim, tambah, sesi } = await siapkanSesi();
+      const ids = Array.from({ length: 30 }, (_, i) => `massal${String(i).padStart(2, "0")}`);
+      for (const id of ids) tambah(id, sesi.id);
+      for (const id of ids) await kirim({ ...GETAR, to: id });
+      // ember "perang01" masih penuh; ember sesi kosong
+      const a = await kirim({ ...GETAR, to: "perang01" });
+      expect(a.statusCode).toBe(429);
+      expect(retryAfter(a)).toBe(2);
+      // Bila ember tujuan ikut terpakai oleh penolakan pertama, penolakan kedua datang dari ember tujuan (1 dtk).
+      const b = await kirim({ ...GETAR, to: "perang01" });
+      expect(b.statusCode).toBe(429);
+      expect(retryAfter(b)).toBe(2);
+    });
+
+    it("ditolak ember tujuan tidak memakan ember sesi: 1 diterima + 29 ditolak + 29 tujuan lain semuanya lolos", async () => {
+      const { kirim, tambah, sesi } = await siapkanSesi();
+      const ids = Array.from({ length: 29 }, (_, i) => `massal${String(i).padStart(2, "0")}`);
+      for (const id of ids) tambah(id, sesi.id);
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(200);
+      for (let i = 0; i < 29; i++) expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(429);
+      for (const id of ids) expect((await kirim({ ...GETAR, to: id })).statusCode, id).toBe(200);
+      expect((await kirim(GETAR)).statusCode).toBe(429); // jatah sesi memang habis tepat di 30
+    });
+
+    it("400, 404, dan 409 tidak memakan jatah tujuan maupun sesi", async () => {
+      const { kirim, repo, tambah, sesi, cookie } = await siapkanSesi();
+      repo.cabutPerangkat("perang02", AWAL);
+      // 40 permintaan gagal dengan jenis galat berbeda, ke tujuan yang nanti dipakai
+      for (let i = 0; i < 10; i++) {
+        expect((await kirim({ to: "perang01", type: "getar" })).statusCode).toBe(400);
+        expect((await kirim({ ...GETAR, to: "tidakada1" })).statusCode).toBe(404);
+        expect((await kirim({ ...GETAR, to: "virtual1" })).statusCode).toBe(404);
+        expect((await kirim({ ...GETAR, to: "perang02" })).statusCode).toBe(409);
+      }
+      expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(200);
+      // jatah sesi masih utuh: 29 lagi lolos
+      const ids = Array.from({ length: 29 }, (_, i) => `massal${String(i).padStart(2, "0")}`);
+      for (const id of ids) tambah(id, sesi.id);
+      for (const id of ids) expect((await kirim({ ...GETAR, to: id })).statusCode, id).toBe(200);
+      // sesi selesai: 409 berulang tanpa pernah 429
+      await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/akhiri`);
+      for (let i = 0; i < 3; i++) expect((await kirim({ ...GETAR, to: "perang01" })).statusCode).toBe(409);
+    });
+
+    // Catatan (review 3.8c R-C): bahwa kunci ember memuat ID sesi tidak bisa diuji lewat rute,
+    // karena hanya satu sesi aktif boleh ada; tes ini hanya membuktikan 404 sesi tak dikenal.
+    it("permintaan ke sesi tak dikenal (404) tidak mengubah jatah sesi aktif", async () => {
+      const { kirim } = await siapkanSesi();
+      await kirim({ ...GETAR, to: "perang01" });
+      expect((await kirim({ ...GETAR, to: "perang01" }, urlPerintah("tidakada1"))).statusCode).toBe(404);
+      expect((await kirim({ ...GETAR, to: "perang02" })).statusCode).toBe(200);
+    });
+  });
+
+  describe("penjaga dosen", () => {
+    it("tanpa cookie 401 dan perintah tidak terkirim", async () => {
+      const { sesi } = await siapkanSesi();
+      const spy = vi.spyOn(app.mqtt, "kirimPerintah");
+      const res = await minta(null, "POST", urlPerintah(sesi.id), { payload: GETAR });
+      expect(res.statusCode).toBe(401);
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("tanpa Origin 403 dan Origin asing 403, perintah tidak terkirim", async () => {
+      const { sesi, cookie } = await siapkanSesi();
+      const spy = vi.spyOn(app.mqtt, "kirimPerintah");
+      expect((await minta(cookie, "POST", urlPerintah(sesi.id), { payload: GETAR, origin: null })).statusCode).toBe(403);
+      const asing = await minta(cookie, "POST", urlPerintah(sesi.id), { payload: GETAR, origin: "https://situs-jahat.example" });
+      expect(asing.statusCode).toBe(403);
+      expect(spy).not.toHaveBeenCalled();
+    });
   });
 });
