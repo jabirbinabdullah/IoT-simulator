@@ -544,6 +544,19 @@ Keputusan review keamanan 3.8a (lead, 03-12-2026), dikerjakan di 3.8b:
    `berakhir` → siaran `tantangan_selesai` (+ `success` untuk `semua_diam`) lalu satu transaksi
    status + hasil + peristiwa. Pesan ke HP dikirim lebih dulu; galat DB hanya dicatat ke log.
 
+Keputusan review keamanan 3.8b (lead, 04-12-2026, "setuju semua"), dikerjakan sebelum 3.8c:
+
+- **R-1:** saat tantangan berakhir, baris `hasil_tantangan` milik HP yang dikeluarkan setelah selesai
+  ikut dihapus (dalam transaksi yang sama). Peringkat sisanya tidak diurut ulang (bisa 1, 3), karena
+  peringkat itu sudah dikirim ke HP.
+- **R-2:** `POST …/tantangan` (mulai dan batal berbagi satu ember) paling banyak 1× per 2 detik per
+  sesi → `429 terlalu_sering` + `Retry-After`. Permintaan yang salah (400/404/409) tidak memakan jatah.
+- **R-3:** galat kait tantangan ditangkap di broker; lognya diredam 1× per menit (dengan `berulang`).
+- **R-4:** galat publish siaran/perintah tantangan hanya dicatat ke log, jadi DB tetap ditulis dan
+  rute tidak menjawab 500 untuk tantangan yang sudah berjalan.
+- **R-5:** `hasil_tantangan` hanya ditulis bila perangkat belum dicabut **dan** satu sesi dengan
+  tantangannya (pertahanan lapis kedua di SQL).
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.
@@ -561,7 +574,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `POST /api/dosen/sesi/{id}/ganti-kode` | dosen | kode join baru; HP yang sudah bergabung tidak terpengaruh |
 | `POST /api/dosen/sesi/{id}/akhiri` | dosen | akhiri sesi → siaran `sesi_berakhir` |
 | `DELETE /api/dosen/sesi/{id}` | dosen | hapus sesi beserta seluruh datanya |
-| `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai (`201 {id, kind, target, ends_at}`) / batalkan (`204`) tantangan; `409 tantangan_berjalan`, `409 tidak_ada_tantangan`, `409 sesi_sudah_selesai` (3.8b) |
+| `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai (`201 {id, kind, target, ends_at}`) / batalkan (`204`) tantangan; `409 tantangan_berjalan`, `409 tidak_ada_tantangan`, `409 sesi_sudah_selesai` (3.8b); `429` bila lebih dari 1× per 2 dtk per sesi (R-2) |
 | `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke semua atau satu perangkat |
 | `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token, kirim perintah `dikeluarkan`, putuskan koneksi (204; 409 bila sudah dikeluarkan) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan yang tidak pantas |

@@ -964,6 +964,66 @@ describe("repositori: tantangan (3.8b)", () => {
     expect(repo.hasilTantangan("tant0001")).toHaveLength(1);
   });
 
+  it("R-1: hasil perangkat yang selesai lalu dicabut dihapus saat tantangan berakhir, peringkat sisanya tidak diurut ulang", () => {
+    hp("hp000003", "Ccc");
+    repo.buatTantangan(tantanganBaru());
+    repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000001", progres: 10, selesai_pada: 6000, peringkat: 1 });
+    repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000002", progres: 10, selesai_pada: 6500, peringkat: 2 });
+    repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000003", progres: 10, selesai_pada: 7000, peringkat: 3 });
+    repo.cabutPerangkat("hp000002", 8000);
+    expect(repo.akhiriTantangan("tant0001", { status: "selesai", berhasil: null, waktu: 9000 }, [])).toBe(true);
+    expect(repo.hasilTantangan("tant0001")).toEqual([
+      { perangkat_id: "hp000001", progres: 10, selesai_pada: 6000, peringkat: 1 },
+      { perangkat_id: "hp000003", progres: 10, selesai_pada: 7000, peringkat: 3 },
+    ]);
+  });
+
+  it("R-1: tantangan yang sudah tidak berjalan tidak menghapus apa pun saat akhiriTantangan dipanggil lagi", () => {
+    repo.buatTantangan(tantanganBaru());
+    repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000002", progres: 10, selesai_pada: 6500, peringkat: 1 });
+    expect(repo.akhiriTantangan("tant0001", { status: "selesai", berhasil: null, waktu: 9000 }, [])).toBe(true);
+    repo.cabutPerangkat("hp000002", 9500);
+    expect(repo.akhiriTantangan("tant0001", { status: "batal", berhasil: null, waktu: 9800 }, [])).toBe(false);
+    expect(repo.hasilTantangan("tant0001")).toHaveLength(1);
+  });
+
+  it("R-1: penghapusan hanya menyentuh tantangan yang diakhiri, bukan tantangan lain", () => {
+    repo.buatTantangan(tantanganBaru());
+    repo.buatTantangan(tantanganBaru({ id: "tant0002" }));
+    repo.simpanHasilTantangan("tant0002", { perangkat_id: "hp000002", progres: 10, selesai_pada: 6500, peringkat: 1 });
+    repo.cabutPerangkat("hp000002", 8000);
+    repo.akhiriTantangan("tant0001", { status: "selesai", berhasil: null, waktu: 9000 }, []);
+    expect(repo.hasilTantangan("tant0002")).toHaveLength(1);
+  });
+
+  describe("R-5: perangkat harus milik sesi tantangan", () => {
+    beforeEach(() => {
+      buatSesiSelesai("sesi0002", "XYZ789", "Kelas lain", 100);
+      repo.tambahPerangkat(perangkatBaru({ id: "hp000009", sesi_id: "sesi0002", nama_panggilan: "Asing" }));
+    });
+
+    it("simpanHasilTantangan untuk perangkat dari sesi lain tidak menulis apa-apa", () => {
+      repo.buatTantangan(tantanganBaru());
+      repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000009", progres: 10, selesai_pada: 7000, peringkat: 1 });
+      expect(repo.hasilTantangan("tant0001")).toEqual([]);
+    });
+
+    it("akhiriTantangan juga tidak menulis hasil perangkat dari sesi lain, tetapi menulis yang sesinya cocok", () => {
+      repo.buatTantangan(tantanganBaru());
+      repo.akhiriTantangan("tant0001", { status: "selesai", berhasil: null, waktu: 9000 }, [
+        { perangkat_id: "hp000009", progres: 5, selesai_pada: null, peringkat: null },
+        { perangkat_id: "hp000001", progres: 5, selesai_pada: null, peringkat: null },
+      ]);
+      expect(repo.hasilTantangan("tant0001").map((h) => h.perangkat_id)).toEqual(["hp000001"]);
+    });
+
+    it("perangkat dari sesi yang sama tetap ditulis", () => {
+      repo.buatTantangan(tantanganBaru());
+      repo.simpanHasilTantangan("tant0001", { perangkat_id: "hp000001", progres: 10, selesai_pada: 7000, peringkat: 1 });
+      expect(repo.hasilTantangan("tant0001")).toHaveLength(1);
+    });
+  });
+
   it("batalkanTantanganBerjalan mengubah semua yang berjalan menjadi batal dan mengembalikan jumlahnya", () => {
     repo.buatTantangan(tantanganBaru());
     repo.buatTantangan(tantanganBaru({ id: "tant0002" }));

@@ -109,6 +109,8 @@ export class LayananMqtt {
   private readonly peredamAuth: PeredamPeristiwa<DataTolakAuth>;
   /** log "galat ingest" paling banyak 1× per menit, sisanya dihitung (re-review 3.6, U4) */
   private readonly peredamLogIngest: PeredamPeristiwa<unknown>;
+  /** log "galat kait tantangan" paling banyak 1× per menit, sisanya dihitung (review 3.8b, R-3) */
+  private readonly peredamLogTantangan: PeredamPeristiwa<unknown>;
   private readonly maksKoneksi: number;
   private readonly batasWaktuConnectMs: number;
   private log: FastifyInstance["log"] | null = null;
@@ -132,6 +134,10 @@ export class LayananMqtt {
       jam: opsi.jam,
       catat: (galat, berulang) => this.log?.error({ err: galat, berulang }, "galat ingest"),
     });
+    this.peredamLogTantangan = new PeredamPeristiwa<unknown>({
+      jam: opsi.jam,
+      catat: (galat, berulang) => this.log?.error({ err: galat, berulang }, "kait telemetri (tantangan) gagal"),
+    });
     this.penghitung = new Penghitung();
     this.tantangan = new MesinTantangan(opsi.jam);
     this.ingest = new LayananIngest({
@@ -139,7 +145,15 @@ export class LayananMqtt {
       jam: opsi.jam,
       penghitung: this.penghitung,
       padaGalat: (galat, pesan) => this.log?.error({ err: galat }, pesan),
-      padaTelemetri: (p, angka) => this.telemetriTantangan(p, angka),
+      // R-3 (review 3.8b): kait ini dipanggil untuk SETIAP telemetri, jadi galatnya ditangkap di
+      // sini dan lognya diredam 1× per menit; tanpa itu galat berulang membanjiri log.
+      padaTelemetri: (p, angka) => {
+        try {
+          this.telemetriTantangan(p, angka);
+        } catch (galat) {
+          this.peredamLogTantangan.lapor("galat_tantangan", galat);
+        }
+      },
     });
     this.agregator = new Agregator({
       repo: opsi.repo,
@@ -447,7 +461,9 @@ export class LayananMqtt {
       type: "tantangan_mulai",
       challenge: { id: t.id, kind: t.kind, target: t.target, ends_at: t.endsAt },
     };
-    this.terbitkan(topikSesi(sesiId, "siaran"), siaran, 1);
+    // R-4: tantangan sudah tercatat di DB dan mesin; galat publish tidak boleh membuat rute
+    // menjawab 500 untuk tantangan yang sebenarnya sudah berjalan.
+    this.terbitkanAman(topikSesi(sesiId, "siaran"), siaran, "siaran tantangan_mulai gagal");
     return hasil;
   }
 
@@ -476,7 +492,8 @@ export class LayananMqtt {
 
   /**
    * Menjalankan aksi mesin. Pesan ke HP dikirim lebih dulu; galat DB hanya dicatat ke log,
-   * supaya HP tetap menerima hasilnya.
+   * supaya HP tetap menerima hasilnya. Sebaliknya galat publish juga hanya dicatat, supaya
+   * DB tetap ditulis dan aksi berikutnya tetap dijalankan (review 3.8b, R-4).
    */
   private jalankanAksi(aksi: readonly Aksi[]): void {
     for (const a of aksi) {
@@ -489,7 +506,11 @@ export class LayananMqtt {
           challenge_id: a.tantanganId,
           rank: a.rank,
         };
-        this.terbitkan(topikPerangkat(a.sesiId, a.perangkatId, "perintah"), perintah, 1);
+        this.terbitkanAman(
+          topikPerangkat(a.sesiId, a.perangkatId, "perintah"),
+          perintah,
+          "perintah tantangan_selesai gagal",
+        );
         try {
           this.opsi.repo.simpanHasilTantangan(a.tantanganId, {
             perangkat_id: a.perangkatId,
@@ -503,7 +524,7 @@ export class LayananMqtt {
       } else {
         const siaran: Siaran = { v: VERSI_SKEMA, ts: a.waktu, type: "tantangan_selesai", challenge_id: a.tantangan.id };
         if (a.success !== undefined) siaran.success = a.success;
-        this.terbitkan(topikSesi(a.sesiId, "siaran"), siaran, 1);
+        this.terbitkanAman(topikSesi(a.sesiId, "siaran"), siaran, "siaran tantangan_selesai gagal");
         try {
           this.simpanAkhir(a);
         } catch (galat) {
@@ -545,6 +566,15 @@ export class LayananMqtt {
       },
       () => selesai(),
     );
+  }
+
+  /** terbitkan QoS 1 yang tidak pernah melempar: galat hanya dicatat ke log (R-4). */
+  private terbitkanAman(topik: string, isi: unknown, pesanLog: string): void {
+    try {
+      this.terbitkan(topik, isi, 1);
+    } catch (galat) {
+      this.log?.error({ err: galat }, pesanLog);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -610,6 +640,7 @@ export class LayananMqtt {
     this.opsi.tokenMonitor.bersihkan();
     this.peredamAuth.bersihkan();
     this.peredamLogIngest.bersihkan();
+    this.peredamLogTantangan.bersihkan();
     this.ingest.bersihkan();
   }
 

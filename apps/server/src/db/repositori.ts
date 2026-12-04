@@ -249,12 +249,21 @@ export function buatRepositori(db: BasisData) {
       "UPDATE tantangan SET status = 'batal', berakhir_pada = MIN(berakhir_pada, ?) WHERE status = 'berjalan'",
     ),
     simpanHasilTantangan: db.prepare<[HasilTantanganBaru & { tantangan_id: string }]>(
-      // Hanya perangkat yang belum dicabut (S2, review 3.8a).
+      // Hanya perangkat yang belum dicabut (S2, review 3.8a) DAN milik sesi tantangan itu
+      // (R-5, review 3.8b): pertahanan lapis kedua bila pemanggil keliru memberi ID.
       `INSERT INTO hasil_tantangan (tantangan_id, perangkat_id, progres, selesai_pada, peringkat)
        SELECT @tantangan_id, @perangkat_id, @progres, @selesai_pada, @peringkat
-       WHERE EXISTS (SELECT 1 FROM perangkat WHERE id = @perangkat_id AND dicabut_pada IS NULL)
+       WHERE EXISTS (
+         SELECT 1 FROM perangkat p JOIN tantangan t ON t.sesi_id = p.sesi_id
+         WHERE p.id = @perangkat_id AND t.id = @tantangan_id AND p.dicabut_pada IS NULL)
        ON CONFLICT (tantangan_id, perangkat_id) DO UPDATE SET
          progres = excluded.progres, selesai_pada = excluded.selesai_pada, peringkat = excluded.peringkat`,
+    ),
+    hapusHasilDicabut: db.prepare<[string]>(
+      // R-1 (review 3.8b): HP yang selesai lalu dikeluarkan sebelum tantangan berakhir.
+      `DELETE FROM hasil_tantangan
+       WHERE tantangan_id = ?
+         AND perangkat_id IN (SELECT id FROM perangkat WHERE dicabut_pada IS NOT NULL)`,
     ),
     hasilTantangan: db.prepare<[string], HasilTantanganBaru>(
       "SELECT perangkat_id, progres, selesai_pada, peringkat FROM hasil_tantangan WHERE tantangan_id = ? ORDER BY perangkat_id",
@@ -315,6 +324,9 @@ export function buatRepositori(db: BasisData) {
   /**
    * Tantangan berakhir (K6): status + hasil semua perangkat + peristiwa dalam satu transaksi.
    * Tidak melakukan apa-apa bila tantangan sudah tidak berjalan.
+   * R-1 (review 3.8b): baris hasil perangkat yang sudah dicabut (mis. selesai lalu dikeluarkan)
+   * dihapus. Peringkat sisanya TIDAK diurut ulang: peringkat = urutan selesai saat itu, sama
+   * dengan yang sudah dikirim ke HP, jadi bisa ada celah (mis. 1, 3).
    */
   const akhiriTantangan = db.transaction(
     (
@@ -325,6 +337,7 @@ export function buatRepositori(db: BasisData) {
       const berhasil = akhir.berhasil === null ? null : akhir.berhasil ? 1 : 0;
       if (s.akhiriTantangan.run(akhir.status, berhasil, akhir.waktu, id).changes !== 1) return false;
       for (const h of hasil) s.simpanHasilTantangan.run({ ...h, tantangan_id: id });
+      s.hapusHasilDicabut.run(id);
       const sesiId = s.ambilTantangan.get(id)!.sesi_id;
       catat({
         sesi_id: sesiId,

@@ -9,7 +9,8 @@ import { connect, type IClientOptions, type MqttClient } from "mqtt";
 import { skemaMetrik, skemaMonitorTokenJawaban, skemaStatistik, topikPerangkat, topikSesi } from "@iot/shared";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bangunAplikasi } from "../aplikasi.js";
+import { OPSI_LOGGER, bangunAplikasi } from "../aplikasi.js";
+import { Writable } from "node:stream";
 import { bukaBasisData } from "../db/basisdata.js";
 import { buatRepositori, type Repositori } from "../db/repositori.js";
 import { buatToken, hashToken } from "../keamanan/token.js";
@@ -47,6 +48,8 @@ async function siapkan(
     sebelumListen?: (repo: Repositori) => void;
     /** true = biarkan timer Agregator (statistik/metrik tiap 1 dtk) berjalan; bawaan: dihentikan */
     agregator?: boolean;
+  /** baris log (JSON pino) ditampung ke sini bila diisi */
+  tampungLog?: string[];
   } = {},
 ) {
   const jam = { t: AWAL };
@@ -57,6 +60,19 @@ async function siapkan(
     konfigurasi: bacaKonfigurasi({ TEACHER_PASSWORD: SANDI, PUBLIC_URL: "https://kelas-uji.trycloudflare.com" }),
     jam: () => jam.t,
     jedaPutusMs: 50,
+    ...(o.tampungLog
+      ? {
+          logger: {
+            ...OPSI_LOGGER,
+            stream: new Writable({
+              write(potongan, _enc, selesai) {
+                o.tampungLog!.push(potongan.toString());
+                selesai();
+              },
+            }),
+          },
+        }
+      : {}),
     ...(o.batasWaktuConnectMs !== undefined ? { batasWaktuConnectMs: o.batasWaktuConnectMs } : {}),
     ...(o.maksKoneksiMqtt !== undefined ? { maksKoneksiMqtt: o.maksKoneksiMqtt } : {}),
   });
@@ -1902,6 +1918,7 @@ describe("broker: tantangan ujung-ke-ujung (3.8b)", () => {
     const post = await dosenBody(env);
     const a = await hpSiap(env, A);
     const id = (await post(urlTantangan, MULAI)).json().id as string;
+    env.jam.t += 2000; // lewati batas laju mulai/batal (R-2)
     expect((await post(urlTantangan, { action: "batal" })).statusCode).toBe(204);
     await vi_waitFor(() => siaranTipe(a, "tantangan_selesai").length === 1);
     expect(siaranTipe(a, "tantangan_selesai")[0]).toMatchObject({ challenge_id: id });
@@ -1913,7 +1930,8 @@ describe("broker: tantangan ujung-ke-ujung (3.8b)", () => {
     const post = await dosenBody(env);
     const a = await hpSiap(env, A);
     await post(urlTantangan, MULAI);
-    await post(urlTantangan, { action: "batal" });
+    env.jam.t += 2000; // lewati batas laju mulai/batal (R-2)
+    expect((await post(urlTantangan, { action: "batal" })).statusCode).toBe(204);
     env.jam.t += 5000;
     kirimLompat(env, a, A, 0, 7);
     await tunggu(150);
@@ -1985,5 +2003,134 @@ describe("broker: tantangan ujung-ke-ujung (3.8b)", () => {
     // sesi tetap bisa memulai tantangan baru: mesin di memori memang kosong
     const post = await dosenBody(env);
     expect((await post(urlTantangan, MULAI)).statusCode).toBe(201);
+  });
+});
+
+describe("broker: perbaikan review 3.8b (R-1, R-3, R-4)", () => {
+  const MULAI = { action: "mulai", kind: "lompat_n", target: 10, duration_s: 60 };
+  async function dosenPost(env: Lingkungan) {
+    const res = await env.app.inject({
+      method: "POST",
+      url: "/api/dosen/login",
+      headers: { origin: ORIGIN },
+      payload: { password: SANDI },
+    });
+    const cookie = `dosen=${res.cookies.find((x) => x.name === "dosen")!.value}`;
+    return (url: string, payload?: unknown) =>
+      env.app.inject({ method: "POST", url, headers: { cookie, origin: ORIGIN }, payload: payload as object | undefined });
+  }
+  const urlT = `/api/dosen/sesi/${SESI}/tantangan`;
+  const hasilPerintah = (k: Klien, id: string) =>
+    k.pesan.filter((p) => p.topic === topikPerangkat(SESI, id, "perintah")).map((p) => JSON.parse(p.isi) as { type: string });
+  const kirim = (env: Lingkungan, k: Klien, id: string, seq: number, jumps: number, window_ms = 2000) =>
+    k.c.publish(topikTelemetri(id), telemetriSah(seq, { ts: env.jam.t, activity: "lompat", jumps, window_ms }), { qos: 0 });
+  const kirimTunggu = async (env: Lingkungan, k: Klien, id: string, seq: number, jumps: number) => {
+    kirim(env, k, id, seq, jumps);
+    await vi_waitFor(() => env.app.mqtt.ingest.ambilKeadaan(id)?.seqMaks === seq);
+  };
+  const barisDb = (env: Lingkungan, id: string) =>
+    env.db.prepare("SELECT status FROM tantangan WHERE id = ?").get(id) as { status: string } | undefined;
+  const hpSelesai = async (env: Lingkungan, k: Klien, id: string) => {
+    env.jam.t += 4000;
+    await kirimTunggu(env, k, id, 0, 7);
+    env.jam.t += 2000;
+    kirim(env, k, id, 1, 7);
+  };
+  const dariPublish = (env: Lingkungan) => {
+    const asli = env.app.mqtt.terbitkan.bind(env.app.mqtt);
+    return vi.spyOn(env.app.mqtt, "terbitkan").mockImplementation((topik, ...sisa) => {
+      if (topik.endsWith("/siaran") || topik.endsWith("/perintah")) throw new Error("publish gagal (tiruan)");
+      asli(topik, ...(sisa as [unknown, 0 | 1, boolean?, (() => void)?]));
+    });
+  };
+
+  it("R-1: HP selesai (peringkat 1) lalu dikeluarkan, saat tantangan dibatalkan baris hasilnya hilang dari DB", async () => {
+    const env = await siapkan();
+    const post = await dosenPost(env);
+    const a = await sambungSah(env, A);
+    expect(await langganan(a, topikPerintah(A))).toBe(1);
+    const id = (await post(urlT, MULAI)).json().id as string;
+    await hpSelesai(env, a, A);
+    await vi_waitFor(() => env.repo.hasilTantangan(id).length === 1);
+    expect(env.repo.hasilTantangan(id)[0]).toMatchObject({ perangkat_id: A, peringkat: 1 });
+
+    env.repo.cabutPerangkat(A, env.jam.t);
+    env.jam.t += 2000;
+    expect((await post(urlT, { action: "batal" })).statusCode).toBe(204);
+    await vi_waitFor(() => barisDb(env, id)?.status === "batal");
+    expect(env.repo.hasilTantangan(id)).toEqual([]);
+  });
+
+  it("R-3: galat kait telemetri tantangan dicatat sekali per menit, ingest tetap menerima pesan dan broker hidup", async () => {
+    const log: string[] = [];
+    const env = await siapkan({ tampungLog: log });
+    const post = await dosenPost(env);
+    const a = await sambungSah(env, A);
+    await post(urlT, MULAI);
+    vi.spyOn(env.repo, "ambilPerangkat").mockImplementation(() => {
+      throw new Error("db rusak (tiruan)");
+    });
+    env.jam.t += 100;
+    for (let seq = 0; seq < 3; seq++) await kirimTunggu(env, a, A, seq, 1);
+    const baris = () => log.join("").split("\n").filter((l) => l.includes("kait telemetri (tantangan) gagal"));
+    expect(baris()).toHaveLength(1);
+    expect(env.app.mqtt.ingest.ambilKeadaan(A)?.seqMaks).toBe(2);
+    expect(a.tertutup()).toBe(false);
+
+    // lewat satu menit: dicatat lagi, membawa hitungan yang diredam
+    env.jam.t += 61_000;
+    await kirimTunggu(env, a, A, 3, 1);
+    expect(baris()).toHaveLength(2);
+    expect(JSON.parse(baris()[1]!)).toMatchObject({ berulang: 2 });
+
+    // hitungan yang masih tertunda dicatat oleh pembersih berkala setelah selangnya lewat
+    await kirimTunggu(env, a, A, 4, 1);
+    await kirimTunggu(env, a, A, 5, 1);
+    expect(baris()).toHaveLength(2);
+    env.jam.t += 61_000;
+    env.app.mqtt.bersihkanBerkala();
+    expect(baris()).toHaveLength(3);
+    expect(JSON.parse(baris()[2]!)).toMatchObject({ berulang: 2 });
+    // entrinya sudah dihapus: pembersihan berikutnya tidak mencatat apa-apa lagi
+    env.jam.t += 61_000;
+    env.app.mqtt.bersihkanBerkala();
+    expect(baris()).toHaveLength(3);
+  });
+
+  it("R-4: publish siaran tantangan_mulai gagal, rute tetap 201 dan baris DB berjalan ada", async () => {
+    const log: string[] = [];
+    const env = await siapkan({ tampungLog: log });
+    const post = await dosenPost(env);
+    dariPublish(env);
+    const res = await post(urlT, MULAI);
+    expect(res.statusCode).toBe(201);
+    expect(barisDb(env, res.json().id)?.status).toBe("berjalan");
+    expect(log.join("")).toContain("siaran tantangan_mulai gagal");
+  });
+
+  it("R-4: publish perintah gagal saat HP selesai, hasil tantangan tetap ditulis ke DB", async () => {
+    const log: string[] = [];
+    const env = await siapkan({ tampungLog: log });
+    const post = await dosenPost(env);
+    const a = await sambungSah(env, A);
+    const id = (await post(urlT, MULAI)).json().id as string;
+    dariPublish(env);
+    await hpSelesai(env, a, A);
+    await vi_waitFor(() => env.repo.hasilTantangan(id).length === 1);
+    expect(env.repo.hasilTantangan(id)[0]).toMatchObject({ perangkat_id: A, peringkat: 1 });
+    expect(hasilPerintah(a, A)).toEqual([]);
+    expect(log.join("")).toContain("perintah tantangan_selesai gagal");
+  });
+
+  it("R-4: publish siaran gagal saat batal, status DB tetap 'batal' dan rute 204", async () => {
+    const log: string[] = [];
+    const env = await siapkan({ tampungLog: log });
+    const post = await dosenPost(env);
+    const id = (await post(urlT, MULAI)).json().id as string;
+    dariPublish(env);
+    env.jam.t += 2000;
+    expect((await post(urlT, { action: "batal" })).statusCode).toBe(204);
+    expect(barisDb(env, id)?.status).toBe("batal");
+    expect(log.join("")).toContain("siaran tantangan_selesai gagal");
   });
 });
