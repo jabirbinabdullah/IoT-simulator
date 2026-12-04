@@ -128,6 +128,13 @@ export const skemaPerintahDosen = z.discriminatedUnion("type", [
   z.strictObject({ to: tujuanPerintah, type: z.literal("pesan"), text: teksSingkat }),
 ]);
 
+/**
+ * Jawaban 200 (tugas 3.8c, keputusan lead P1): `sent` = jumlah pesan MQTT yang diterbitkan
+ * server. getar/warna ke "semua" = satu perintah per HP aktif (unicast), pesan ke "semua" =
+ * satu siaran `pengumuman` (broadcast), ke satu HP = 1.
+ */
+export const skemaPerintahJawaban = z.strictObject({ sent: z.int().min(0) });
+
 // ---------------------------------------------------------------------------
 // Panel dosen: login dan pengelolaan sesi (tugas 3.3)
 // ---------------------------------------------------------------------------
@@ -182,4 +189,5 @@ export type JoinPermintaan = z.infer<typeof skemaJoinPermintaan>;
 export type JoinJawaban = z.infer<typeof skemaJoinJawaban>;
 export type TantanganPermintaan = z.infer<typeof skemaTantanganPermintaan>;
 export type PerintahDosen = z.infer<typeof skemaPerintahDosen>;
+export type PerintahJawaban = z.infer<typeof skemaPerintahJawaban>;
 export type Platform = z.infer<typeof platform>;
