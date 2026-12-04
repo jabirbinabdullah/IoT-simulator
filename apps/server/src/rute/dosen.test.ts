@@ -1180,8 +1180,9 @@ describe("POST /api/dosen/sesi/:id/tantangan (3.8b)", () => {
   });
 
   it("mulai kedua saat masih berjalan: 409 tantangan_berjalan dan tidak ada baris kedua", async () => {
-    const { cookie, sesi, repo } = await siapkanSesi();
+    const { cookie, sesi, repo, jam } = await siapkanSesi();
     await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI });
+    jam.t += 2000; // lewati batas laju R-2
     const res = await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { ...MULAI, kind: "langkah_n" } });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ error: "tantangan_berjalan" });
@@ -1189,12 +1190,14 @@ describe("POST /api/dosen/sesi/:id/tantangan (3.8b)", () => {
   });
 
   it("batal: 204, baris DB menjadi batal; batal lagi 409 tidak_ada_tantangan", async () => {
-    const { cookie, sesi, repo } = await siapkanSesi();
+    const { cookie, sesi, repo, jam } = await siapkanSesi();
     const j = (await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI })).json();
+    jam.t += 2000; // lewati batas laju R-2
     const res = await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { action: "batal" } });
     expect(res.statusCode).toBe(204);
     expect(res.body).toBe("");
     expect(barisTantangan(repo).call(repo, j.id)!.status).toBe("batal");
+    jam.t += 2000;
     const lagi = await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { action: "batal" } });
     expect(lagi.statusCode).toBe(409);
     expect(lagi.json()).toEqual({ error: "tidak_ada_tantangan" });
@@ -1208,12 +1211,71 @@ describe("POST /api/dosen/sesi/:id/tantangan (3.8b)", () => {
   });
 
   it("setelah dibatalkan, tantangan baru boleh dimulai", async () => {
-    const { cookie, sesi } = await siapkanSesi();
+    const { cookie, sesi, jam } = await siapkanSesi();
     await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI });
+    jam.t += 2000; // lewati batas laju R-2
     await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { action: "batal" } });
+    jam.t += 2000;
     const res = await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { action: "mulai", kind: "semua_diam", target: 5, duration_s: 30 } });
     expect(res.statusCode).toBe(201);
     expect(res.json().kind).toBe("semua_diam");
+  });
+
+  describe("batas laju mulai/batal (R-2)", () => {
+    it("mulai lalu batal langsung: 429 terlalu_sering dengan Retry-After, tantangan tetap berjalan", async () => {
+      const { cookie, sesi, repo } = await siapkanSesi();
+      const j = (await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI })).json();
+      const res = await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { action: "batal" } });
+      expect(res.statusCode).toBe(429);
+      expect(res.json()).toEqual({ error: "terlalu_sering" });
+      expect(Number(res.headers["retry-after"])).toBeGreaterThanOrEqual(1);
+      expect(Number(res.headers["retry-after"])).toBeLessThanOrEqual(2);
+      expect(barisTantangan(repo).call(repo, j.id)!.status).toBe("berjalan");
+    });
+
+    it("setelah 2 detik permintaan boleh lagi; sebelum itu masih ditolak", async () => {
+      const { cookie, sesi, jam } = await siapkanSesi();
+      await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI });
+      jam.t += 1000;
+      expect((await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { action: "batal" } })).statusCode).toBe(429);
+      jam.t += 1000;
+      expect((await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { action: "batal" } })).statusCode).toBe(204);
+    });
+
+    it("body salah tidak memakan jatah", async () => {
+      const { cookie, sesi } = await siapkanSesi();
+      for (let i = 0; i < 5; i++) {
+        expect((await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { action: "lari" } })).statusCode).toBe(400);
+      }
+      expect((await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI })).statusCode).toBe(201);
+    });
+
+    it("ID tak dikenal (404) dan sesi selesai (409) tidak memakan jatah sesi lain", async () => {
+      const { cookie, sesi } = await siapkanSesi();
+      for (let i = 0; i < 3; i++) {
+        expect((await minta(cookie, "POST", urlTantangan("tidakada1"), { payload: MULAI })).statusCode).toBe(404);
+      }
+      expect((await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI })).statusCode).toBe(201);
+    });
+
+    it("sesi selesai dijawab 409 berulang-ulang tanpa pernah 429", async () => {
+      const { cookie, sesi } = await siapkanSesi();
+      await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/akhiri`);
+      for (let i = 0; i < 4; i++) {
+        expect((await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI })).statusCode).toBe(409);
+      }
+    });
+
+    it("jawaban 429 tidak menulis DB maupun peristiwa baru", async () => {
+      const { cookie, sesi, repo } = await siapkanSesi();
+      await minta(cookie, "POST", urlTantangan(sesi.id), { payload: MULAI });
+      const sebelum = repo.peristiwaTerbaru(sesi.id, 50).length;
+      for (let i = 0; i < 3; i++) {
+        const res = await minta(cookie, "POST", urlTantangan(sesi.id), { payload: { action: "batal" } });
+        expect(res.statusCode).toBe(429);
+      }
+      expect(repo.peristiwaTerbaru(sesi.id, 50)).toHaveLength(sebelum);
+    });
   });
 
   it("body salah ditolak 400 dan tidak ada tantangan tercipta", async () => {

@@ -134,6 +134,8 @@ export function pagarRuteDosen(app: FastifyInstance): void {
 export const BATAS_LOGIN_IP = { kapasitas: 5, isiPerDetik: 5 / 60 };
 /** Ember global login GAGAL untuk semua IP non-localhost: 20 per 10 menit (keputusan lead 3.3). */
 export const BATAS_LOGIN_GAGAL_GLOBAL = { kapasitas: 20, isiPerDetik: 20 / 600 };
+/** Mulai/batal tantangan: 1 kali per 2 detik per sesi (review 3.8b, R-2). */
+export const BATAS_TANTANGAN_SESI = { kapasitas: 1, isiPerDetik: 0.5 };
 
 const METODE_AMAN = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -178,10 +180,12 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
   const login = new DaftarLoginDosen(opsi.jam);
   const emberIp = new EmberToken({ ...BATAS_LOGIN_IP, jam: opsi.jam });
   const emberGagal = new EmberToken({ ...BATAS_LOGIN_GAGAL_GLOBAL, jam: opsi.jam });
+  const emberTantangan = new EmberToken({ ...BATAS_TANTANGAN_SESI, jam: opsi.jam });
   const izinOrigin = originDiizinkan(opsi.urlPublik, opsi.port);
 
   const pembersih = setInterval(() => {
     emberIp.bersihkan();
+    emberTantangan.bersihkan();
     login.bersihkan();
   }, 60_000);
   pembersih.unref();
@@ -352,6 +356,10 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       const body = parse(skemaTantanganPermintaan, req.body, balas);
       if (!body) return balas;
       if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
+      // R-2: mulai dan batal berbagi satu ember per sesi, supaya klik ganda / skrip tidak bisa
+      // memutar mulai-batal terus-menerus (tiap putaran menulis DB dan menyiarkan QoS 1).
+      const laju = emberTantangan.ambil(sesi.id);
+      if (!laju.boleh) return tolakTerlaluSering(balas, laju);
       if (body.action === "batal") {
         if (!opsi.mqtt.batalTantangan(sesi.id)) return balas.status(409).send({ error: "tidak_ada_tantangan" });
         return balas.status(204).send();
