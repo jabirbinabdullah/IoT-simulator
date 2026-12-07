@@ -271,6 +271,29 @@ ID perangkat. `challenges` memuat semua tantangan sesi, termasuk yang batal. Gal
 `400 terlalu_banyak_kotak` (lebih dari 1000 kotak; pilih `bucket_s` lebih besar),
 `404 sesi_tidak_ditemukan`. *(Tugas 3.9c.)*
 
+**`GET /api/dosen/sesi/{id}/perangkat`** → `200`
+```json
+{
+  "session_id": "k3x9m2p7q1",
+  "status": "aktif",
+  "counts": { "hp": 38, "hp_online": 35, "hp_removed": 2, "virtual": 500, "virtual_online": 500 },
+  "devices": [
+    { "device_id": "a8k2m9x0q1", "nickname": "Rina", "kind": "hp", "platform": "android",
+      "status": "online", "joined_at": 1764480000000, "last_seen": 1764480095000,
+      "removed_at": null, "activity": "jalan", "steps": 412, "jumps": 3,
+      "loss_pct": 1.25, "latency_ms": 85 }
+  ]
+}
+```
+HP dan perangkat virtual aktif dalam satu daftar (`kind`), urut waktu bergabung, tanpa paging. HP
+yang dikeluarkan tetap tampil dengan `removed_at`; virtual yang dihapus tidak. `counts.hp` = HP yang
+belum dikeluarkan; "online" = status `online` atau `latar`. `activity`, `steps`, `jumps`,
+`loss_pct` (persen celah seq, dua desimal) dan `latency_ms` (median latensi terakhir) berasal dari
+memori server, jadi `null` bila belum ada telemetri sejak server menyala, bila HP dikeluarkan, dan
+bila sesi sudah selesai (semua perangkat lalu tampil `offline`). Setelah restart, `steps`/`jumps`
+sesi aktif dipulihkan dari DB. **Tidak pernah** memuat `token_hash`, kerangka nama, atau baterai.
+Galat: `400 id_tidak_valid`, `404 sesi_tidak_ditemukan`. *(Tugas 3.9e.)*
+
 **`PATCH /api/dosen/perangkat/{id}`**
 ```json
 { "nickname": "Bintang" }

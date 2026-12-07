@@ -757,6 +757,23 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
   sama bisa dicocokkan barisnya (label beda, isi sama); tidak ada identitas di file. Batas sisa: bila sesi lain yang memegang id jendela
   terbesar dihapus selama ekspor, jendela baru bisa mendapat id ≤ batas dan ikut terekspor.
 - **P9:** `GET …/sesi/{id}/perangkat` untuk panel dosen (tanpa `token_hash`).
+- **Rincian 3.9e (lead, 07-12-2026, Q1–Q5):** HP dan virtual aktif dalam satu daftar dengan kolom
+  `kind` (Q1); HP yang dikeluarkan tetap tampil dengan `removed_at`, virtual yang dihapus tidak
+  (Q2); kolom: platform, status, bergabung, terakhir terlihat, aktivitas terakhir, langkah,
+  lompatan, % hilang, median latensi; tanpa baterai (C13) (Q3); urut bergabung, tanpa paging dan
+  tanpa batas laju (Q4); sesi selesai boleh dibaca, semua offline (Q5).
+  **Cara kerja** (`rute/perangkat.ts`): baris tabel `perangkat` + keadaan ingest di memori →
+  `susunDaftarPerangkat`, yang menulis setiap kolom satu per satu (daftar putih), jadi
+  `token_hash` dan kerangka nama tidak mungkin ikut. Angka langsung `null` bila memori kosong:
+  HP belum mengirim sejak server menyala, HP dikeluarkan (memorinya dilupakan), atau sesi selesai
+  (memori sesi dibuang). Akibatnya panel tidak menampilkan langkah untuk sesi yang sudah selesai;
+  angka itu tetap ada di riwayat dan ekspor CSV. Satu query per permintaan (paling banyak ±100 HP +
+  3000 baris virtual), tanpa membaca `jendela_aktivitas`.
+  **Review keamanan 3.9e (aman untuk merge, tanpa temuan tinggi/sedang):** **Low** query dan JSON
+  ±3000 baris berjalan sinkron di proses yang sama dengan broker, jadi catatan Fase 7: panel meminta
+  daftar paling cepat tiap 2–3 detik (atau memakai data MQTT), bukan terus-menerus. **Info** panel
+  merender nama dengan `{{ }}` (bukan `v-html`) dan memeriksa jawaban dengan
+  `skemaDaftarPerangkatJawaban`; `status` HP aktif diambil dari kolom DB.
 - **P10:** tes soket yang kadang ETIMEDOUT diselidiki di 3.10.
 
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
@@ -783,6 +800,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `DELETE /api/dosen/sesi/{id}/virtual` | dosen | hapus semua perangkat virtual aktif → `200 {removed}`; `409 sesi_sudah_selesai`, `429` (3.9a) |
 | `POST /api/dosen/sesi/{id}/keluarkan-massal` | dosen | `{device_ids}` 1–100 HP sesi ini → `200 {removed, skipped}`; satu ID asing → `404 perangkat_tidak_ditemukan` (tidak ada yang berubah); `409 sesi_sudah_selesai` (3.8d, K11) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan HP asli `{nickname}` → `200 {device_id, nickname}` + perintah `nama_diganti`; `400 nama_tidak_pantas`, `404 perangkat_tidak_ditemukan`, `409 nama_dipakai` / `sudah_dikeluarkan` / `sesi_sudah_selesai` (3.8d, K12) |
+| `GET /api/dosen/sesi/{id}/perangkat` | dosen | `200` daftar HP + virtual aktif (`kind`, status, aktivitas, langkah, lompatan, % hilang, latensi) + `counts`; HP yang dikeluarkan tampil dengan `removed_at`; tanpa `token_hash`/baterai; sesi aktif dan selesai (3.9e) |
 | `GET /api/dosen/sesi/{id}/riwayat` | dosen | `?bucket_s=` 10/30/60/300 (bawaan 60) → `200` kotak waktu (jumlah jendela per aktivitas, HP, langkah, lompatan, pesan, byte, latensi) + penanda tantangan; hanya HP asli yang belum dikeluarkan; `400 bucket_tidak_valid` / `terlalu_banyak_kotak` (> 1000) (3.9c) |
 | `GET /api/dosen/sesi/{id}/ekspor.csv` | dosen | `200 text/csv` unduhan `sesi-<id>.csv`: jendela aktivitas dengan label acak `p01…` (tanpa nama, ID, baterai, jam absolut), HP yang dikeluarkan tidak ikut, dikirim per potongan; `429 ekspor_berjalan` bila ekspor lain sedang berjalan (3.9d) |
 | `POST /api/dosen/monitor-token` | dosen | token MQTT hanya-baca untuk proyektor (sesi aktif; di memori, 8 jam, maks 5 per sesi) |
