@@ -244,6 +244,33 @@ tampak seperti itu (mis. `sim-0007`, `Sim 7`, `sim-OOOl`; huruf O/l/I dihitung s
 virtual aktif di sesi itu dihapus (dicabut). Galat: `400 id_tidak_valid`, `404 sesi_tidak_ditemukan`,
 `409 sesi_sudah_selesai`, `429 terlalu_sering`. *(Tugas 3.9a.)*
 
+**`GET /api/dosen/sesi/{id}/riwayat?bucket_s=60`** → data agregat untuk grafik panel dosen.
+`bucket_s` hanya `10`, `30`, `60` (bawaan), atau `300`.
+```json
+{
+  "session_id": "k3x9m2p7q1ab", "status": "aktif", "bucket_s": 60,
+  "start": 1765000000000, "end": 1765000150000,
+  "buckets": [
+    { "t_s": 0,
+      "activities": { "diam": 12, "jalan": 30, "lari": 4, "lompat": 1, "tidak_diketahui": 0 },
+      "devices": 23, "steps": 410, "jumps": 3, "msgs": 47,
+      "bytes_raw": 512000, "bytes_sent": 9800, "latency_ms_avg": 85 }
+  ],
+  "challenges": [
+    { "id": "t8m2k4x9", "kind": "lompat_n", "target": 10, "start_s": 600, "end_s": 660,
+      "status": "selesai", "success": null }
+  ]
+}
+```
+Rentang = sejak sesi dibuat sampai selesai (atau sampai sekarang bila masih aktif), menurut jam
+server (`diterima_pada`). Semua kotak dikirim, kotak kosong berisi 0 dan `latency_ms_avg: null`.
+`activities` = jumlah **jendela** per aktivitas; `devices` = jumlah HP berbeda di kotak itu; `t_s`,
+`start_s`, `end_s` = detik sejak awal sesi. Hanya HP asli yang belum dikeluarkan; tanpa nama atau
+ID perangkat. `challenges` memuat semua tantangan sesi, termasuk yang batal. Galat:
+`400 id_tidak_valid`, `400 bucket_tidak_valid`, `400 permintaan_tidak_valid` (parameter lain),
+`400 terlalu_banyak_kotak` (lebih dari 1000 kotak; pilih `bucket_s` lebih besar),
+`404 sesi_tidak_ditemukan`. *(Tugas 3.9c.)*
+
 **`PATCH /api/dosen/perangkat/{id}`**
 ```json
 { "nickname": "Bintang" }

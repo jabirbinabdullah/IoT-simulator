@@ -1,6 +1,6 @@
 import { Writable } from "node:stream";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { kodeJoin, skemaMonitorTokenJawaban, skemaPerintahJawaban, skemaSesiDosen, skemaTantanganAktif } from "@iot/shared";
+import { kodeJoin, MAKS_KOTAK_RIWAYAT, skemaMonitorTokenJawaban, skemaRiwayatJawaban, skemaPerintahJawaban, skemaSesiDosen, skemaTantanganAktif } from "@iot/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OPSI_LOGGER, bangunAplikasi } from "../aplikasi.js";
 import { bukaBasisData } from "../db/basisdata.js";
@@ -2849,5 +2849,305 @@ describe("POST/DELETE /api/dosen/sesi/:id/virtual (3.9a)", () => {
       expect(res.json()).toEqual({ error: "nama_tidak_pantas" });
       expect(repo.ambilPerangkat("hp000001")!.nama_panggilan).toBe("Rina");
     });
+  });
+});
+
+describe("GET /api/dosen/sesi/:id/riwayat (3.9c, P5)", () => {
+  const urlRiwayat = (id: string, kueri = "") => `/api/dosen/sesi/${id}/riwayat${kueri}`;
+  let nomorSeq = 0;
+  const jendelaUji = (sesiId: string, perangkatId: string, diterima: number, o: Record<string, unknown> = {}) => ({
+    sesi_id: sesiId, perangkat_id: perangkatId, seq: ++nomorSeq, ts_perangkat: 1, diterima_pada: diterima,
+    aktivitas: "jalan" as const, keyakinan: 0.9, langkah: 4, lompatan: 0, mag_rata: 10, mag_std: 1,
+    frek_dominan: 2, puncak_g: 1.5, min_g: 0.6, baterai: 0.8, bytes_mentah: 3000, bytes_terkirim: 300, latensi_ms: 50,
+    ...o,
+  });
+  const hp = (sesiId: string, id: string, nama: string) => ({
+    id, sesi_id: sesiId, nama_panggilan: nama, jenis: "hp" as const, platform: "android" as const,
+    token_hash: "x".repeat(64), bergabung_pada: AWAL,
+  });
+  const siapkanRiwayat = async () => {
+    const s = siapkan();
+    const cookie = await loginBerhasil();
+    const sesi = (await buatSesi(cookie)).json() as { id: string };
+    s.repo.tambahPerangkat(hp(sesi.id, "hpbudi000001", "Budi"));
+    s.repo.tambahPerangkat(hp(sesi.id, "hprina000001", "Rina"));
+    return { ...s, cookie, sesi };
+  };
+
+  it("belum login → 401", async () => {
+    const { sesi } = await siapkanRiwayat();
+    const res = await minta(null, "GET", urlRiwayat(sesi.id));
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("sesi baru tanpa data: 200, satu kotak kosong, bawaan bucket_s 60, sesuai skema", async () => {
+    const { cookie, sesi } = await siapkanRiwayat();
+    const res = await minta(cookie, "GET", urlRiwayat(sesi.id));
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const j = res.json();
+    expect(skemaRiwayatJawaban.safeParse(j).success).toBe(true);
+    expect(j).toMatchObject({ session_id: sesi.id, status: "aktif", bucket_s: 60, start: AWAL, end: AWAL, challenges: [] });
+    expect(j.buckets).toHaveLength(1);
+    expect(j.buckets[0].msgs).toBe(0);
+  });
+
+  it("mengelompokkan jendela HP per kotak; kotak kosong ikut; tanpa nama atau ID perangkat", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    repo.sisipkanBanyakJendela([
+      jendelaUji(sesi.id, "hpbudi000001", AWAL + 1000),
+      jendelaUji(sesi.id, "hprina000001", AWAL + 2000, { aktivitas: "lompat", langkah: 0, lompatan: 2, latensi_ms: 70 }),
+      jendelaUji(sesi.id, "hpbudi000001", AWAL + 125_000, { aktivitas: "diam", langkah: 0, latensi_ms: null }),
+    ]);
+    jam.t = AWAL + 150_000;
+    const res = await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=60"));
+    expect(res.statusCode).toBe(200);
+    const j = res.json();
+    expect(skemaRiwayatJawaban.safeParse(j).success).toBe(true);
+    expect(j.end).toBe(AWAL + 150_000);
+    expect(j.buckets.map((b: { t_s: number }) => b.t_s)).toEqual([0, 60, 120]);
+    expect(j.buckets[0]).toEqual({
+      t_s: 0,
+      activities: { diam: 0, jalan: 1, lari: 0, lompat: 1, tidak_diketahui: 0 },
+      devices: 2, steps: 4, jumps: 2, msgs: 2, bytes_raw: 6000, bytes_sent: 600, latency_ms_avg: 60,
+    });
+    expect(j.buckets[1].msgs).toBe(0);
+    expect(j.buckets[2]).toMatchObject({ activities: { diam: 1 }, devices: 1, latency_ms_avg: null });
+    expect(res.body).not.toMatch(/Budi|Rina|hpbudi|hprina|baterai|battery/);
+  });
+
+  it("HP yang dikeluarkan dan perangkat virtual tidak ikut", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    repo.tambahVirtual(sesi.id, ["virt00000001"], "virtual", AWAL);
+    repo.sisipkanBanyakJendela([
+      jendelaUji(sesi.id, "hpbudi000001", AWAL + 1000),
+      jendelaUji(sesi.id, "hprina000001", AWAL + 1000),
+      jendelaUji(sesi.id, "virt00000001", AWAL + 1000),
+    ]);
+    repo.cabutPerangkat("hprina000001", AWAL + 5000);
+    jam.t = AWAL + 10_000;
+    const j = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(j.buckets[0]).toMatchObject({ devices: 1, msgs: 1, steps: 4 });
+  });
+
+  it("sesi selesai: end = selesai_pada walau jam terus berjalan", async () => {
+    const { cookie, sesi, jam } = await siapkanRiwayat();
+    jam.t = AWAL + 90_000;
+    expect((await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/akhiri`)).statusCode).toBe(200);
+    jam.t = AWAL + 2 * 3600_000; // masih di dalam masa login 8 jam
+    const res = await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=30"));
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: "selesai", end: AWAL + 90_000, bucket_s: 30 });
+    expect(res.json().buckets).toHaveLength(3);
+  });
+
+  it("penanda tantangan ikut, termasuk yang batal", async () => {
+    const { cookie, sesi, jam } = await siapkanRiwayat();
+    jam.t = AWAL + 30_000;
+    const url = `/api/dosen/sesi/${sesi.id}/tantangan`;
+    const t = (await minta(cookie, "POST", url, { payload: { action: "mulai", kind: "lompat_n", target: 20, duration_s: 60 } })).json();
+    jam.t += 5000;
+    expect((await minta(cookie, "POST", url, { payload: { action: "batal" } })).statusCode).toBe(204);
+    const j = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(skemaRiwayatJawaban.safeParse(j).success).toBe(true);
+    expect(j.challenges).toEqual([
+      { id: t.id, kind: "lompat_n", target: 20, start_s: 30, end_s: 35, status: "batal", success: null },
+    ]);
+  });
+
+  it("bucket_s tidak sah → 400 bucket_tidak_valid", async () => {
+    const { cookie, sesi } = await siapkanRiwayat();
+    for (const q of ["?bucket_s=15", "?bucket_s=", "?bucket_s=abc", "?bucket_s=060", "?bucket_s=60&bucket_s=10", "?bucket_s=1e1"]) {
+      const res = await minta(cookie, "GET", urlRiwayat(sesi.id, q));
+      expect(res.statusCode, q).toBe(400);
+      expect(res.json(), q).toEqual({ error: "bucket_tidak_valid" });
+    }
+  });
+
+  it("parameter lain → 400 permintaan_tidak_valid tanpa menggemakan nilai", async () => {
+    const { cookie, sesi } = await siapkanRiwayat();
+    const res = await minta(cookie, "GET", urlRiwayat(sesi.id, "?dari=%3Cscript%3E"));
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("permintaan_tidak_valid");
+    expect(res.body).not.toContain("script");
+  });
+
+  it("lebih dari MAKS_KOTAK_RIWAYAT kotak → 400 terlalu_banyak_kotak; tepat batas → 200", async () => {
+    const { cookie, sesi, jam } = await siapkanRiwayat();
+    jam.t = AWAL + MAKS_KOTAK_RIWAYAT * 10_000;
+    const ok = await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=10"));
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().buckets).toHaveLength(MAKS_KOTAK_RIWAYAT);
+    jam.t += 1;
+    const res = await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=10"));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: "terlalu_banyak_kotak" });
+    // kotak lebih lebar untuk rentang yang sama tetap boleh
+    expect((await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=30"))).statusCode).toBe(200);
+  });
+
+  it("ID sesi tidak sah → 400; sesi tidak ada → 404", async () => {
+    const { cookie } = await siapkanRiwayat();
+    expect((await minta(cookie, "GET", urlRiwayat("BUKAN-ID"))).json()).toEqual({ error: "id_tidak_valid" });
+    const res = await minta(cookie, "GET", urlRiwayat("tidakada0001"));
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "sesi_tidak_ditemukan" });
+  });
+
+  // --- opsi A: kotak stabil disimpan di memori ---
+  /** Isi 10 menit pertama: satu jendela per HP per menit. */
+  const isiSepuluhMenit = (repo: Repositori, sesiId: string) => {
+    const daftar = [];
+    for (let m = 0; m < 10; m++) {
+      daftar.push(jendelaUji(sesiId, "hpbudi000001", AWAL + m * 60_000 + 1000));
+      daftar.push(jendelaUji(sesiId, "hprina000001", AWAL + m * 60_000 + 2000, { aktivitas: "lari", langkah: 6 }));
+    }
+    repo.sisipkanBanyakJendela(daftar);
+  };
+  /** Jawaban yang dihitung ulang penuh dari DB (tanpa simpanan) untuk pembanding. */
+  const tanpaCache = async (repo: Repositori, sesiId: string, jamT: number) => {
+    const { hitungRentang, susunRiwayat } = await import("./riwayat.js");
+    const b = repo.ambilSesi(sesiId)!;
+    const r = hitungRentang(b, jamT, 60)!;
+    return susunRiwayat(b, r, 60, repo.riwayatJendela(sesiId, r), repo.tantanganSesi(sesiId));
+  };
+
+  it("permintaan berulang: jawaban sama persis dengan hitung ulang penuh, juga saat data baru masuk", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    isiSepuluhMenit(repo, sesi.id);
+    jam.t = AWAL + 10 * 60_000 + 5000;
+    const pertama = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(pertama).toEqual(await tanpaCache(repo, sesi.id, jam.t));
+    // data baru di kotak terakhir dan di kotak yang belum stabil (kotak 9)
+    repo.sisipkanBanyakJendela([
+      jendelaUji(sesi.id, "hpbudi000001", AWAL + 9 * 60_000 + 50_000, { aktivitas: "lompat", lompatan: 3 }),
+      jendelaUji(sesi.id, "hprina000001", AWAL + 10 * 60_000 + 6000),
+    ]);
+    jam.t += 2000;
+    const kedua = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(kedua).toEqual(await tanpaCache(repo, sesi.id, jam.t));
+    expect(kedua.buckets[9].jumps).toBe(3);
+    expect(kedua.buckets[10].msgs).toBe(1);
+  });
+
+  it("HP dikeluarkan → simpanan dibuang: kotak lama tidak lagi menghitung HP itu", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    isiSepuluhMenit(repo, sesi.id);
+    jam.t = AWAL + 10 * 60_000 + 5000;
+    const sebelum = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(sebelum.buckets[0]).toMatchObject({ devices: 2, msgs: 2 });
+    expect((await minta(cookie, "POST", "/api/dosen/perangkat/hprina000001/keluarkan")).statusCode).toBe(204);
+    const sesudah = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(sesudah.buckets[0]).toMatchObject({ devices: 1, msgs: 1, activities: { lari: 0 } });
+    expect(sesudah).toEqual(await tanpaCache(repo, sesi.id, jam.t));
+  });
+
+  it("keluarkan massal → simpanan juga dibuang", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    isiSepuluhMenit(repo, sesi.id);
+    jam.t = AWAL + 10 * 60_000 + 5000;
+    await minta(cookie, "GET", urlRiwayat(sesi.id));
+    const res = await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/keluarkan-massal`, {
+      payload: { device_ids: ["hpbudi000001", "hprina000001"] },
+    });
+    expect(res.statusCode).toBe(200);
+    const sesudah = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(sesudah.buckets.every((b: { msgs: number }) => b.msgs === 0)).toBe(true);
+  });
+
+  it("data sesi lain tidak bocor", async () => {
+    const { cookie, sesi, repo } = await siapkanRiwayat();
+    repo.sisipkanBanyakJendela([jendelaUji(sesi.id, "hpbudi000001", AWAL + 1000)]);
+    expect((await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/akhiri`)).statusCode).toBe(200);
+    const sesi2 = (await buatSesi(cookie, "Pertemuan 6")).json() as { id: string };
+    const j = (await minta(cookie, "GET", urlRiwayat(sesi2.id))).json();
+    expect(j.buckets.every((b: { msgs: number }) => b.msgs === 0)).toBe(true);
+  });
+
+  it("jendela tepat di batas kotak: masuk kotak berikutnya; tepat di akhir sesi selesai: masuk kotak terakhir", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    repo.sisipkanBanyakJendela([
+      jendelaUji(sesi.id, "hpbudi000001", AWAL), // tepat awal → kotak 0
+      jendelaUji(sesi.id, "hpbudi000001", AWAL + 59_999), // kotak 0
+      jendelaUji(sesi.id, "hpbudi000001", AWAL + 60_000), // kotak 1
+      jendelaUji(sesi.id, "hpbudi000001", AWAL + 120_000), // tepat akhir sesi → kotak terakhir (1), bukan kotak 2
+    ]);
+    jam.t = AWAL + 120_000;
+    expect((await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/akhiri`)).statusCode).toBe(200);
+    const j = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(j.buckets).toHaveLength(2);
+    expect(j.buckets.map((b: { msgs: number }) => b.msgs)).toEqual([2, 2]);
+  });
+
+  it("sesi berakhir saat kotak sudah tersimpan: jawaban tetap sama dengan hitung ulang penuh", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    isiSepuluhMenit(repo, sesi.id);
+    jam.t = AWAL + 10 * 60_000 + 5000;
+    await minta(cookie, "GET", urlRiwayat(sesi.id)); // simpanan terisi saat masih aktif
+    jam.t = AWAL + 4 * 60_000 + 30_000; // jam mundur: sesi diakhiri "di tengah" data
+    expect((await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/akhiri`)).statusCode).toBe(200);
+    jam.t = AWAL + 20 * 60_000;
+    const j = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(j.status).toBe("selesai");
+    expect(j.buckets).toHaveLength(5);
+    expect(j).toEqual(await tanpaCache(repo, sesi.id, jam.t));
+  });
+
+  it("hapus sesi → simpanan dibuang: sesi dengan ID sama yang dibuat ulang tidak memakai data lama", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    isiSepuluhMenit(repo, sesi.id);
+    jam.t = AWAL + 10 * 60_000 + 5000;
+    const lama = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(lama.buckets[0].msgs).toBe(2);
+    expect((await minta(cookie, "DELETE", `/api/dosen/sesi/${sesi.id}`)).statusCode).toBe(204);
+    // sesi baru dengan ID dan waktu mulai yang sama, tanpa jendela sama sekali
+    repo.buatSesi({ id: sesi.id, kode: "ZZZ999", judul: "Baru", dibuat_pada: AWAL });
+    const baru = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(baru.buckets).toHaveLength(11);
+    expect(baru.buckets.every((b: { msgs: number }) => b.msgs === 0)).toBe(true);
+  });
+
+  it("HP dikeluarkan setelah kotak lama tersimpan di beberapa lebar kotak: semua lebar ikut diperbarui", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    isiSepuluhMenit(repo, sesi.id);
+    jam.t = AWAL + 10 * 60_000 + 5000;
+    await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=60"));
+    await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=300"));
+    expect((await minta(cookie, "POST", "/api/dosen/perangkat/hprina000001/keluarkan")).statusCode).toBe(204);
+    const j300 = (await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=300"))).json();
+    expect(j300.buckets[0]).toMatchObject({ devices: 1, msgs: 5, activities: { lari: 0 } });
+    const j60 = (await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=60"))).json();
+    expect(j60.buckets[3]).toMatchObject({ devices: 1, msgs: 1 });
+  });
+
+  it("keluarkan perangkat yang sudah dicabut tidak merusak hasil", async () => {
+    const { cookie, sesi, repo, jam } = await siapkanRiwayat();
+    isiSepuluhMenit(repo, sesi.id);
+    jam.t = AWAL + 10 * 60_000 + 5000;
+    await minta(cookie, "GET", urlRiwayat(sesi.id));
+    await minta(cookie, "POST", "/api/dosen/perangkat/hprina000001/keluarkan");
+    await minta(cookie, "POST", "/api/dosen/perangkat/hprina000001/keluarkan");
+    const j = (await minta(cookie, "GET", urlRiwayat(sesi.id))).json();
+    expect(j).toEqual(await tanpaCache(repo, sesi.id, jam.t));
+  });
+
+  it("bucket_s=10, 30, 60, 300 semuanya 200 dan t_s kelipatan lebar kotak", async () => {
+    const { cookie, sesi, jam } = await siapkanRiwayat();
+    jam.t = AWAL + 700_000;
+    for (const b of [10, 30, 60, 300]) {
+      const res = await minta(cookie, "GET", urlRiwayat(sesi.id, `?bucket_s=${b}`));
+      expect(res.statusCode, String(b)).toBe(200);
+      const j = res.json();
+      expect(j.bucket_s).toBe(b);
+      expect(j.buckets).toHaveLength(Math.ceil(700 / b));
+      expect(j.buckets.every((k: { t_s: number }, i: number) => k.t_s === i * b)).toBe(true);
+    }
+  });
+
+  it("bucket_s tidak sah bersama parameter lain → 400 permintaan_tidak_valid", async () => {
+    const { cookie, sesi } = await siapkanRiwayat();
+    const res = await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=15&x=1"));
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("permintaan_tidak_valid");
   });
 });
