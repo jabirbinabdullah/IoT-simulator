@@ -124,7 +124,11 @@ function sambung(env: Lingkungan, o: Partial<IClientOptions> & { clientId: strin
     keepalive: 30,
     reconnectPeriod: 0,
     clean: true,
-    connectTimeout: 3000,
+    // 3.10 (P10): dulu 3 dtk. Terlalu ketat saat laptop sibuk / tes cakupan (WS + autentikasi + DB
+    // bisa > 3 dtk) sehingga klien sah tampak "ditolak", dan sekaligus menutupi temuan S-1. Sejak
+    // S-1 diperbaiki, setiap penolakan dijawab server dengan cepat, jadi batas ini hanya
+    // berpengaruh pada klien yang sah.
+    connectTimeout: 15_000,
     ...o,
   });
   klienTerbuka.push(c);
@@ -3562,3 +3566,169 @@ describe("perangkat virtual: jalur telemetri (3.9b, T10)", () => {
     expect(m.l4.latency_ms_p50).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// 3.10 temuan S-1 (lead: Pilihan B): penolakan CONNECT harus datang dari SERVER (CONNACK galat +
+// soket ditutup), bukan karena klien menyerah. Dulu preConnect menjawab false dan Aedes membiarkan
+// soket menggantung tanpa CONNACK; tes lama lulus hanya karena helper klien menyerah setelah 3 dtk.
+
+describe("QA 3.10: server sendiri menutup soket untuk CONNECT yang ditolak", () => {
+  /** Kirim satu paket CONNECT mentah, lalu catat apakah server membalas CONNACK / menutup soket. */
+  async function kirimConnectMentah(env: Lingkungan, ip: string, o: Record<string, unknown>) {
+    const { generate } = await import("mqtt-packet");
+    const w = bukaMentah(env, ip);
+    const hasil = { connack: null as number | null, tertutupOlehServer: false };
+    let terima = Buffer.alloc(0);
+    w.on("message", (data: Buffer) => {
+      // Aedes menulis CONNACK per bagian; kumpulkan dulu. CONNACK = 0x20 0x02 <flag> <kode>
+      terima = Buffer.concat([terima, Buffer.from(data)]);
+      if (terima[0] === 0x20 && terima.length >= 4) hasil.connack = terima[3] ?? null;
+    });
+    w.on("close", () => {
+      hasil.tertutupOlehServer = true;
+    });
+    await new Promise<void>((s) => w.once("open", () => s()));
+    w.send(
+      generate({
+        cmd: "connect",
+        protocolId: "MQTT",
+        protocolVersion: 4,
+        clean: true,
+        clientId: A,
+        username: A,
+        password: Buffer.from(tokenPerangkat[A]!),
+        keepalive: 30,
+        ...o,
+      }),
+    );
+    await tunggu(700);
+    return hasil;
+  }
+
+  it("kontrol: token salah dijawab CONNACK 5 dan soket ditutup server", async () => {
+    const env = await siapkan({ batasWaktuConnectMs: 300 });
+    const h = await kirimConnectMentah(env, "198.51.100.10", { password: Buffer.from("f".repeat(64)) });
+    expect(h.connack).toBe(5);
+    expect(h.tertutupOlehServer).toBe(true);
+  });
+
+  // Kode CONNACK: 6 dari Aedes sendiri (keepalive 0 atau > keepaliveLimit 120), 2 = clientId ≠
+  // username (identifier rejected), 5 = bentuk lain yang ditolak cekConnect (not authorized).
+  it.each([
+    ["clean session false", { clean: false }, 5],
+    ["keepalive 0", { keepalive: 0 }, 6],
+    ["keepalive 9", { keepalive: 9 }, 5],
+    ["keepalive 121", { keepalive: 121 }, 6],
+    ["clientId beda dari username", { clientId: "lain0001" }, 2],
+    ["Last Will ke topik perangkat lain", { will: { topic: topikStatus(B), payload: Buffer.from(STATUS_OFFLINE), qos: 0, retain: false } }, 5],
+  ] as const)("CONNECT %s: server membalas CONNACK galat lalu menutup soket", async (_nama, o, kode) => {
+    const env = await siapkan({ batasWaktuConnectMs: 300 });
+    const h = await kirimConnectMentah(env, "198.51.100.11", o);
+    expect(h.connack).toBe(kode);
+    expect(h.tertutupOlehServer).toBe(true);
+    expect(env.app.mqtt.jumlahKlien).toBe(0);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(0);
+    expect(env.app.mqtt.jumlahSoket).toBe(0);
+  });
+
+  it("CONNECT cacat dengan token SAH tidak menggusur koneksi lama ber-ID sama (cek bentuk sebelum token)", async () => {
+    const env = await siapkan();
+    const lama = await sambungSah(env, A);
+    const h = await kirimConnectMentah(env, "198.51.100.12", { keepalive: 9 });
+    expect(h.connack).toBe(5);
+    expect(lama.tertutup()).toBe(false);
+    expect(lama.c.connected).toBe(true);
+    expect(env.repo.ambilPerangkat(A)!.status).toBe("online");
+  });
+
+  it("CONNECT cacat tidak menulis peristiwa tolak_auth (bukan percobaan token)", async () => {
+    const env = await siapkan({ batasWaktuConnectMs: 300 });
+    await kirimConnectMentah(env, "198.51.100.13", { clean: false });
+    expect(peristiwa(env.repo, "tolak_auth")).toEqual([]);
+  });
+
+  it.each([
+    ["keepalive 9 + token salah", { keepalive: 9, password: Buffer.from("f".repeat(64)) }, 5],
+    ["clientId beda + token salah", { clientId: "lain0001", password: Buffer.from("f".repeat(64)) }, 2],
+  ] as const)("CONNECT cacat + %s: dijawab alasan bentuk dan tidak dicatat sebagai tolak_auth", async (_nama, o, kode) => {
+    const env = await siapkan({ batasWaktuConnectMs: 300 });
+    const h = await kirimConnectMentah(env, "198.51.100.14", o);
+    expect(h.connack).toBe(kode);
+    expect(h.tertutupOlehServer).toBe(true);
+    expect(peristiwa(env.repo, "tolak_auth")).toEqual([]);
+  });
+
+  it.each([
+    ["clean session false", { clean: false }, 5],
+    ["keepalive 9", { keepalive: 9 }, 5],
+    ["clientId beda dari username", { clientId: "lain0001" }, 2],
+  ] as const)("monitor dengan token sah tetapi CONNECT cacat (%s): ditolak server dan soket ditutup", async (_nama, o, kode) => {
+    const env = await siapkan({ batasWaktuConnectMs: 300 });
+    const t = await tokenMonitor(env);
+    const h = await kirimConnectMentah(env, "198.51.100.15", {
+      clientId: t.monitor_id,
+      username: t.monitor_id,
+      password: Buffer.from(t.token),
+      ...o,
+    });
+    expect(h.connack).toBe(kode);
+    expect(h.tertutupOlehServer).toBe(true);
+    expect(env.app.mqtt.jumlahKlien).toBe(0);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(0);
+    expect(env.app.mqtt.jumlahSoket).toBe(0);
+  });
+
+  it("CONNECT cacat yang membawa Last Will sah ke topiknya sendiri tidak menerbitkan Will dan tidak mengubah status", async () => {
+    const env = await siapkan({ batasWaktuConnectMs: 300 });
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    expect(await langganan(mon, `kelas/${SESI}/#`, 0)).toBe(0);
+    const sebelum = env.repo.ambilPerangkat(A)!.status;
+    const h = await kirimConnectMentah(env, "198.51.100.16", {
+      clean: false,
+      will: { topic: topikStatus(A), payload: Buffer.from(STATUS_OFFLINE), qos: 0, retain: false },
+    });
+    expect(h.connack).toBe(5);
+    await tunggu(300);
+    expect(mon.pesan.filter((m) => m.topic === topikStatus(A))).toEqual([]);
+    expect(env.repo.ambilPerangkat(A)!.status).toBe(sebelum);
+    expect(await adaRetained(env, topikStatus(A))).toBe(false);
+  });
+
+  it("CONNECT kedua yang cacat di soket yang sudah tersambung: soket diputus server dan klien terdaftar bersih", async () => {
+    const { generate } = await import("mqtt-packet");
+    const env = await siapkan();
+    const w = bukaMentah(env, "198.51.100.17");
+    let terima = Buffer.alloc(0);
+    let tutup = false;
+    w.on("message", (d: Buffer) => {
+      terima = Buffer.concat([terima, Buffer.from(d)]);
+    });
+    w.on("close", () => {
+      tutup = true;
+    });
+    await new Promise<void>((s) => w.once("open", () => s()));
+    const paket = (o: Record<string, unknown>) =>
+      generate({
+        cmd: "connect",
+        protocolId: "MQTT",
+        protocolVersion: 4,
+        clean: true,
+        clientId: A,
+        username: A,
+        password: Buffer.from(tokenPerangkat[A]!),
+        keepalive: 30,
+        ...o,
+      });
+    w.send(paket({}));
+    await vi_waitFor(() => terima.length >= 4);
+    expect(terima[3]).toBe(0);
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 1);
+    w.send(paket({ keepalive: 9 }));
+    await vi_waitFor(() => tutup);
+    await vi_waitFor(() => env.app.mqtt.jumlahKlien === 0);
+    expect(env.app.mqtt.jumlahSoket).toBe(0);
+    expect(env.app.mqtt.jumlahBelumLogin).toBe(0);
+  });
+});
+
