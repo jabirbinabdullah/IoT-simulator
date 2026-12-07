@@ -74,6 +74,16 @@ export function hitungAman(fn: () => void): void {
   }
 }
 
+/**
+ * Persentase pesan hilang satu perangkat (celah seq), 0–100 dengan dua desimal; null bila belum
+ * ada pesan. Dipakai metrik kelas (agregator) dan daftar perangkat panel dosen (3.10, K-2).
+ */
+export function persenHilang(k: { diterima: number; hilang: number }): number | null {
+  const dasar = k.diterima + k.hilang;
+  if (dasar <= 0) return null;
+  return Math.round(Math.min(100, Math.max(0, (k.hilang / dasar) * 100)) * 100) / 100;
+}
+
 /** Median sederhana; 0 untuk daftar kosong. */
 export function median(nilai: readonly number[]): number {
   if (nilai.length === 0) return 0;

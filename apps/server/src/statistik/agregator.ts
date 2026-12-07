@@ -34,7 +34,7 @@ import {
 import type { Aksi, MesinTantangan } from "../aturan/mesin-tantangan.js";
 import type { Repositori } from "../db/repositori.js";
 import type { KeadaanPerangkat, LayananIngest } from "../ingest/layanan-ingest.js";
-import { median, type Penghitung } from "./penghitung.js";
+import { median, persenHilang, type Penghitung } from "./penghitung.js";
 
 /** Selang siaran statistik/metrik. */
 export const SELANG_AGREGASI_MS = 1000;
@@ -238,8 +238,8 @@ export class Agregator {
     for (const [, k] of keadaan) {
       terlambat += k.terlambat;
       if (k.latensiRiwayat.length > 0) latensiPerangkat.push(median(k.latensiRiwayat));
-      const dasar = k.diterima + k.hilang;
-      if (dasar > 0) hilangPerangkat.push(Math.min(100, Math.max(0, (k.hilang / dasar) * 100)));
+      const hilang = persenHilang(k);
+      if (hilang !== null) hilangPerangkat.push(hilang);
     }
     const p50 = persentil(latensiPerangkat, 50);
     const p95 = persentil(latensiPerangkat, 95);

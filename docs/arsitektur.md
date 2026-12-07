@@ -351,8 +351,8 @@ flowchart TD
 - Sesi berakhir: antrean ditulis, perangkat sesi menjadi `offline`, pesan retained
   `statistik`/`metrik` dihapus (payload kosong + retain). Sesi dihapus: baris antrean sesi itu
   dibuang supaya FK tidak menggagalkan satu batch. Server ditutup: sisa antrean ditulis.
-- Total langkah/lompatan disimpan di memori; bila server restart di tengah kuliah, total kembali
-  ke 0 (catatan untuk 3.7).
+- Total langkah/lompatan disimpan di memori. Sejak 3.7b (D6) total dipulihkan dari DB saat server
+  menyala (`pulihkanTotal`), jadi restart di tengah kuliah tidak membuatnya kembali ke 0.
 
 Perbaikan review keamanan 3.6 (disetujui lead 03-12-2026):
 
@@ -792,6 +792,20 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
   gejala ini, jalankan ulang file itu sendiri lalu gate.
 - **Batas waktu HTTP (3.10, S-3):** `requestTimeout` 30 dtk (bawaan Fastify 0 = tanpa batas), supaya
   klien yang mengirim body sangat lambat tidak menahan soket. Upgrade WebSocket MQTT tidak terkena.
+- **Setelah server restart / catatan pemakaian (3.10, temuan tester I1–I6 dan review S-5–S-7):**
+  status semua perangkat `offline`, tantangan berjalan dicatat `batal`, total langkah dipulihkan
+  dari DB. Yang **hilang** karena hanya di memori: login dosen, token monitor, kunci join (join
+  terbuka lagi, jadi kunci ulang bila perlu), `rules_fired`, hitungan ditolak/terlambat. Retensi
+  7 hari hanya berjalan saat server **menyala**; sesi yang lupa diakhiri tetap `aktif` dan
+  menghalangi sesi baru (`409`) sampai diakhiri. Bila 100 HP menyambung ulang serentak, batas 60
+  soket belum-login bisa menggusur sebagian handshake: PWA Fase 5 wajib memakai jeda acak
+  (*jitter*). Token monitor yang kedaluwarsa (8 jam) tidak memutus proyektor yang sudah tersambung.
+  **Untuk Fase 7 (keputusan lead Q4 3.10):** putus monitor kedaluwarsa di `bersihkanBerkala`,
+  `autoPong: false` di WebSocketServer, hapus sesi besar per potongan bila uji beban
+  menunjukkan lambat, dan `npm audit --omit=dev` di CI (manual 3.10: 0 kerentanan).
+- **Struktur kode (3.10, K-4, hanya dicatat):** `mqtt/broker.ts` (±1050 baris) bisa dipecah per
+  bagian (virtual, tantangan, perintah, autentikasi/upgrade) dan `rute/dosen.ts` (±720 baris)
+  menjadi pagar/login + kelola sesi/perangkat. Dipertimbangkan sebelum Fase 4 menambah kode.
 
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
@@ -1002,8 +1016,10 @@ Butir tambahan dari review keamanan Fase 2 (tugas 2.9, temuan C2):
   `received_at` memakai **jam server**. `ts` dari HP hanya untuk menghitung latensi dan ditolak
   bila selisihnya dengan jam server lebih dari ±1 hari. Total langkah per perangkat dibatasi
   menurut waktu server sejak pesan sebelumnya (mis. ≤ 4 langkah/detik), karena edge tidak bisa
-  dipercaya penuh. `clock_offset_ms` dari pesan status hanya untuk tampilan; server menghitung
-  selisih jamnya sendiri (C14).
+  dipercaya penuh. `clock_offset_ms` dari pesan status dipakai **hanya** untuk latensi HP itu
+  sendiri (K6/T7): HP yang berbohong hanya merusak latensinya sendiri, dibatasi 0–60 dtk, dan
+  metrik kelas memakai median per HP. Urutan, batas laju, dan total tetap memakai jam server
+  (teks diselaraskan di 3.10, S-8).
 
 Catatan untuk Fase 4/5: panggil `PipelineEdge.tambah()` di dalam `try/catch` di handler
 `devicemotion` dan di loop simulator, supaya galat tak terduga tidak menghentikan pengiriman.
