@@ -263,6 +263,8 @@ async function utama(): Promise<void> {
   cek(adaStat, "statistik: 1 HP online, total langkah > 0");
   const bocor = proyektor.pesan.some((p) => JSON.stringify(p.isi).includes('"battery"') && !p.topic.endsWith("/telemetri"));
   cek(!bocor, "statistik/metrik tidak memuat baterai");
+  const telProyektor = proyektor.pesan.filter((p) => p.topic.endsWith("/telemetri"));
+  cek(telProyektor.length > 0 && telProyektor.every((p) => p.isi?.battery === null), "telemetri di proyektor tanpa level baterai (battery: null)");
 
   const daftar1 = await api("GET", `/api/dosen/sesi/${sesiId}/perangkat`);
   const rina1 = daftar1.json?.devices?.[0];

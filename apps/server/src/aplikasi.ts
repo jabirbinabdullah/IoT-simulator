@@ -82,6 +82,10 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
   const app = Fastify({
     bodyLimit: BATAS_BODY,
     logger: opsi.logger ?? false,
+    // 3.10 (temuan S-3): batas waktu satu permintaan HTTP. Bawaan Fastify 0 (tanpa batas), jadi
+    // klien yang mengirim body sangat lambat bisa menahan soket. Upgrade WebSocket MQTT tidak
+    // terpengaruh (ditangani sebelum rute; koneksi MQTT dijaga keepalive).
+    requestTimeout: 30_000,
     // Galat dari router (mis. URL dengan %xx rusak) tidak lewat setErrorHandler dan bawaannya
     // menggemakan URL di pesan galat. Jawab dengan kode saja (B2, review R-a).
     // Kode status mengikuti bawaan Fastify: parameter terlalu panjang 414, constraint async 500.
