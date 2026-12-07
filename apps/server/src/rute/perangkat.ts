@@ -15,19 +15,12 @@
 import type { DaftarPerangkatJawaban } from "@iot/shared";
 import type { BarisPerangkat, BarisSesi } from "../db/repositori.js";
 import type { KeadaanPerangkat } from "../ingest/layanan-ingest.js";
-import { median } from "../statistik/penghitung.js";
+import { median, persenHilang } from "../statistik/penghitung.js";
 
 type PerangkatDosen = DaftarPerangkatJawaban["devices"][number];
 
-/** Dua desimal, sama dengan pembulatan metrik (agregator). */
-const bulat2 = (x: number): number => Math.round(x * 100) / 100;
-
-/** Persentase hilang 0–100 dari celah seq; null bila belum ada pesan sama sekali. */
-export function persenHilang(k: Pick<KeadaanPerangkat, "diterima" | "hilang">): number | null {
-  const dasar = k.diterima + k.hilang;
-  if (dasar <= 0) return null;
-  return bulat2(Math.min(100, Math.max(0, (k.hilang / dasar) * 100)));
-}
+// persenHilang dipindah ke statistik/penghitung.ts (3.10, K-2); diekspor ulang untuk tes lama.
+export { persenHilang };
 
 export function susunDaftarPerangkat(
   sesi: BarisSesi,

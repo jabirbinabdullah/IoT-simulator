@@ -41,7 +41,7 @@ import { LayananIngest, type IdentitasPerangkat } from "../ingest/layanan-ingest
 import { buatIdPendek } from "../keamanan/acak.js";
 import { ipKlien, kunciLajuIp } from "../keamanan/ip-klien.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
-import { PeredamPeristiwa, SELANG_PEREDAM_MS } from "../keamanan/peredam-peristiwa.js";
+import { PeredamPeristiwa } from "../keamanan/peredam-peristiwa.js";
 import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
 import { cocokToken } from "../keamanan/token.js";
 import { Agregator } from "../statistik/agregator.js";
@@ -64,8 +64,6 @@ export const MAKS_KONEKSI = 300;
 export const MAKS_BELUM_LOGIN = 60;
 /** Koneksi yang tidak menyelesaikan CONNECT dalam 10 detik diputus (review 3.5 S1; bawaan Aedes 30 dtk). */
 export const BATAS_WAKTU_CONNECT_MS = 10_000;
-/** Peristiwa tolak_auth paling banyak 1× per menit per perangkat per alasan (review 3.5 S2). */
-export const SELANG_CATAT_TOLAK_MS = SELANG_PEREDAM_MS;
 /** Jeda sebelum memutus klien, supaya pesan "dikeluarkan"/"sesi_berakhir" (QoS 1) sempat sampai. */
 export const JEDA_PUTUS_MS = 2000;
 
