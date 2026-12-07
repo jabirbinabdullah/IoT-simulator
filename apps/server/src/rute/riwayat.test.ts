@@ -193,13 +193,56 @@ describe("CacheRiwayat (3.9c, opsi A)", () => {
     expect(s.panggilan).toEqual([MULAI, MULAI, MULAI + 9 * L]);
   });
 
-  it("jam mundur: simpanan yang melewati kotak terakhir tidak dipakai melebihi rentang", () => {
+  it("jam mundur (review R2): simpanan dibuang, rentang lebih pendek dihitung ulang dari awal", () => {
     const c = new CacheRiwayat();
     const s = sumber();
     ambil(c, s, MULAI + 10 * L);
     const h = ambil(c, s, MULAI + 2 * L + 1); // 3 kotak
     expect(h.map((b) => b.kotak)).toEqual([0, 1, 2]);
-    expect(s.panggilan[1]).toBe(MULAI + 2 * L);
+    expect(s.panggilan[1]).toBe(MULAI);
+  });
+
+  it("jam mundur: data baru di kotak yang tadinya stabil ikut terhitung", () => {
+    const c = new CacheRiwayat();
+    const s = sumber();
+    const kini = MULAI + 10 * L;
+    ambil(c, s, kini); // kotak 0..8 tersimpan dengan isi 1
+    s.isi = 5; // jendela baru masuk dengan waktu lama setelah jam mundur 5 menit
+    const h = ambil(c, s, kini - 5 * L);
+    expect(h.every((b) => b.pesan === 5)).toBe(true);
+  });
+
+  it("jam mundur membuang simpanan SEMUA sesi dan lebar kotak", () => {
+    const c = new CacheRiwayat();
+    const s = sumber();
+    const kini = MULAI + 10 * L;
+    const lain = sesi({ id: "sesi00000002" });
+    ambil(c, s, kini, sesi(), 60);
+    ambil(c, s, kini, lain, 300);
+    ambil(c, s, kini - 1, sesi(), 60); // mundur 1 ms
+    expect(c.ukuran).toBe(1);
+    s.panggilan.length = 0;
+    ambil(c, s, kini, lain, 300);
+    expect(s.panggilan).toEqual([MULAI]);
+  });
+
+  it("setelah jam mundur, permintaan berikutnya (jam maju dari titik baru) memakai simpanan lagi", () => {
+    const c = new CacheRiwayat();
+    const s = sumber();
+    ambil(c, s, MULAI + 20 * L);
+    const mundur = MULAI + 10 * L;
+    ambil(c, s, mundur); // dibuang, hitung ulang penuh
+    ambil(c, s, mundur + 1000); // masih di bawah jam lama, tetapi maju dari titik baru
+    expect(s.panggilan).toEqual([MULAI, MULAI, MULAI + 9 * L]);
+  });
+
+  it("jam tetap (permintaan pada milidetik yang sama) tidak membuang simpanan", () => {
+    const c = new CacheRiwayat();
+    const s = sumber();
+    const kini = MULAI + 10 * L;
+    ambil(c, s, kini);
+    ambil(c, s, kini);
+    expect(s.panggilan).toEqual([MULAI, MULAI + 9 * L]);
   });
 
   it("jumlah entri dibatasi; entri tertua dibuang", () => {
@@ -399,7 +442,10 @@ describe("CacheRiwayat terhadap DB nyata: sama dengan hitung ulang penuh (3.9c, 
   });
 });
 
-describe("kinerja riwayat dengan CacheRiwayat (3.9c, Q3 + opsi A)", () => {
+// Tes berat (±40 dtk), jadi tidak ikut `npm test` biasa (keputusan lead 07-12-2026). Jalankan
+// sendiri saat mengubah query/simpanan riwayat, dari PowerShell:
+//   $env:UJI_KINERJA = "1"; npx vitest run apps/server/src/rute/riwayat.test.ts -t kinerja
+describe.runIf(process.env.UJI_KINERJA === "1")("kinerja riwayat dengan CacheRiwayat (3.9c, Q3 + opsi A)", () => {
   // Kasus terberat: 100 HP × 3 jam × 1 jendela / 2 dtk = 540 000 baris. Permintaan PERTAMA
   // memindai semuanya (±2 dtk di laptop dosen saat diukur; ambang longgar agar hanya menangkap
   // kemunduran besar). Permintaan BERIKUTNYA hanya menghitung kotak yang belum stabil: target 300 ms.
