@@ -46,7 +46,7 @@ import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
 import { cocokToken } from "../keamanan/token.js";
 import { Agregator } from "../statistik/agregator.js";
 import { hitungAman, Penghitung } from "../statistik/penghitung.js";
-import { cekConnect, cekPublish, cekSubscribe, type KonteksKlien } from "./acl.js";
+import { cekConnect, cekPublish, cekSubscribe, type AlasanTolakConnect, type KonteksKlien } from "./acl.js";
 import { PenjagaPaketMqtt } from "./penjaga-paket.js";
 
 /** Path WebSocket MQTT (sama dengan mqtt_path di jawaban join). */
@@ -97,6 +97,15 @@ const galatAuth = (): Error & { returnCode: 5 } =>
   Object.assign(new Error("tidak berwenang"), { returnCode: 5 as const });
 
 /**
+ * CONNECT yang bentuknya ditolak cekConnect (3.10, temuan S-1): dijawab CONNACK lalu soket ditutup.
+ * 2 = "identifier rejected" untuk clientId ≠ username; selain itu 5 = "not authorized".
+ */
+const galatConnect = (alasan: AlasanTolakConnect): Error & { returnCode: 2 | 5 } =>
+  Object.assign(new Error(`connect ditolak: ${alasan}`), {
+    returnCode: alasan === "client_id_beda" ? (2 as const) : (5 as const),
+  });
+
+/**
  * Layanan MQTT: dibuat sinkron, broker dinyalakan di hook onReady Fastify, dimatikan di onClose.
  */
 export class LayananMqtt {
@@ -114,6 +123,8 @@ export class LayananMqtt {
   /** koneksi lama yang sedang digantikan koneksi baru ber-ID sama (K5) */
   private readonly digantikan = new WeakSet<Client>();
   private readonly konteks = new WeakMap<Client, KonteksKlien>();
+  /** alasan tolak bentuk CONNECT dari preConnect, dijawab di authenticate (3.10, S-1) */
+  private readonly connectDitolak = new WeakMap<Client, AlasanTolakConnect>();
   /** klien yang sedang tersambung per ID perangkat/monitor (untuk memutus) */
   private readonly klienAktif = new Map<string, Client>();
   private readonly soket = new Set<Duplex>();
@@ -196,10 +207,19 @@ export class LayananMqtt {
             ? { ...packet.will, retain: packet.will.retain === true, qos: packet.will.qos ?? 0 }
             : null,
         });
-        // false = koneksi ditutup tanpa CONNACK sukses.
-        selesai(null, alasan === null);
+        // 3.10 (S-1): JANGAN menjawab false di sini. Aedes sudah mematikan timer batas waktu
+        // CONNECT sebelum memanggil preConnect, dan untuk (null, false) ia tidak menutup soket
+        // maupun mengirim CONNACK, sehingga soket menggantung sampai klien menyerah. Alasannya
+        // dicatat, lalu authenticate (langkah pertama Aedes setelah preConnect, sebelum sesi,
+        // Will, atau pendaftaran klien) menjawab CONNACK galat dan Aedes menutup soket.
+        if (alasan !== null) this.connectDitolak.set(client, alasan);
+        selesai(null, true);
       },
       authenticate: (client, username, password, selesai) => {
+        // Bentuk CONNECT dicek SEBELUM token: autentikasi yang berhasil langsung menonaktifkan
+        // koneksi lama ber-ID sama (takeover), dan itu tidak boleh terjadi untuk CONNECT cacat.
+        const ditolak = this.connectDitolak.get(client);
+        if (ditolak !== undefined) return selesai(galatConnect(ditolak), false);
         const ktx = this.autentikasi(username, password);
         if (!ktx) return selesai(galatAuth(), false);
         this.konteks.set(client, ktx);

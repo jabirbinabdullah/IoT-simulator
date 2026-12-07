@@ -276,6 +276,13 @@ Pemasangan (tugas 3.5, disetujui lead 02-12-2026), kode di `apps/server/src/mqtt
 - **CONNECT:** wajib *clean session*; `keepalive` 10–120 detik (0 berarti Last Will tak pernah
   terkirim); `clientId` = `username` = ID perangkat/monitor, jadi koneksi ulang menggantikan
   koneksi lama; Last Will hanya ke `…/perangkat/{dirinya}/status` tanpa retain.
+- **CONNECT yang bentuknya ditolak** (bukan clean session, keepalive di luar 10–120, clientId ≠
+  username, Last Will tidak sah) dijawab **CONNACK galat lalu soket ditutup** (3.10, temuan S-1,
+  lead: Pilihan B): kode 2 untuk clientId ≠ username, 6 dari Aedes untuk keepalive 0 atau > 120,
+  selain itu 5. Bentuk dicek **sebelum** token, jadi CONNECT cacat tidak pernah menggantikan koneksi
+  lama ber-ID sama dan tidak dicatat `tolak_auth`. Dulu `preConnect` menjawab `false`; Aedes sudah
+  mematikan timer batas waktu CONNECT sebelum `preConnect`, sehingga soket itu menggantung tanpa
+  CONNACK sampai klien menyerah (dan batas 10 detik di bawah tidak berlaku untuknya).
 - **Autentikasi:** perangkat yang dicabut atau sesi yang tidak `aktif` ditolak **sebelum** token
   dibandingkan. Penolakan untuk perangkat yang dikenal dicatat `tolak_auth` (hanya kode alasan).
 - **Pelanggaran ACL saat publish** → klien langsung diputus + `tolak_acl`. Subscribe yang tidak
