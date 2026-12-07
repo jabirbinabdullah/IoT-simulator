@@ -1792,3 +1792,288 @@ describe("teks tak terlihat ditolak di ujung rute (review 3.8c R-B)", () => {
     expect(repo.daftarSesi()).toHaveLength(0);
   });
 });
+
+describe("POST /api/dosen/sesi/:id/keluarkan-massal (3.8d)", () => {
+  const URL = (id = "sesi0001") => `/api/dosen/sesi/${id}/keluarkan-massal`;
+  const hpBaru = (id: string, o: Partial<Parameters<Repositori["tambahPerangkat"]>[0]> = {}) => ({
+    id,
+    sesi_id: "sesi0001",
+    nama_panggilan: `Nama ${id}`,
+    jenis: "hp" as const,
+    platform: "android" as const,
+    token_hash: "h",
+    bergabung_pada: AWAL,
+    ...o,
+  });
+
+  /** Sesi lain (selesai) berisi HP "lain0001"; sesi aktif berisi HP hp000001..3 dan virtual "virt0001". */
+  async function siapkanMassal(opsi: Opsi = {}) {
+    const s = siapkan(opsi);
+    const cookie = await loginBerhasil();
+    s.repo.buatSesi({ id: "sesi0002", kode: "XYZ789", judul: "Lama", dibuat_pada: AWAL - 10 });
+    s.repo.tambahPerangkat(hpBaru("lain0001", { sesi_id: "sesi0002" }));
+    s.repo.akhiriSesi("sesi0002", AWAL - 5);
+    s.repo.buatSesi({ id: "sesi0001", kode: "ABC234", judul: "Kelas", dibuat_pada: AWAL });
+    for (const id of ["hp000001", "hp000002", "hp000003"]) s.repo.tambahPerangkat(hpBaru(id));
+    s.repo.tambahPerangkat(hpBaru("virt0001", { jenis: "virtual", platform: "sim" as const }));
+    return { ...s, cookie };
+  }
+  const kirim = (cookie: string | null, ids: unknown, url = URL(), origin?: string | null) =>
+    minta(cookie, "POST", url, { payload: { device_ids: ids }, ...(origin === undefined ? {} : { origin }) });
+  const cabut = (repo: Repositori, id: string) => repo.ambilPerangkat(id)!.dicabut_pada;
+  const kejadian = (repo: Repositori, sesi = "sesi0001") =>
+    repo.peristiwaTerbaru(sesi, 100).filter((e) => e.jenis === "dikeluarkan");
+
+  it("tanpa cookie 401 dan tanpa Origin 403; tidak ada yang berubah", async () => {
+    const { repo, cookie } = await siapkanMassal();
+    const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
+    expect((await kirim(null, ["hp000001"])).statusCode).toBe(401);
+    expect((await kirim(cookie, ["hp000001"], URL(), null)).statusCode).toBe(403);
+    expect((await kirim(cookie, ["hp000001"], URL(), "https://situs-jahat.example")).statusCode).toBe(403);
+    expect(cabut(repo, "hp000001")).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("200: semua HP dicabut, peristiwa satu per HP, broker diberi tahu tiap HP, removed=n skipped=0", async () => {
+    const { repo, cookie } = await siapkanMassal();
+    const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
+    const res = await kirim(cookie, ["hp000001", "hp000002"]);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ removed: 2, skipped: 0 });
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(cabut(repo, "hp000001")).toBe(AWAL);
+    expect(cabut(repo, "hp000002")).toBe(AWAL);
+    expect(cabut(repo, "hp000003")).toBeNull();
+    expect(repo.ambilPerangkat("hp000001")!.status).toBe("offline");
+    expect(kejadian(repo).map((e) => e.perangkat_id).sort()).toEqual(["hp000001", "hp000002"]);
+    expect(spy.mock.calls).toEqual([
+      ["sesi0001", "hp000001"],
+      ["sesi0001", "hp000002"],
+    ]);
+  });
+
+  it("satu HP saja diterima (batas bawah) dan 100 ID sah berformat benar tetapi tak dikenal ditolak 404", async () => {
+    const { repo, cookie } = await siapkanMassal();
+    const res = await kirim(cookie, ["hp000003"]);
+    expect(res.json()).toEqual({ removed: 1, skipped: 0 });
+    const banyak = Array.from({ length: 100 }, (_, i) => `asing${String(i).padStart(3, "0")}`);
+    expect((await kirim(cookie, banyak)).statusCode).toBe(404);
+    expect(kejadian(repo)).toHaveLength(1);
+  });
+
+  it("ID ganda dibuang: dicabut sekali, hanya satu peristiwa, removed=1 skipped=0", async () => {
+    const { repo, cookie } = await siapkanMassal();
+    const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
+    const res = await kirim(cookie, ["hp000001", "hp000001", "hp000001"]);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ removed: 1, skipped: 0 });
+    expect(kejadian(repo)).toHaveLength(1);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("HP yang sudah dikeluarkan dihitung skipped: tidak dicabut ulang, tanpa peristiwa baru, broker tak dipanggil untuknya", async () => {
+    const { repo, cookie } = await siapkanMassal();
+    repo.cabutPerangkat("hp000001", AWAL - 1);
+    const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
+    const res = await kirim(cookie, ["hp000001", "hp000002"]);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ removed: 1, skipped: 1 });
+    expect(cabut(repo, "hp000001")).toBe(AWAL - 1);
+    expect(kejadian(repo).map((e) => e.perangkat_id)).toEqual(["hp000002"]);
+    expect(spy.mock.calls).toEqual([["sesi0001", "hp000002"]]);
+  });
+
+  it("semua sudah dikeluarkan: 200 removed=0 skipped=n (bukan galat)", async () => {
+    const { cookie } = await siapkanMassal();
+    expect((await kirim(cookie, ["hp000001", "hp000002"])).statusCode).toBe(200);
+    const res = await kirim(cookie, ["hp000001", "hp000002"]);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ removed: 0, skipped: 2 });
+  });
+
+  it("skipped dihitung dari ID unik, bukan dari ID mentah", async () => {
+    const { repo, cookie } = await siapkanMassal();
+    repo.cabutPerangkat("hp000001", AWAL - 1);
+    const res = await kirim(cookie, ["hp000001", "hp000001", "hp000002", "hp000002"]);
+    expect(res.json()).toEqual({ removed: 1, skipped: 1 });
+  });
+
+  describe("satu ID bermasalah menolak seluruh permintaan dengan 404 perangkat_tidak_ditemukan, tanpa perubahan", () => {
+    const cek = async (idBermasalah: string) => {
+      const { repo, cookie } = await siapkanMassal();
+      const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
+      // HP sah di DEPAN dan di BELAKANG ID bermasalah: keduanya tidak boleh ikut berubah
+      const res = await kirim(cookie, ["hp000001", idBermasalah, "hp000002"]);
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "perangkat_tidak_ditemukan" });
+      for (const id of ["hp000001", "hp000002", "hp000003", "virt0001", "lain0001"]) {
+        expect(cabut(repo, id), id).toBeNull();
+      }
+      expect(kejadian(repo)).toEqual([]);
+      expect(kejadian(repo, "sesi0002")).toEqual([]);
+      expect(spy).not.toHaveBeenCalled();
+    };
+    it("ID tidak ada", () => cek("tidakada1"));
+    it("ID milik sesi lain", () => cek("lain0001"));
+    it("ID perangkat virtual", () => cek("virt0001"));
+  });
+
+  it("jawaban 404 sama untuk tidak ada, sesi lain, dan virtual (tidak membocorkan keberadaan)", async () => {
+    const { cookie } = await siapkanMassal();
+    const badan = [];
+    for (const id of ["tidakada1", "lain0001", "virt0001"]) badan.push((await kirim(cookie, [id])).body);
+    expect(new Set(badan).size).toBe(1);
+  });
+
+  it("HP sesi lain yang sudah dicabut tetap 404 (bukan skipped)", async () => {
+    const { repo, cookie } = await siapkanMassal();
+    repo.cabutPerangkat("lain0001", AWAL - 1);
+    const res = await kirim(cookie, ["lain0001"]);
+    expect(res.statusCode).toBe(404);
+  });
+
+  describe("body tidak valid: 400 permintaan_tidak_valid, tanpa perubahan", () => {
+    it.each([
+      ["daftar kosong", { device_ids: [] }],
+      ["101 ID", { device_ids: Array.from({ length: 101 }, (_, i) => `perang${String(i).padStart(3, "0")}`) }],
+      ["ID tak sah", { device_ids: ["HP"] }],
+      ["field tambahan", { device_ids: ["hp000001"], semua: true }],
+      ["field hilang", {}],
+      ["bukan array", { device_ids: "hp000001" }],
+    ])("%s", async (_n, payload) => {
+      const { repo, cookie } = await siapkanMassal();
+      const res = await minta(cookie, "POST", URL(), { payload });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ error: "permintaan_tidak_valid" });
+      expect(cabut(repo, "hp000001")).toBeNull();
+      expect(kejadian(repo)).toEqual([]);
+    });
+
+    it("tanpa body sama sekali juga 400", async () => {
+      const { cookie } = await siapkanMassal();
+      const res = await minta(cookie, "POST", URL());
+      expect(res.statusCode).toBe(400);
+    });
+  });
+
+  describe("sesi", () => {
+    it("ID sesi tidak valid 400 id_tidak_valid", async () => {
+      const { cookie } = await siapkanMassal();
+      const res = await kirim(cookie, ["hp000001"], URL("AB"));
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: "id_tidak_valid" });
+    });
+
+    it("sesi tidak ada 404 sesi_tidak_ditemukan", async () => {
+      const { cookie } = await siapkanMassal();
+      const res = await kirim(cookie, ["hp000001"], URL("tidakada1"));
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "sesi_tidak_ditemukan" });
+    });
+
+    it("sesi selesai 409 sesi_sudah_selesai, HP tidak berubah", async () => {
+      const { repo, cookie } = await siapkanMassal();
+      repo.akhiriSesi("sesi0001", AWAL + 1);
+      const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
+      const res = await kirim(cookie, ["hp000001"]);
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: "sesi_sudah_selesai" });
+      expect(cabut(repo, "hp000001")).toBeNull();
+      expect(kejadian(repo)).toEqual([]);
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("HP sesi lama lewat URL sesi lama (selesai): tetap 409, bukan dicabut", async () => {
+      const { repo, cookie } = await siapkanMassal();
+      const res = await kirim(cookie, ["lain0001"], URL("sesi0002"));
+      expect(res.statusCode).toBe(409);
+      expect(cabut(repo, "lain0001")).toBeNull();
+    });
+  });
+
+  describe("urutan pemeriksaan", () => {
+    it("sesi tidak ada didahulukan dari body tidak valid (404, bukan 400)", async () => {
+      const { cookie } = await siapkanMassal();
+      const res = await minta(cookie, "POST", URL("tidakada1"), { payload: { device_ids: [] } });
+      expect(res.statusCode).toBe(404);
+    });
+
+    it("body tidak valid didahulukan dari sesi selesai (400, bukan 409)", async () => {
+      const { repo, cookie } = await siapkanMassal();
+      repo.akhiriSesi("sesi0001", AWAL + 1);
+      const res = await minta(cookie, "POST", URL(), { payload: { device_ids: [] } });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it("sesi selesai didahulukan dari ID asing (409, bukan 404)", async () => {
+      const { repo, cookie } = await siapkanMassal();
+      repo.akhiriSesi("sesi0001", AWAL + 1);
+      const res = await kirim(cookie, ["tidakada1"]);
+      expect(res.statusCode).toBe(409);
+    });
+
+    it("ID asing didahulukan: tidak ada HP sah yang sempat dicabut sebelum 404", async () => {
+      const { repo, cookie } = await siapkanMassal();
+      const res = await kirim(cookie, ["hp000001", "tidakada1"]);
+      expect(res.statusCode).toBe(404);
+      expect(cabut(repo, "hp000001")).toBeNull();
+    });
+  });
+
+  describe("galat MQTT", () => {
+    const barisLog = (log: string[]) =>
+      log.join("").split("\n").filter((l) => l.includes("putuskan perangkat yang dikeluarkan gagal"));
+    const penampung = () => {
+      const log: string[] = [];
+      const stream = new Writable({
+        write(potongan, _enc, selesai) {
+          log.push(potongan.toString());
+          selesai();
+        },
+      });
+      return { log, logger: { ...OPSI_LOGGER, stream } };
+    };
+
+    it("galat pada HP pertama dicatat ke log; HP kedua tetap diproses; jawaban 200 removed=2", async () => {
+      const { log, logger } = penampung();
+      const { repo, cookie } = await siapkanMassal({ logger });
+      const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat").mockImplementationOnce(() => {
+        throw new Error("mqtt rusak (tiruan)");
+      });
+      const res = await kirim(cookie, ["hp000001", "hp000002", "hp000003"]);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ removed: 3, skipped: 0 });
+      expect(spy.mock.calls.map((c) => c[1])).toEqual(["hp000001", "hp000002", "hp000003"]);
+      expect(barisLog(log)).toHaveLength(1);
+      expect(barisLog(log)[0]).toContain("mqtt rusak (tiruan)");
+      // DB sudah benar walau MQTT gagal
+      expect(cabut(repo, "hp000001")).toBe(AWAL);
+      expect(kejadian(repo)).toHaveLength(3);
+    });
+
+    it("keluarkan tunggal: galat MQTT dicatat ke log dan jawaban tetap 204", async () => {
+      const { log, logger } = penampung();
+      const { repo, cookie } = await siapkanMassal({ logger });
+      vi.spyOn(app.mqtt, "keluarkanPerangkat").mockImplementation(() => {
+        throw new Error("mqtt rusak (tiruan)");
+      });
+      const res = await minta(cookie, "POST", "/api/dosen/perangkat/hp000001/keluarkan");
+      expect(res.statusCode).toBe(204);
+      expect(barisLog(log)).toHaveLength(1);
+      expect(cabut(repo, "hp000001")).toBe(AWAL);
+      expect(kejadian(repo)).toHaveLength(1);
+    });
+  });
+
+  describe("keluarkan tunggal memakai transaksi yang sama", () => {
+    it("HP dari sesi lama (selesai) tetap bisa ditangani seperti dulu: 204 lalu 409", async () => {
+      const { repo, cookie } = await siapkanMassal();
+      const a = await minta(cookie, "POST", "/api/dosen/perangkat/lain0001/keluarkan");
+      expect(a.statusCode).toBe(204);
+      expect(kejadian(repo, "sesi0002")).toHaveLength(1);
+      const b = await minta(cookie, "POST", "/api/dosen/perangkat/lain0001/keluarkan");
+      expect(b.statusCode).toBe(409);
+      expect(b.json()).toEqual({ error: "sudah_dikeluarkan" });
+    });
+  });
+});

@@ -613,6 +613,29 @@ sequenceDiagram
 - **Temuan 3 (diterima, B6):** U+1D159 (not musik kosong) dan U+FDFD (ligatur Arab sangat lebar) masih
   lolos `teksTampil`. Hanya dosen yang bisa menulis teks ini, jadi risikonya diterima.
 
+Keputusan rinci 3.8d (lead, 07-12-2026, "setuju semua"):
+
+```mermaid
+flowchart TD
+  D["Panel dosen"] -->|"POST …/keluarkan-massal {device_ids}"| V{"sesi aktif? 1–100 ID?<br/>semua HP asli sesi ini?"}
+  V -->|"tidak"| E["400 / 404 / 409<br/>tidak ada yang berubah"]
+  V -->|"ya"| T["1 transaksi: cabut + peristiwa<br/>(yang sudah dicabut dilewati)"]
+  T --> K["per HP: dikeluarkan, lupakan, putus<br/>(galat satu HP tidak menghentikan yang lain)"]
+  K --> R["200 {removed, skipped}"]
+```
+
+- **Keluarkan massal:** ID yang tidak ada, milik sesi lain, atau virtual → **seluruh** permintaan
+  `404 perangkat_tidak_ditemukan`. Sesi sudah selesai → `409 sesi_sudah_selesai`. ID ganda dihitung
+  sekali, daftar kosong → `400`. `removed`/`skipped` berupa angka. Tanpa batas laju (hanya dosen).
+- **Keluarkan tunggal** memakai transaksi yang sama (tetap `204` / `409 sudah_dikeluarkan`).
+- Langkah MQTT per HP dibungkus: galat satu HP dicatat ke log, HP lain tetap diputus, dan koneksi
+  HP itu sendiri tetap diputus (`finally` di `keluarkanPerangkat`).
+- **Ganti nama (K12):** hanya HP asli; sesi sudah selesai → `409`; boleh mengganti ke nama yang
+  kerangkanya sama dengan nama sendiri (mis. "Rina" → "rina"). HP yang offline bisa tidak menerima
+  `nama_diganti`; leaderboard tetap memakai nama baru.
+- Beda yang disengaja: keluarkan **tunggal** tetap berlaku untuk perangkat virtual dan sesi yang
+  sudah selesai (perilaku sejak 3.5), sedangkan keluarkan massal menolak keduanya.
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.
@@ -633,6 +656,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai (`201 {id, kind, target, ends_at}`) / batalkan (`204`) tantangan; `409 tantangan_berjalan`, `409 tidak_ada_tantangan`, `409 sesi_sudah_selesai` (3.8b); `429` bila lebih dari 1× per 2 dtk per sesi (R-2) |
 | `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke `semua` atau satu HP → `200 {sent}`; `404 perangkat_tidak_ditemukan`, `409 sudah_dikeluarkan`, `409 sesi_sudah_selesai`, `429` (1/dtk per tujuan, 30/menit per sesi) (3.8c) |
 | `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token, kirim perintah `dikeluarkan`, putuskan koneksi (204; 409 bila sudah dikeluarkan) |
+| `POST /api/dosen/sesi/{id}/keluarkan-massal` | dosen | `{device_ids}` 1–100 HP sesi ini → `200 {removed, skipped}`; satu ID asing → `404 perangkat_tidak_ditemukan` (tidak ada yang berubah); `409 sesi_sudah_selesai` (3.8d, K11) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan yang tidak pantas |
 | `GET /api/dosen/sesi/{id}/riwayat` | dosen | data agregat untuk grafik |
 | `GET /api/dosen/sesi/{id}/ekspor.csv` | dosen | jendela aktivitas (tanpa nama, ID diacak) untuk analisis di kelas |

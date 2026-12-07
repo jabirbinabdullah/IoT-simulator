@@ -389,16 +389,35 @@ export class LayananMqtt {
    * "dikeluarkan", lalu putuskan koneksinya setelah jeda singkat.
    */
   keluarkanPerangkat(sesiId: string, perangkatId: string): void {
-    const perintah: Perintah = { v: VERSI_SKEMA, id: buatIdPendek(), ts: this.opsi.jam(), type: "dikeluarkan" };
-    this.terbitkan(topikPerangkat(sesiId, perangkatId, "perintah"), perintah, 1);
-    this.ingest.lupakanPerangkat(perangkatId);
-    // S2: progres tantangan dibuang dan telemetri yang masih dalam perjalanan diabaikan.
-    this.tantangan.lupakanPerangkat(sesiId, perangkatId);
-    const client = this.klienAktif.get(perangkatId);
-    if (!client) return;
-    const ktx = this.konteks.get(client);
-    if (ktx) ktx.aktif = false; // publish (termasuk Last Will) setelah ini ditolak
-    this.tundaPutus([client]);
+    // Review 3.8d (Rendah 1): tiap langkah berdiri sendiri, jadi galat satu langkah tidak
+    // melewatkan langkah lain. Galat pertama dilempar lagi setelah klien diputus.
+    let galatPertama: unknown;
+    const jalankan = (langkah: () => void) => {
+      try {
+        langkah();
+      } catch (galat) {
+        galatPertama ??= galat;
+      }
+    };
+    try {
+      jalankan(() => {
+        const perintah: Perintah = { v: VERSI_SKEMA, id: buatIdPendek(), ts: this.opsi.jam(), type: "dikeluarkan" };
+        this.terbitkan(topikPerangkat(sesiId, perangkatId, "perintah"), perintah, 1);
+      });
+      jalankan(() => this.ingest.lupakanPerangkat(perangkatId));
+      // S2: progres tantangan dibuang dan telemetri yang masih dalam perjalanan diabaikan.
+      jalankan(() => this.tantangan.lupakanPerangkat(sesiId, perangkatId));
+      if (galatPertama !== undefined) throw galatPertama;
+    } finally {
+      // 3.8d: koneksi tetap diputus walaupun langkah di atas gagal; token sudah dicabut di DB,
+      // jadi HP yang masih tersambung tidak boleh tertinggal.
+      const client = this.klienAktif.get(perangkatId);
+      if (client) {
+        const ktx = this.konteks.get(client);
+        if (ktx) ktx.aktif = false; // publish (termasuk Last Will) setelah ini ditolak
+        this.tundaPutus([client]);
+      }
+    }
   }
 
   /**
