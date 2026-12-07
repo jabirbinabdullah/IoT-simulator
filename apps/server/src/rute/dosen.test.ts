@@ -83,7 +83,7 @@ async function loginBerhasil(): Promise<string> {
 
 function minta(
   cookie: string | null,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   url: string,
   opsi: { payload?: unknown; origin?: string | null } = {},
 ) {
@@ -2074,6 +2074,342 @@ describe("POST /api/dosen/sesi/:id/keluarkan-massal (3.8d)", () => {
       const b = await minta(cookie, "POST", "/api/dosen/perangkat/lain0001/keluarkan");
       expect(b.statusCode).toBe(409);
       expect(b.json()).toEqual({ error: "sudah_dikeluarkan" });
+    });
+  });
+});
+
+describe("PATCH /api/dosen/perangkat/:id ganti nama (3.8d, K12/K13)", () => {
+  const URL = (id = "hp000001") => `/api/dosen/perangkat/${id}`;
+  const hpBaru = (id: string, nama: string, o: Partial<Parameters<Repositori["tambahPerangkat"]>[0]> = {}) => ({
+    id,
+    sesi_id: "sesi0001",
+    nama_panggilan: nama,
+    jenis: "hp" as const,
+    platform: "android" as const,
+    token_hash: "h",
+    bergabung_pada: AWAL,
+    ...o,
+  });
+
+  /** Sesi aktif sesi0001: HP Rina (hp000001), Budi (hp000002), virtual Sim (virt0001). Sesi lama: HP Lama (lain0001). */
+  async function siapkanGanti(opsi: Opsi = {}) {
+    const s = siapkan(opsi);
+    const cookie = await loginBerhasil();
+    s.repo.buatSesi({ id: "sesi0002", kode: "XYZ789", judul: "Lama", dibuat_pada: AWAL - 10 });
+    s.repo.tambahPerangkat(hpBaru("lain0001", "Lama", { sesi_id: "sesi0002" }));
+    s.repo.akhiriSesi("sesi0002", AWAL - 5);
+    s.repo.buatSesi({ id: "sesi0001", kode: "ABC234", judul: "Kelas", dibuat_pada: AWAL });
+    s.repo.tambahPerangkat(hpBaru("hp000001", "Rina"));
+    s.repo.tambahPerangkat(hpBaru("hp000002", "Budi"));
+    s.repo.tambahPerangkat(hpBaru("virt0001", "Sim", { jenis: "virtual", platform: "sim" as const }));
+    return { ...s, cookie };
+  }
+  const ganti = (cookie: string | null, nickname: unknown, id = "hp000001", origin?: string | null) =>
+    minta(cookie, "PATCH", URL(id), { payload: { nickname }, ...(origin === undefined ? {} : { origin }) });
+  const nama = (repo: Repositori, id: string) => repo.ambilPerangkat(id)!.nama_panggilan;
+  const penampung = () => {
+    const log: string[] = [];
+    const stream = new Writable({
+      write(potongan, _enc, selesai) {
+        log.push(potongan.toString());
+        selesai();
+      },
+    });
+    return { log, logger: { ...OPSI_LOGGER, stream } };
+  };
+
+  it("tanpa cookie 401 dan tanpa Origin atau Origin asing 403; nama dan broker tidak berubah", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    const spy = vi.spyOn(app.mqtt, "kirimNamaDiganti");
+    expect((await ganti(null, "Bagus")).statusCode).toBe(401);
+    expect((await ganti(cookie, "Bagus", "hp000001", null)).statusCode).toBe(403);
+    expect((await ganti(cookie, "Bagus", "hp000001", "https://situs-jahat.example")).statusCode).toBe(403);
+    expect(nama(repo, "hp000001")).toBe("Rina");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("200: nama diganti di DB, jawaban {device_id, nickname}, broker diberi tahu sekali", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    const spy = vi.spyOn(app.mqtt, "kirimNamaDiganti");
+    const res = await ganti(cookie, "Bagus");
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ device_id: "hp000001", nickname: "Bagus" });
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(nama(repo, "hp000001")).toBe("Bagus");
+    expect(nama(repo, "hp000002")).toBe("Budi");
+    expect(spy.mock.calls).toEqual([["sesi0001", "hp000001", "Bagus"]]);
+  });
+
+  it("nama lama bebas dipakai HP lain setelah diganti", async () => {
+    const { cookie } = await siapkanGanti();
+    expect((await ganti(cookie, "Bagus", "hp000001")).statusCode).toBe(200);
+    expect((await ganti(cookie, "Rina", "hp000002")).statusCode).toBe(200);
+  });
+
+  it("ganti ke nama yang tampak sama dengan namanya sendiri boleh (Rina -> rina)", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    const res = await ganti(cookie, "rina");
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ device_id: "hp000001", nickname: "rina" });
+    expect(nama(repo, "hp000001")).toBe("rina");
+  });
+
+  it("ganti ke nama yang persis sama dengan namanya sendiri juga 200", async () => {
+    const { cookie } = await siapkanGanti();
+    expect((await ganti(cookie, "Rina")).statusCode).toBe(200);
+  });
+
+  it("nama dipakai HP aktif lain: 409 nama_dipakai tanpa akhiran otomatis, nama tidak berubah, broker tidak dipanggil", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    const spy = vi.spyOn(app.mqtt, "kirimNamaDiganti");
+    for (const n of ["Budi", "budi", "BUDI", "Bu-di", "Búdi"]) {
+      const res = await ganti(cookie, n);
+      expect(res.statusCode, n).toBe(409);
+      expect(res.json(), n).toEqual({ error: "nama_dipakai" });
+    }
+    expect(nama(repo, "hp000001")).toBe("Rina");
+    expect(repo.namaDiSesi("sesi0001").sort()).toEqual(["Budi", "Rina", "Sim"]);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("nama milik perangkat virtual juga dianggap dipakai: 409", async () => {
+    const { cookie } = await siapkanGanti();
+    expect((await ganti(cookie, "Sim")).statusCode).toBe(409);
+  });
+
+  it("nama yang dipakai HP yang SUDAH dikeluarkan boleh dipakai", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    repo.cabutPerangkat("hp000002", AWAL - 1);
+    const res = await ganti(cookie, "Budi");
+    expect(res.statusCode).toBe(200);
+    expect(nama(repo, "hp000001")).toBe("Budi");
+  });
+
+  it("nama yang sama di sesi lain tidak menghalangi", async () => {
+    const { cookie } = await siapkanGanti();
+    expect((await ganti(cookie, "Lama")).statusCode).toBe(200);
+  });
+
+  it("nama lebar penuh dinormalkan NFKC di jawaban dan di DB", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    const ok = await ganti(cookie, "Ｂａｇｕｓ");
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ device_id: "hp000001", nickname: "Bagus" });
+    expect(nama(repo, "hp000001")).toBe("Bagus");
+  });
+
+  it("nama lebar penuh yang setelah NFKC sama dengan nama HP lain ditolak 409", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    expect((await ganti(cookie, "Ｂｕｄｉ")).statusCode).toBe(409);
+    expect(nama(repo, "hp000001")).toBe("Rina");
+  });
+
+  it("nama kasar: 400 nama_tidak_pantas, nama tidak berubah", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    const spy = vi.spyOn(app.mqtt, "kirimNamaDiganti");
+    const res = await ganti(cookie, "Anjing");
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: "nama_tidak_pantas" });
+    expect(nama(repo, "hp000001")).toBe("Rina");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  describe("body tidak valid: 400 permintaan_tidak_valid", () => {
+    it.each([
+      ["nama terlalu pendek", { nickname: "A" }],
+      ["nama terlalu panjang", { nickname: "a".repeat(21) }],
+      ["karakter terlarang", { nickname: "Bu<di>" }],
+      ["nickname bukan teks", { nickname: 123 }],
+      ["field hilang", {}],
+      ["field tambahan", { nickname: "Bagus", extra: 1 }],
+    ])("%s", async (_n, payload) => {
+      const { repo, cookie } = await siapkanGanti();
+      const res = await minta(cookie, "PATCH", URL(), { payload });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ error: "permintaan_tidak_valid" });
+      expect(nama(repo, "hp000001")).toBe("Rina");
+    });
+
+    it("tanpa body sama sekali juga 400", async () => {
+      const { cookie } = await siapkanGanti();
+      expect((await minta(cookie, "PATCH", URL())).statusCode).toBe(400);
+    });
+  });
+
+  it("ID di path tidak sah: 400 id_tidak_valid", async () => {
+    const { cookie } = await siapkanGanti();
+    for (const id of ["AB", "x".repeat(17), "hp-1"]) {
+      const res = await ganti(cookie, "Bagus", id);
+      expect(res.statusCode, id).toBe(400);
+      expect(res.json(), id).toEqual({ error: "id_tidak_valid" });
+    }
+  });
+
+  it("perangkat tidak ada dan perangkat virtual dijawab 404 perangkat_tidak_ditemukan yang sama", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    const spy = vi.spyOn(app.mqtt, "kirimNamaDiganti");
+    const badan: string[] = [];
+    for (const id of ["tidakada1", "virt0001"]) {
+      const res = await ganti(cookie, "Bagus", id);
+      expect(res.statusCode, id).toBe(404);
+      expect(res.json(), id).toEqual({ error: "perangkat_tidak_ditemukan" });
+      badan.push(res.body);
+    }
+    expect(new Set(badan).size).toBe(1);
+    expect(nama(repo, "virt0001")).toBe("Sim");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("sesi sudah selesai: 409 sesi_sudah_selesai, nama tidak berubah", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    const spy = vi.spyOn(app.mqtt, "kirimNamaDiganti");
+    repo.akhiriSesi("sesi0001", AWAL + 1);
+    const res = await ganti(cookie, "Bagus");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "sesi_sudah_selesai" });
+    expect(nama(repo, "hp000001")).toBe("Rina");
+    expect(spy).not.toHaveBeenCalled();
+    // HP di sesi yang sudah lama selesai juga sama
+    expect((await ganti(cookie, "Bagus", "lain0001")).json()).toEqual({ error: "sesi_sudah_selesai" });
+  });
+
+  it("HP yang sudah dikeluarkan: 409 sudah_dikeluarkan, nama tidak berubah", async () => {
+    const { repo, cookie } = await siapkanGanti();
+    const spy = vi.spyOn(app.mqtt, "kirimNamaDiganti");
+    repo.cabutPerangkat("hp000001", AWAL - 1);
+    const res = await ganti(cookie, "Bagus");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "sudah_dikeluarkan" });
+    expect(nama(repo, "hp000001")).toBe("Rina");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("HP dicabut di antara cek dan tulis (balapan): gantiNama false dijawab 409 sudah_dikeluarkan", async () => {
+    const { cookie } = await siapkanGanti({ ubahRepo: (r) => ({ ...r, gantiNama: () => false }) });
+    const spy = vi.spyOn(app.mqtt, "kirimNamaDiganti");
+    const res = await ganti(cookie, "Bagus");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "sudah_dikeluarkan" });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("indeks UNIQUE kerangka di DB tetap menjaga bila cek awal terlewat: 409 nama_dipakai", async () => {
+    const { repo, cookie } = await siapkanGanti({ ubahRepo: (r) => ({ ...r, kerangkaDipakaiSelain: () => false }) });
+    const spy = vi.spyOn(app.mqtt, "kirimNamaDiganti");
+    const res = await ganti(cookie, "Budi");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "nama_dipakai" });
+    expect(nama(repo, "hp000001")).toBe("Rina");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("galat database lain tidak disamarkan jadi 409 (jawaban 500)", async () => {
+    const { cookie } = await siapkanGanti({
+      ubahRepo: (r) => ({
+        ...r,
+        gantiNama: () => {
+          throw new Error("disk penuh (tiruan)");
+        },
+      }),
+    });
+    expect((await ganti(cookie, "Bagus")).statusCode).toBe(500);
+  });
+
+  it("review 3.8d Rendah 1: galat UNIQUE dari indeks lain (bukan nama_kerangka) tetap 500", async () => {
+    const { cookie } = await siapkanGanti({
+      ubahRepo: (r) => ({
+        ...r,
+        gantiNama: () => {
+          throw Object.assign(new Error("UNIQUE constraint failed: perangkat.token_hash"), {
+            code: "SQLITE_CONSTRAINT_UNIQUE",
+          });
+        },
+      }),
+    });
+    expect((await ganti(cookie, "Bagus")).statusCode).toBe(500);
+  });
+
+  describe("urutan pemeriksaan", () => {
+    it("ID path tidak sah didahulukan dari body tidak valid", async () => {
+      const { cookie } = await siapkanGanti();
+      expect((await ganti(cookie, 123, "AB")).json()).toEqual({ error: "id_tidak_valid" });
+    });
+
+    it("body tidak valid didahulukan dari perangkat tidak ada (400, bukan 404)", async () => {
+      const { cookie } = await siapkanGanti();
+      expect((await ganti(cookie, "A", "tidakada1")).statusCode).toBe(400);
+    });
+
+    it("perangkat virtual didahulukan dari sesi selesai (404, bukan 409)", async () => {
+      const { repo, cookie } = await siapkanGanti();
+      repo.akhiriSesi("sesi0001", AWAL + 1);
+      expect((await ganti(cookie, "Bagus", "virt0001")).statusCode).toBe(404);
+    });
+
+    it("sesi selesai didahulukan dari sudah dikeluarkan", async () => {
+      const { repo, cookie } = await siapkanGanti();
+      repo.cabutPerangkat("hp000001", AWAL - 1);
+      repo.akhiriSesi("sesi0001", AWAL + 1);
+      expect((await ganti(cookie, "Bagus")).json()).toEqual({ error: "sesi_sudah_selesai" });
+    });
+
+    it("sudah dikeluarkan didahulukan dari nama kasar", async () => {
+      const { repo, cookie } = await siapkanGanti();
+      repo.cabutPerangkat("hp000001", AWAL - 1);
+      expect((await ganti(cookie, "Anjing")).json()).toEqual({ error: "sudah_dikeluarkan" });
+    });
+
+    it("nama kasar didahulukan dari nama dipakai", async () => {
+      const { repo, cookie } = await siapkanGanti();
+      repo.tambahPerangkat(hpBaru("hp000003", "Anjing"));
+      expect((await ganti(cookie, "Anjing")).json()).toMatchObject({ error: "nama_tidak_pantas" });
+    });
+  });
+
+  describe("galat MQTT", () => {
+    it("galat kirimNamaDiganti dicatat ke log dan jawaban tetap 200; nama sudah berubah", async () => {
+      const { log, logger } = penampung();
+      const { repo, cookie } = await siapkanGanti({ logger });
+      vi.spyOn(app.mqtt, "kirimNamaDiganti").mockImplementation(() => {
+        throw new Error("mqtt rusak (tiruan)");
+      });
+      const res = await ganti(cookie, "Bagus");
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ device_id: "hp000001", nickname: "Bagus" });
+      expect(nama(repo, "hp000001")).toBe("Bagus");
+      const baris = log.join("").split("\n").filter((l) => l.includes("kirim nama_diganti gagal"));
+      expect(baris).toHaveLength(1);
+      expect(baris[0]).toContain("mqtt rusak (tiruan)");
+    });
+  });
+
+  describe("tanpa peristiwa (K13)", () => {
+    it("ganti nama berhasil maupun ditolak tidak menambah baris peristiwa", async () => {
+      const { repo, cookie } = await siapkanGanti();
+      const sebelum = repo.peristiwaTerbaru("sesi0001", 100).length;
+      expect((await ganti(cookie, "Bagus")).statusCode).toBe(200);
+      expect((await ganti(cookie, "Budi", "hp000001")).statusCode).toBe(409);
+      expect((await ganti(cookie, "Anjing")).statusCode).toBe(400);
+      expect(repo.peristiwaTerbaru("sesi0001", 100)).toHaveLength(sebelum);
+      expect(repo.peristiwaTerbaru("sesi0002", 100)).toHaveLength(0);
+    });
+  });
+
+  describe("jawaban galat tidak menggemakan nickname (B2)", () => {
+    it("400, 409, dan 404 tidak memuat teks yang dikirim", async () => {
+      const { repo, cookie } = await siapkanGanti();
+      const spidol = "QzXjMarkerUnik";
+      repo.tambahPerangkat(hpBaru("hp000003", spidol));
+      const kiriman: [string, string][] = [
+        [`${spidol}<>`, "hp000001"], // 400 skema
+        [spidol, "hp000001"], // 409 nama_dipakai oleh HP lain
+        [spidol, "tidakada1"], // 404
+      ];
+      for (const [n, id] of kiriman) {
+        const res = await ganti(cookie, n, id);
+        expect(res.statusCode).toBeGreaterThanOrEqual(400);
+        expect(res.body, n).not.toContain(spidol);
+      }
     });
   });
 });

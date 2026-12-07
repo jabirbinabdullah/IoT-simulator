@@ -5,6 +5,8 @@ import {
   skemaJoinJawaban,
   skemaBuatSesi,
   skemaJoinPermintaan,
+  skemaGantiNama,
+  skemaGantiNamaJawaban,
   skemaKeluarkanMassal,
   skemaKeluarkanMassalJawaban,
   MAKS_KELUARKAN_MASSAL,
@@ -665,5 +667,49 @@ describe("skema keluarkan massal (3.8d)", () => {
     expect(ok({ removed: 1.5, skipped: 0 })).toBe(false);
     expect(ok({ removed: 1 })).toBe(false);
     expect(ok({ removed: 1, skipped: 0, x: 1 })).toBe(false);
+  });
+});
+
+describe("skema ganti nama (3.8d, K12)", () => {
+  const lolos = (x: unknown) => skemaGantiNama.safeParse(x).success;
+
+  it("menerima nama panggilan yang sah", () => {
+    expect(lolos({ nickname: "Budi" })).toBe(true);
+    expect(lolos({ nickname: "Ab" })).toBe(true);
+    expect(lolos({ nickname: "a".repeat(20) })).toBe(true);
+  });
+
+  it("menolak nama terlalu pendek, terlalu panjang, kosong, atau hanya angka", () => {
+    for (const n of ["A", "", "   ", "a".repeat(21), "a".repeat(5000), "12345678"]) {
+      expect(lolos({ nickname: n }), String(n).slice(0, 10)).toBe(false);
+    }
+  });
+
+  it("menolak nama dengan karakter kendali atau tersembunyi", () => {
+    for (const n of ["Bu\ndi", "Bu\u0000di", "Bu‮di", "Bu​di"]) {
+      expect(lolos({ nickname: n }), JSON.stringify(n)).toBe(false);
+    }
+  });
+
+  it("menolak nickname bukan teks, field hilang, field tambahan, atau bukan objek", () => {
+    expect(lolos({ nickname: 123 })).toBe(false);
+    expect(lolos({ nickname: null })).toBe(false);
+    expect(lolos({})).toBe(false);
+    expect(lolos({ nickname: "Budi", extra: 1 })).toBe(false);
+    for (const x of [null, undefined, "Budi", 1, []]) expect(lolos(x)).toBe(false);
+  });
+
+  it("menormalkan NFKC: lebar penuh menjadi biasa", () => {
+    const h = skemaGantiNama.safeParse({ nickname: "Ｂｕｄｉ" });
+    expect(h.success && h.data.nickname).toBe("Budi");
+  });
+
+  it("jawaban: device_id sah dan nickname sah, tanpa field lain", () => {
+    const ok = (x: unknown) => skemaGantiNamaJawaban.safeParse(x).success;
+    expect(ok({ device_id: "perang01", nickname: "Budi" })).toBe(true);
+    expect(ok({ device_id: "PERANG01", nickname: "Budi" })).toBe(false);
+    expect(ok({ device_id: "perang01" })).toBe(false);
+    expect(ok({ device_id: "perang01", nickname: "B" })).toBe(false);
+    expect(ok({ device_id: "perang01", nickname: "Budi", x: 1 })).toBe(false);
   });
 });

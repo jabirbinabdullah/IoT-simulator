@@ -150,6 +150,16 @@ export const skemaKeluarkanMassal = z.strictObject({
   device_ids: z.array(idEntitas).min(1).max(MAKS_KELUARKAN_MASSAL),
 });
 
+// ---------------------------------------------------------------------------
+// PATCH /api/dosen/perangkat/{id} (tugas 3.8d, K12)
+// ---------------------------------------------------------------------------
+
+/** Ganti nama panggilan yang tidak pantas. Aturan nama sama dengan join (skema namaPanggilan). */
+export const skemaGantiNama = z.strictObject({ nickname: namaPanggilan });
+
+/** Jawaban 200: nama yang dipakai (sudah dinormalisasi NFKC). */
+export const skemaGantiNamaJawaban = z.strictObject({ device_id: idEntitas, nickname: namaPanggilan });
+
 /** `removed` = baru dicabut sekarang; `skipped` = sudah dikeluarkan sebelumnya. */
 export const skemaKeluarkanMassalJawaban = z.strictObject({
   removed: z.int().min(0),
@@ -212,5 +222,7 @@ export type TantanganPermintaan = z.infer<typeof skemaTantanganPermintaan>;
 export type PerintahDosen = z.infer<typeof skemaPerintahDosen>;
 export type PerintahJawaban = z.infer<typeof skemaPerintahJawaban>;
 export type KeluarkanMassal = z.infer<typeof skemaKeluarkanMassal>;
+export type GantiNama = z.infer<typeof skemaGantiNama>;
+export type GantiNamaJawaban = z.infer<typeof skemaGantiNamaJawaban>;
 export type KeluarkanMassalJawaban = z.infer<typeof skemaKeluarkanMassalJawaban>;
 export type Platform = z.infer<typeof platform>;

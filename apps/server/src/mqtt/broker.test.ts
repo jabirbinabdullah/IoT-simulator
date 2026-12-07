@@ -2946,3 +2946,137 @@ describe("broker: keluarkan massal ujung-ke-ujung (3.8d)", () => {
     expect(mesin).toHaveBeenCalledWith(SESI, A);
   });
 });
+
+describe("broker: ganti nama ujung-ke-ujung (3.8d, K12)", () => {
+  async function dosenPatch(env: Lingkungan) {
+    const res = await env.app.inject({
+      method: "POST",
+      url: "/api/dosen/login",
+      remoteAddress: "127.0.0.1",
+      headers: { origin: ORIGIN },
+      payload: { password: SANDI },
+    });
+    const cookie = `dosen=${res.cookies.find((x) => x.name === "dosen")!.value}`;
+    return (id: string, nickname: unknown) =>
+      env.app.inject({
+        method: "PATCH",
+        url: `/api/dosen/perangkat/${id}`,
+        headers: { cookie, origin: ORIGIN },
+        payload: { nickname } as object,
+      });
+  }
+  const hpSiap = async (env: Lingkungan, id: string) => {
+    const k = await sambungSah(env, id);
+    expect(await langganan(k, topikPerintah(id))).toBe(1);
+    return k;
+  };
+  const perintahNama = (k: Klien, id: string) =>
+    k.pesan
+      .filter((p) => p.topic === topikPerintah(id))
+      .map((p) => JSON.parse(p.isi) as Record<string, unknown>)
+      .filter((p) => p.type === "nama_diganti");
+  const statistikDi = (k: Klien) =>
+    k.pesan.filter((p) => p.topic === topikSesi(SESI, "statistik")).map((p) => skemaStatistik.parse(JSON.parse(p.isi)));
+
+  it("HP menerima nama_diganti yang lolos skemaPerintah dengan nickname baru; HP lain tidak menerima", async () => {
+    const env = await siapkan();
+    const patch = await dosenPatch(env);
+    const a = await hpSiap(env, A);
+    const b = await hpSiap(env, B);
+    const res = await patch(A, "Bagus");
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ device_id: A, nickname: "Bagus" });
+    await vi_waitFor(() => perintahNama(a, A).length === 1);
+    const pesan = perintahNama(a, A)[0];
+    expect(skemaPerintah.safeParse(pesan).success).toBe(true);
+    expect(pesan).toMatchObject({ v: 1, type: "nama_diganti", nickname: "Bagus" });
+    await tunggu(150);
+    expect(b.pesan).toHaveLength(0);
+    expect(a.pesan).toHaveLength(1);
+  });
+
+  it("nama yang dinormalkan NFKC itulah yang dikirim ke HP", async () => {
+    const env = await siapkan();
+    const patch = await dosenPatch(env);
+    const a = await hpSiap(env, A);
+    expect((await patch(A, "Ｂａｇｕｓ")).statusCode).toBe(200);
+    await vi_waitFor(() => perintahNama(a, A).length === 1);
+    expect(perintahNama(a, A)[0]).toMatchObject({ nickname: "Bagus" });
+  });
+
+  it("permintaan ditolak (nama dipakai atau kasar) tidak mengirim perintah apa pun", async () => {
+    const env = await siapkan();
+    const patch = await dosenPatch(env);
+    const a = await hpSiap(env, A);
+    expect((await patch(A, "Hp1")).statusCode).toBe(409);
+    expect((await patch(A, "Anjing")).statusCode).toBe(400);
+    await tunggu(150);
+    expect(a.pesan).toHaveLength(0);
+  });
+
+  it("HP yang sedang offline: ganti nama tetap 200 (perintah hanya tidak terkirim), DB berubah", async () => {
+    const env = await siapkan();
+    const patch = await dosenPatch(env);
+    const res = await patch(A, "Bagus");
+    expect(res.statusCode).toBe(200);
+    expect(env.repo.ambilPerangkat(A)!.nama_panggilan).toBe("Bagus");
+  });
+
+  it("monitor yang berlangganan kelas/{sesi}/# tidak menerima nama_diganti", async () => {
+    const env = await siapkan();
+    const patch = await dosenPatch(env);
+    const a = await hpSiap(env, A);
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    expect(await langganan(mon, `kelas/${SESI}/#`, 0)).toBe(0);
+    expect((await patch(A, "Bagus")).statusCode).toBe(200);
+    await vi_waitFor(() => perintahNama(a, A).length === 1);
+    // penanda sesudah perintah: bila perintah salah diteruskan, ia sudah sampai lebih dulu
+    env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, type: "uji" }, 0);
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikSesi(SESI, "siaran") && p.isi.includes('"uji"')));
+    expect(mon.pesan.filter((p) => p.topic.endsWith("/perintah"))).toHaveLength(0);
+    expect(mon.pesan.some((p) => p.isi.includes("Bagus") && p.topic.endsWith("/perintah"))).toBe(false);
+  });
+
+  it("authorizeForward: nama_diganti hanya diteruskan ke HP pemiliknya, ditahan untuk monitor dan HP lain", async () => {
+    const env = await siapkan();
+    await hpSiap(env, A);
+    await hpSiap(env, B);
+    const t = await tokenMonitor(env);
+    await sambungSah(env, t.monitor_id, { password: t.token });
+    const aedes = env.app.mqtt.aedes;
+    const klien = (aedes as unknown as { clients: unknown }).clients as Record<string, Parameters<NonNullable<typeof aedes.authorizeForward>>[0]>;
+    const paket = JSON.stringify({ v: 1, id: "c7f2k9", ts: AWAL, type: "nama_diganti", nickname: "Bagus" });
+    const p = { cmd: "publish", topic: topikPerintah(A), payload: Buffer.from(paket), qos: 1, retain: false, dup: false } as Parameters<
+      NonNullable<typeof aedes.authorizeForward>
+    >[1];
+    const teruskan = aedes.authorizeForward!.bind(aedes);
+    expect(teruskan(klien[A]!, p)).not.toBeNull();
+    expect(teruskan(klien[B]!, p)).toBeNull();
+    expect(teruskan(klien[t.monitor_id]!, p)).toBeNull();
+  });
+
+  it("leaderboard memakai nama baru setelah tick berikutnya dan nama lama hilang", async () => {
+    const env = await siapkan();
+    const patch = await dosenPatch(env);
+    const a = await hpSiap(env, A);
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    await langganan(mon, `kelas/${SESI}/#`, 0);
+    a.c.publish(topikTelemetri(A), telemetriSah(0, { ts: env.jam.t, activity: "jalan", steps: 5 }), { qos: 0 });
+    await vi_waitFor(() => (env.app.mqtt.ingest.ambilKeadaan(A)?.langkahTotal ?? 0) >= 5);
+
+    env.app.mqtt.agregator.tick();
+    await vi_waitFor(() => statistikDi(mon).length >= 1);
+    expect(statistikDi(mon).at(-1)!.leaderboard.map((e) => e.nickname)).toEqual(["Hp0"]);
+
+    expect((await patch(A, "Bagus")).statusCode).toBe(200);
+    const sebelum = statistikDi(mon).length;
+    env.app.mqtt.agregator.tick();
+    await vi_waitFor(() => statistikDi(mon).length > sebelum);
+    const papan = statistikDi(mon).at(-1)!.leaderboard;
+    expect(papan.map((e) => e.nickname)).toEqual(["Bagus"]);
+    expect(papan[0]).toMatchObject({ value: 5, rank: 1 });
+    expect(JSON.stringify(papan)).not.toContain("Hp0");
+  });
+});

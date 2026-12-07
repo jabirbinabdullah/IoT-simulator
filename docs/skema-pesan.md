@@ -100,6 +100,7 @@ pesan itu sendiri bila HP hilang tanpa pamit (konsep MQTT yang penting untuk dia
 | `pesan` | `text`: ≤ 120 karakter | kartu pesan dari dosen |
 | `tantangan_selesai` | `challenge_id`, `rank`: int \| null | getar pola "menang" + layar hijau + peringkat |
 | `dikeluarkan` | — | token dihapus, kembali ke layar gabung |
+| `nama_diganti` | `nickname`: aturan sama dengan nama panggilan saat join | nama di layar HP diganti (dosen mengganti nama tidak pantas, 3.8d) |
 
 ## 4. Siaran — `kelas/{sesi}/siaran` (server → semua, QoS 1)
 
@@ -222,6 +223,17 @@ di-restart atau sesi berakhir), berlaku 8 jam, maks 5 per sesi. Galat: `409 tida
 **`POST /api/dosen/perangkat/{id}/keluarkan`** → tanpa body. `204`: token dicabut, HP menerima
 perintah `dikeluarkan`, lalu koneksinya diputus. Galat: `400 id_tidak_valid`,
 `404 perangkat_tidak_ditemukan`, `409 sudah_dikeluarkan`. *(Tugas 3.5.)*
+
+**`PATCH /api/dosen/perangkat/{id}`**
+```json
+{ "nickname": "Bintang" }
+```
+`200 {"device_id": "a8k2m9x0q1", "nickname": "Bintang"}`, lalu HP itu menerima perintah
+`nama_diganti`. Aturan nama sama dengan join, tetapi **tanpa akhiran otomatis**. Nama yang tampak
+sama dengan nama HP itu sendiri (mis. "Rina" → "rina") boleh. Galat: `400 id_tidak_valid`,
+`400 permintaan_tidak_valid`, `400 nama_tidak_pantas`, `404 perangkat_tidak_ditemukan` (juga
+perangkat virtual), `409 sesi_sudah_selesai`, `409 sudah_dikeluarkan`, `409 nama_dipakai`. Tidak
+dicatat sebagai peristiwa (K13). *(Tugas 3.8d, K12.)*
 
 **`POST /api/dosen/sesi/{id}/keluarkan-massal`**
 ```json

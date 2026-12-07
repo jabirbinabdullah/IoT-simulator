@@ -255,7 +255,7 @@ sehingga tidak mungkin berisi wildcard `+`/`#` atau `/`.
 |---|---|---|---|---|
 | `kelas/{sesi}/perangkat/{id}/telemetri` | HP → server | 0 | tidak | ringkasan jendela 2 dtk |
 | `kelas/{sesi}/perangkat/{id}/status` | HP → server | 1 | tidak | online/offline (juga dipakai sebagai LWT) |
-| `kelas/{sesi}/perangkat/{id}/perintah` | server → HP | 1 | tidak | getar, warna, pesan, hasil tantangan |
+| `kelas/{sesi}/perangkat/{id}/perintah` | server → HP | 1 | tidak | getar, warna, pesan, hasil tantangan, dikeluarkan, nama_diganti |
 | `kelas/{sesi}/siaran` | server → semua | 1 | tidak | tantangan mulai/selesai, pengumuman, sesi berakhir |
 | `kelas/{sesi}/statistik` | server → semua | 0 | **ya** | ringkasan kelas tiap 1 dtk |
 | `kelas/{sesi}/metrik` | server → monitor | 0 | **ya** | angka per lapisan untuk visualisasi |
@@ -657,7 +657,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke `semua` atau satu HP → `200 {sent}`; `404 perangkat_tidak_ditemukan`, `409 sudah_dikeluarkan`, `409 sesi_sudah_selesai`, `429` (1/dtk per tujuan, 30/menit per sesi) (3.8c) |
 | `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token, kirim perintah `dikeluarkan`, putuskan koneksi (204; 409 bila sudah dikeluarkan) |
 | `POST /api/dosen/sesi/{id}/keluarkan-massal` | dosen | `{device_ids}` 1–100 HP sesi ini → `200 {removed, skipped}`; satu ID asing → `404 perangkat_tidak_ditemukan` (tidak ada yang berubah); `409 sesi_sudah_selesai` (3.8d, K11) |
-| `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan yang tidak pantas |
+| `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan HP asli `{nickname}` → `200 {device_id, nickname}` + perintah `nama_diganti`; `400 nama_tidak_pantas`, `404 perangkat_tidak_ditemukan`, `409 nama_dipakai` / `sudah_dikeluarkan` / `sesi_sudah_selesai` (3.8d, K12) |
 | `GET /api/dosen/sesi/{id}/riwayat` | dosen | data agregat untuk grafik |
 | `GET /api/dosen/sesi/{id}/ekspor.csv` | dosen | jendela aktivitas (tanpa nama, ID diacak) untuk analisis di kelas |
 | `POST /api/dosen/monitor-token` | dosen | token MQTT hanya-baca untuk proyektor (sesi aktif; di memori, 8 jam, maks 5 per sesi) |
