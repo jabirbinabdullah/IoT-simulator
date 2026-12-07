@@ -45,6 +45,7 @@ import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
 import { PATH_MQTT, type LayananMqtt } from "../mqtt/broker.js";
 import type { StatusJoin } from "../status-join.js";
 import { melanggarNamaUnik, parse, tolakTerlaluSering } from "./bantu.js";
+import { aliranDiawasi, buatLabel, potonganCsv, TUNGGU_EKSPOR_S } from "./ekspor.js";
 import { CacheRiwayat, hitungRentang, susunRiwayat } from "./riwayat.js";
 
 export const NAMA_COOKIE = "dosen";
@@ -224,6 +225,8 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
   const izinOrigin = originDiizinkan(opsi.urlPublik, opsi.port);
   // 3.9c opsi A: kotak riwayat yang stabil disimpan; dilupakan saat HP dikeluarkan / sesi dihapus.
   const cacheRiwayat = new CacheRiwayat();
+  // 3.9d Q5: paling banyak satu ekspor CSV berjalan di seluruh server.
+  let eksporBerjalan = false;
 
   const pembersih = setInterval(() => {
     emberIp.bersihkan();
@@ -600,6 +603,49 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
         repo.tantanganSesi(sesi.id),
       );
       return balas.status(200).send(jawaban);
+    });
+
+    // --- ekspor CSV (tugas 3.9d, P6–P8 + Q1–Q5) ---
+    // Hanya baca, hanya dosen. Sesi aktif dan selesai sama-sama boleh. Kunci dilepas saat aliran
+    // ditutup: selesai, klien memutus unduhan, atau galat.
+    dosen.get("/sesi/:id/ekspor.csv", async (req, balas) => {
+      const sesi = sesiDariPath(req, balas);
+      if (!sesi) return balas;
+      const headerUnduh = {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="sesi-${sesi.id}.csv"`,
+      };
+      // HEAD: Fastify menguras aliran sampai habis (seluruh query untuk sia-sia, kunci tertahan).
+      // Jawab header saja, tanpa kunci dan tanpa query.
+      if (req.method === "HEAD") return balas.status(200).headers(headerUnduh).send();
+      if (eksporBerjalan) {
+        return balas.status(429).header("Retry-After", String(TUNGGU_EKSPOR_S)).send({ error: "ekspor_berjalan" });
+      }
+      eksporBerjalan = true;
+      let terlepas = false;
+      const lepas = () => {
+        if (terlepas) return;
+        terlepas = true;
+        eksporBerjalan = false;
+      };
+      try {
+        const foto = repo.fotoEkspor(sesi.id);
+        // Pengawas 2 menit: klien yang berhenti membaca tidak menahan kunci selamanya.
+        const aliran = aliranDiawasi(
+          potonganCsv({
+            repo,
+            sesiId: sesi.id,
+            mulaiSesi: sesi.dibuat_pada,
+            maks: foto.maks,
+            label: buatLabel(foto.perangkat),
+          }),
+        );
+        aliran.once("close", lepas);
+        return balas.status(200).headers(headerUnduh).send(aliran);
+      } catch (galat) {
+        lepas();
+        throw galat;
+      }
     });
 
     // --- perangkat virtual: buat dan hapus (tugas 3.9a) ---
