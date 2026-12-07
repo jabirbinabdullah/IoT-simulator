@@ -259,6 +259,91 @@ describe("broker: koneksi dan autentikasi", () => {
     expect(JSON.parse(peristiwa(env.repo, "tolak_auth")[0]!.detail!)).toEqual({ alasan: "sesi_tidak_aktif" });
   });
 
+  it("perangkat virtual ditolak walaupun token_hash-nya cocok, alasan 'virtual' (3.9a)", async () => {
+    const env = await siapkan();
+    const token = buatToken();
+    tokenPerangkat.virt0001 = token;
+    env.repo.tambahPerangkat({
+      id: "virt0001",
+      sesi_id: SESI,
+      nama_panggilan: "sim-0001",
+      jenis: "virtual",
+      platform: "sim",
+      token_hash: hashToken(token),
+      bergabung_pada: AWAL,
+    });
+    expect((await sambung(env, { clientId: "virt0001" })).berhasil).toBe(false);
+    const ev = peristiwa(env.repo, "tolak_auth");
+    expect(ev).toHaveLength(1);
+    expect(JSON.parse(ev[0]!.detail!)).toEqual({ alasan: "virtual" });
+    expect(env.app.mqtt.jumlahKlien).toBe(0);
+  });
+
+  it("lupakanVirtual membuang keadaan ingest perangkat virtual (3.9a)", async () => {
+    const env = await siapkan();
+    const spy = vi.spyOn(env.app.mqtt.ingest, "lupakanPerangkat");
+    env.app.mqtt.lupakanVirtual(["virt0001", "virt0002"]);
+    expect(spy.mock.calls.map((c) => c[0])).toEqual(["virt0001", "virt0002"]);
+  });
+
+  describe("perangkat virtual: alasan penolakan (3.9a, QA)", () => {
+    const tambahVirtual = (env: Lingkungan, tokenHash: string) =>
+      env.repo.tambahPerangkat({
+        id: "virt0001",
+        sesi_id: SESI,
+        nama_panggilan: "sim-0001",
+        jenis: "virtual",
+        platform: "sim",
+        token_hash: tokenHash,
+        bergabung_pada: AWAL,
+      });
+
+    it("virtual dengan token SALAH tetap dicatat 'virtual', bukan 'token_salah'", async () => {
+      const env = await siapkan();
+      tambahVirtual(env, hashToken(buatToken()));
+      const k = await sambung(env, { clientId: "virt0001", password: "f".repeat(64) });
+      expect(k.berhasil).toBe(false);
+      const ev = peristiwa(env.repo, "tolak_auth");
+      expect(ev).toHaveLength(1);
+      expect(JSON.parse(ev[0]!.detail!)).toEqual({ alasan: "virtual" });
+      expect(ev[0]!.perangkat_id).toBe("virt0001");
+    });
+
+    it("virtual dengan token_hash bawaan server ('virtual') tidak bisa masuk memakai sandi 'virtual' atau kosong", async () => {
+      const env = await siapkan();
+      tambahVirtual(env, "virtual");
+      expect((await sambung(env, { clientId: "virt0001", password: "virtual" })).berhasil).toBe(false);
+      expect((await sambung(env, { clientId: "virt0001", password: "" })).berhasil).toBe(false);
+      // sandi kosong ditolak lebih awal tanpa jejak; sandi 'virtual' dicatat dengan alasan 'virtual'
+      const ev = peristiwa(env.repo, "tolak_auth");
+      expect(ev).toHaveLength(1);
+      expect(JSON.parse(ev[0]!.detail!)).toEqual({ alasan: "virtual" });
+    });
+
+    it("virtual yang sudah dihapus dicatat 'dicabut' (status dicek lebih dulu)", async () => {
+      const env = await siapkan();
+      tambahVirtual(env, "virtual");
+      env.repo.cabutPerangkat("virt0001", AWAL + 1);
+      await sambung(env, { clientId: "virt0001" });
+      expect(JSON.parse(peristiwa(env.repo, "tolak_auth")[0]!.detail!)).toEqual({ alasan: "dicabut" });
+    });
+
+    it("virtual di sesi yang sudah selesai dicatat 'sesi_tidak_aktif'", async () => {
+      const env = await siapkan();
+      tambahVirtual(env, "virtual");
+      env.repo.akhiriSesi(SESI, AWAL + 5);
+      await sambung(env, { clientId: "virt0001" });
+      expect(JSON.parse(peristiwa(env.repo, "tolak_auth")[0]!.detail!)).toEqual({ alasan: "sesi_tidak_aktif" });
+    });
+
+    it("HP biasa tetap bisa tersambung ketika ada perangkat virtual di sesi yang sama", async () => {
+      const env = await siapkan();
+      tambahVirtual(env, "virtual");
+      await sambungSah(env, A);
+      expect(peristiwa(env.repo, "tolak_auth")).toHaveLength(0);
+    });
+  });
+
   it("username tak dikenal ditolak dan tidak ada peristiwa", async () => {
     const env = await siapkan();
     const k = await sambung(env, { clientId: "tidakada1", password: "a".repeat(64) });

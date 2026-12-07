@@ -16,7 +16,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   idEntitas,
+  MAKS_VIRTUAL_AKTIF,
   skemaBuatSesi,
+  skemaBuatVirtual,
+  type BuatVirtualJawaban,
+  type HapusVirtualJawaban,
   skemaGantiNama,
   skemaKeluarkanMassal,
   skemaKunciJoin,
@@ -147,6 +151,13 @@ export const BATAS_TANTANGAN_SESI = { kapasitas: 1, isiPerDetik: 0.5 };
 export const BATAS_PERINTAH_TUJUAN = { kapasitas: 1, isiPerDetik: 1 };
 /** Perintah dosen (K10, B5): 30 per menit per sesi. */
 export const BATAS_PERINTAH_SESI = { kapasitas: 30, isiPerDetik: 30 / 60 };
+/** Baris perangkat virtual per sesi, termasuk yang sudah dihapus (tugas 3.9a). */
+export const MAKS_BARIS_VIRTUAL = 3000;
+/**
+ * token_hash perangkat virtual: sengaja BUKAN hash SHA-256 (64 hex), jadi cocokToken selalu
+ * gagal. Lapis pertama tetap penolakan jenis 'virtual' di autentikasi broker.
+ */
+export const TOKEN_HASH_VIRTUAL = "virtual";
 
 const METODE_AMAN = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -160,7 +171,12 @@ export interface OpsiRuteDosen {
   /** broker MQTT: memutus perangkat yang dikeluarkan (tugas 3.5) */
   mqtt: Pick<
     LayananMqtt,
-    "keluarkanPerangkat" | "mulaiTantangan" | "batalTantangan" | "kirimPerintah" | "kirimNamaDiganti"
+    | "keluarkanPerangkat"
+    | "mulaiTantangan"
+    | "batalTantangan"
+    | "kirimPerintah"
+    | "kirimNamaDiganti"
+    | "lupakanVirtual"
   >;
   /** token MQTT hanya-baca untuk proyektor (tugas 3.5) */
   tokenMonitor: DaftarTokenMonitor;
@@ -475,7 +491,14 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       const id = idEntitas.safeParse((req.params as { id?: unknown }).id);
       if (!id.success) return balas.status(400).send({ error: "id_tidak_valid" });
       const perangkat = repo.ambilPerangkat(id.data);
-      if (!perangkat) return balas.status(404).send({ error: "perangkat_tidak_ditemukan" });
+      // 3.9 (keputusan lead P3/P4): aturannya sama dengan keluarkan massal. Perangkat virtual
+      // dijawab sama dengan yang tidak ada (dikelola lewat …/virtual); sesi selesai → 409.
+      if (!perangkat || perangkat.jenis !== "hp") {
+        return balas.status(404).send({ error: "perangkat_tidak_ditemukan" });
+      }
+      if (repo.ambilSesi(perangkat.sesi_id)?.status !== "aktif") {
+        return balas.status(409).send({ error: "sesi_sudah_selesai" });
+      }
       // 3.8d (keputusan lead 9): memakai transaksi yang sama dengan keluarkan massal.
       if (keluarkanDanPutus(req, perangkat.sesi_id, [perangkat.id]) === 0) {
         return balas.status(409).send({ error: "sudah_dikeluarkan" });
@@ -537,6 +560,47 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       }
       const removed = keluarkanDanPutus(req, sesi.id, ids);
       const jawaban: KeluarkanMassalJawaban = { removed, skipped: ids.length - removed };
+      return balas.status(200).send(jawaban);
+    });
+
+    // --- perangkat virtual: buat dan hapus (tugas 3.9a) ---
+    dosen.post("/sesi/:id/virtual", async (req, balas) => {
+      const sesi = sesiDariPath(req, balas);
+      if (!sesi) return balas;
+      const body = parse(skemaBuatVirtual, req.body, balas);
+      if (!body) return balas;
+      if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
+      // Batas aktif (§11) dan batas baris (termasuk yang sudah dihapus), supaya buat-hapus berulang
+      // tidak membuat tabel membengkak. Seluruh permintaan ditolak; tidak ada yang dibuat sebagian.
+      const aktif = repo.hitungPerangkatAktif(sesi.id, "virtual");
+      if (
+        aktif + body.count > MAKS_VIRTUAL_AKTIF ||
+        repo.hitungPerangkat(sesi.id, "virtual") + body.count > MAKS_BARIS_VIRTUAL
+      ) {
+        return balas.status(409).send({ error: "batas_virtual" });
+      }
+      const ids = new Set<string>();
+      while (ids.size < body.count) {
+        const id = buatId();
+        if (!repo.ambilPerangkat(id)) ids.add(id);
+      }
+      repo.tambahVirtual(sesi.id, [...ids], TOKEN_HASH_VIRTUAL, opsi.jam());
+      const jawaban: BuatVirtualJawaban = { created: ids.size, total: aktif + ids.size };
+      return balas.status(201).send(jawaban);
+    });
+
+    dosen.delete("/sesi/:id/virtual", async (req, balas) => {
+      const sesi = sesiDariPath(req, balas);
+      if (!sesi) return balas;
+      if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
+      const ids = repo.hapusVirtual(sesi.id, opsi.jam());
+      try {
+        opsi.mqtt.lupakanVirtual(ids);
+      } catch (galat) {
+        // DB sudah benar (dicabut); keadaan memori yang tersisa tidak lagi dihitung statistik.
+        req.log.error({ err: galat }, "lupakan perangkat virtual gagal");
+      }
+      const jawaban: HapusVirtualJawaban = { removed: ids.length };
       return balas.status(200).send(jawaban);
     });
   };

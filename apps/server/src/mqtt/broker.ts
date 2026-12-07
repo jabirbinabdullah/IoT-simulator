@@ -421,6 +421,14 @@ export class LayananMqtt {
   }
 
   /**
+   * Perangkat virtual dihapus dosen (tugas 3.9a; sudah dicabut di DB oleh pemanggil): keadaannya
+   * di ingest dilupakan. Perangkat virtual tidak punya koneksi MQTT dan tidak ikut tantangan (K8).
+   */
+  lupakanVirtual(ids: readonly string[]): void {
+    for (const id of ids) this.ingest.lupakanPerangkat(id);
+  }
+
+  /**
    * Sesi berakhir atau dihapus: siarkan "sesi_berakhir", hanguskan token monitor sesi itu,
    * lalu putuskan semua klien sesi setelah jeda singkat.
    */
@@ -749,6 +757,9 @@ export class LayananMqtt {
       if (this.opsi.repo.ambilSesi(perangkat.sesi_id)?.status !== "aktif") {
         return this.tolakAuth(ktx, "sesi_tidak_aktif");
       }
+      // 3.9a: perangkat virtual hidup di dalam server dan tidak pernah login lewat MQTT. token_hash
+      // miliknya memang bukan hash sah, tetapi penolakan ini tidak bergantung pada itu.
+      if (perangkat.jenis !== "hp") return this.tolakAuth(ktx, "virtual");
       if (!cocokToken(token, perangkat.token_hash)) return this.tolakAuth(ktx, "token_salah");
       return ktx;
     }

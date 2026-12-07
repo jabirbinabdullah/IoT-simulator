@@ -167,6 +167,27 @@ export const skemaKeluarkanMassalJawaban = z.strictObject({
 });
 
 // ---------------------------------------------------------------------------
+// POST / DELETE /api/dosen/sesi/{id}/virtual (tugas 3.9a)
+// ---------------------------------------------------------------------------
+
+/** Paling banyak 1000 perangkat virtual aktif per sesi (arsitektur.md §11). */
+export const MAKS_VIRTUAL_AKTIF = 1000;
+
+/** Tambah `count` perangkat virtual ke sesi aktif. */
+export const skemaBuatVirtual = z.strictObject({
+  count: z.int().min(1).max(MAKS_VIRTUAL_AKTIF),
+});
+
+/** Jawaban 201: `created` = baru dibuat, `total` = perangkat virtual aktif di sesi itu sekarang. */
+export const skemaBuatVirtualJawaban = z.strictObject({
+  created: z.int().min(1),
+  total: z.int().min(0),
+});
+
+/** Jawaban 200 DELETE: jumlah perangkat virtual yang dihapus (dicabut) sekarang. */
+export const skemaHapusVirtualJawaban = z.strictObject({ removed: z.int().min(0) });
+
+// ---------------------------------------------------------------------------
 // Panel dosen: login dan pengelolaan sesi (tugas 3.3)
 // ---------------------------------------------------------------------------
 
@@ -225,4 +246,7 @@ export type KeluarkanMassal = z.infer<typeof skemaKeluarkanMassal>;
 export type GantiNama = z.infer<typeof skemaGantiNama>;
 export type GantiNamaJawaban = z.infer<typeof skemaGantiNamaJawaban>;
 export type KeluarkanMassalJawaban = z.infer<typeof skemaKeluarkanMassalJawaban>;
+export type BuatVirtual = z.infer<typeof skemaBuatVirtual>;
+export type BuatVirtualJawaban = z.infer<typeof skemaBuatVirtualJawaban>;
+export type HapusVirtualJawaban = z.infer<typeof skemaHapusVirtualJawaban>;
 export type Platform = z.infer<typeof platform>;
