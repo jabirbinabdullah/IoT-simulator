@@ -573,6 +573,15 @@ Keputusan rinci 3.8c perintah (lead, 04-12-2026):
   memakan jatah. Panel dosen (Fase 7) menampilkan `429` dengan menunggu `Retry-After`, tanpa
   mengulang otomatis.
 
+Keputusan review keamanan 3.8c (lead, 07-12-2026, "setuju semua"):
+
+- **R-A:** topik `…/perangkat/{id}/perintah` tidak diteruskan ke monitor/proyektor, walaupun
+  langganannya `kelas/{sesi}/#`; hanya HP pemiliknya yang menerima (gagal tertutup untuk klien
+  tanpa konteks). Pesan dosen ke satu HP jadi tidak terbaca di layar kelas. Siaran tetap diteruskan.
+- **R-B (B6):** teks yang tampil ke kelas (`teksTampil`: pesan dosen, pengumuman, judul sesi) wajib
+  memuat minimal satu huruf/angka/tanda baca/simbol yang terlihat dan tidak boleh diawali tanda
+  kombinasi, jadi teks seperti `͏` tidak tampil sebagai pengumuman kosong.
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.

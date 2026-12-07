@@ -3,6 +3,9 @@ import { WAKTU_MAKS } from "../konstanta.js";
 import { skemaJoinJawaban } from "./rest.js";
 import { skemaStatus } from "./status.js";
 import { namaPanggilan, POLA_TANPA_KARAKTER_TERSEMBUNYI, teksTampil, waktu } from "./umum.js";
+import { skemaPerintah } from "./perintah.js";
+import { skemaBuatSesi, skemaPerintahDosen } from "./rest.js";
+import { skemaSiaran } from "./siaran.js";
 
 const lolos = (x: unknown) => namaPanggilan.safeParse(x).success;
 
@@ -228,5 +231,44 @@ describe("namaPanggilan: daftar putih huruf (review 3.2 T1)", () => {
   it("menolak tanda kali dan bagi di dalam nama", () => {
     expect(ok("Bu×di")).toBe(false);
     expect(ok("Bu÷di")).toBe(false);
+  });
+});
+
+// Review 3.8c R-B (B6): teks wajib memuat karakter terlihat dan tidak boleh diawali tanda aksen.
+describe("teksTampil: karakter terlihat dan awalan aksen (review 3.8c R-B)", () => {
+  const DITOLAK = [
+    ["\u034F", "hanya combining grapheme joiner"],
+    ["\uFE0F", "hanya variation selector"],
+    [" \u034F ", "spasi mengapit karakter tak terlihat"],
+    ["\u0301abc", "diawali aksen"],
+    ["\u034F\u034F\u034F", "tiga karakter tak terlihat"],
+  ] as const;
+  const DITERIMA = [
+    ["Halo kelas", "teks biasa"],
+    ["👍", "satu emoji"],
+    ["!", "tanda baca saja"],
+    ["7", "angka saja"],
+    ["café", "huruf beraksen di tengah"],
+    ["e\u0301", "huruf + aksen gabung"],
+    ["こんにちは", "aksara non-Latin"],
+  ] as const;
+
+  const PESAN = { v: 1, id: "c7f2k9", ts: 1764480000000, type: "pesan" };
+  const PENGUMUMAN = { v: 1, ts: 1764480000000, type: "pengumuman" };
+  const permukaan: Array<[string, (s: string) => boolean]> = [
+    ["teksTampil langsung", (s) => teksTampil(20, "teks").safeParse(s).success],
+    ["skemaPerintah (pesan)", (s) => skemaPerintah.safeParse({ ...PESAN, text: s }).success],
+    ["skemaSiaran (pengumuman)", (s) => skemaSiaran.safeParse({ ...PENGUMUMAN, text: s }).success],
+    ["skemaPerintahDosen (pesan)", (s) => skemaPerintahDosen.safeParse({ to: "semua", type: "pesan", text: s }).success],
+    ["skemaBuatSesi (judul)", (s) => skemaBuatSesi.safeParse({ title: s }).success],
+  ];
+
+  describe.each(permukaan)("%s", (_nama, ok) => {
+    it.each(DITOLAK)("menolak %j (%s)", (s) => expect(ok(s)).toBe(false));
+    it.each(DITERIMA)("menerima %j (%s)", (s) => expect(ok(s)).toBe(true));
+  });
+
+  it("teks beraksen yang diawali huruf tetap boleh walau aksen bertumpuk sampai 3", () => {
+    expect(teksTampil(20, "teks").safeParse("e\u0301\u0302\u0303").success).toBe(true);
   });
 });

@@ -262,11 +262,15 @@ export class LayananMqtt {
       // Pesan perangkat (telemetri/status) hanya diteruskan ke pelanggan (proyektor) bila lolos
       // ingest. Aedes membungkus paket tetapi memakai Buffer payload yang SAMA, jadi WeakSet
       // berdasarkan Buffer itu cukup. Gagal tertutup: yang tidak tercatat tidak diteruskan.
-      authorizeForward: (_client, paket) => {
+      authorizeForward: (client, paket) => {
         const t = uraiTopik(paket.topic);
         if (t && (t.jenis === "telemetri" || t.jenis === "status")) {
           if (!(Buffer.isBuffer(paket.payload) && this.lolosIngest.has(paket.payload))) return null;
         }
+        // Review 3.8c R-A: perintah untuk satu HP (mis. pesan pribadi dosen) tidak diteruskan ke
+        // monitor/proyektor, walaupun langganannya kelas/{sesi}/# cocok. Siaran tetap diteruskan.
+        // Gagal tertutup: klien tanpa konteks juga tidak menerima perintah HP lain.
+        if (t?.jenis === "perintah" && this.konteks.get(client)?.peran !== "perangkat") return null;
         // 3.7a: pesan keluar = satu pesan diteruskan ke satu pelanggan.
         if (t) hitungAman(() => this.penghitung.pesanKeluar(t.sesi));
         return paket;
