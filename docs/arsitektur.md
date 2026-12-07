@@ -431,7 +431,9 @@ flowchart LR
   **R2** baris DB dihitung di luar blok simpan; **R3** sampel hanya dihitung untuk pesan baru dan
   `n` ≤ window_ms/1000 × 200 Hz; **R4** penghitung memakai urutan "terakhir dipakai" dan sesi yang
   sudah selesai tidak tercatat ulang.
-- Belum ada sampai tugasnya: perangkat virtual (3.9). `challenge` dan `rules_fired` diisi sejak 3.8b.
+- Perangkat virtual (3.9b): dihitung di `online.virtual`, `l1.devices`, dan angka lalu lintas L1/L2,
+  tetapi tidak di `activities`, `total_steps`, leaderboard, latensi, dan persen hilang (hanya HP asli).
+  `challenge` dan `rules_fired` diisi sejak 3.8b.
 
 Catatan review keamanan 3.7b (keputusan lead 03-12-2026):
 
@@ -682,7 +684,21 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
 - **3.9b telemetri virtual (T10):** lewat `ingest.terima` + `lolosIngest` + antrean terbit;
   diteruskan ke proyektor; tidak disimpan ke DB kecuali `SIMPAN_VIRTUAL=1`; tanpa peristiwa status
   per perangkat (penolakan `tolak_*` tetap dicatat dengan peredam). Setelah server restart
-  perangkat virtual tetap tercatat tetapi offline.
+  perangkat virtual tetap tercatat tetapi offline. Antarmuka untuk penggerak Fase 4 di
+  `LayananMqtt`: `virtualOnline(sesi, ids)` / `virtualOffline(sesi, ids)` (status DB, tanpa
+  peristiwa) dan `terbitkanVirtual(sesi, id, telemetri)` → `{ok}` atau `{ok: false, alasan}`
+  (`bukan_virtual`, `json`, `ukuran` > 1 KB, `galat` bila DB/ingest gagal, atau alasan ingest);
+  ketiganya tidak pernah melempar, juga saat DB gagal (review 3.9b, temuan 2). Saat sesi berakhir,
+  virtual di-offline-kan dalam satu UPDATE tanpa baris peristiwa (temuan 1). Tiap pesan
+  dicek ke DB: hanya perangkat virtual yang belum dihapus milik sesi aktif itu. Identitas ingest
+  diberi tanda `virtual` oleh server; kait tantangan tidak dipanggil (K8). Payload yang lolos
+  diterbitkan dengan Buffer yang sama yang didaftarkan di `lolosIngest` (lewat antrean terbit, QoS 0).
+  **Syarat penggerak Fase 4 (review 3.9b, temuan 3–5):** panggil `virtualOnline` dulu sebelum
+  `terbitkanVirtual`; selalu di bawah batas K3 dan ember 2 pesan/detik per perangkat (penolakan
+  `tolak_*` diredam per perangkat, jadi 1000 virtual yang salah bisa menulis ±1000 baris/menit);
+  hentikan perangkat yang mendapat `pesan`/`putus`; sebar waktu kirim (jitter), jangan serentak,
+  supaya siaran QoS 1 dosen tidak antre di belakang 1000 telemetri; `virtualOnline` untuk banyak ID
+  sebaiknya dibungkus satu transaksi.
 - **P5 riwayat:** `?bucket_s=` 10/30/60/300 (bawaan 60), paling banyak 1000 kotak (lebih → `400`).
   Per kotak: jumlah jendela per aktivitas, perangkat aktif, langkah, lompatan, pesan, byte
   mentah/terkirim, rata-rata latensi. Hanya HP asli yang belum dikeluarkan, ditambah penanda

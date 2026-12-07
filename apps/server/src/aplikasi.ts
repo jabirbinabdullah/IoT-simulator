@@ -116,6 +116,7 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
     repo: opsi.repo,
     jam,
     tokenMonitor,
+    simpanVirtual: opsi.konfigurasi.simpanVirtual,
     ...(opsi.jedaPutusMs !== undefined ? { jedaPutusMs: opsi.jedaPutusMs } : {}),
     ...(opsi.batasWaktuConnectMs !== undefined ? { batasWaktuConnectMs: opsi.batasWaktuConnectMs } : {}),
     ...(opsi.maksKoneksiMqtt !== undefined ? { maksKoneksi: opsi.maksKoneksiMqtt } : {}),

@@ -54,6 +54,12 @@ function celahBoleh(k: KeadaanPerangkat, kini: number): number {
 export interface IdentitasPerangkat {
   sesiId: string;
   perangkatId: string;
+  /**
+   * Perangkat virtual (tugas 3.9b, T10): jalurnya sama dengan HP (ember, zod, K3, seq), tetapi
+   * tanpa baris peristiwa status per perangkat, tanpa kait tantangan (K8), dan jendelanya hanya
+   * disimpan ke DB bila SIMPAN_VIRTUAL=1. Diisi server (broker), tidak pernah dari isi pesan.
+   */
+  virtual?: true;
 }
 
 export type HasilTerima =
@@ -88,6 +94,8 @@ export interface KeadaanPerangkat {
   latensiTerakhirMs: number | null;
   /** T7 (3.7b): ≤ RIWAYAT_LATENSI latensi terakhir; statistik memakai mediannya per perangkat */
   latensiRiwayat: number[];
+  /** perangkat virtual (3.9b): tandanya diingat supaya jalur tanpa identitas (selesaiSesi) tahu */
+  virtual?: true;
 }
 
 /** Jumlah latensi terakhir yang disimpan per perangkat (T7, 3.7b). */
@@ -107,6 +115,8 @@ export interface OpsiIngest {
   padaGalat?: (galat: unknown, konteks: string) => void;
   /** penghitung metrik lapisan (3.7a); opsional supaya tes lama tetap sederhana */
   penghitung?: Penghitung;
+  /** SIMPAN_VIRTUAL=1: jendela perangkat virtual ikut ditulis ke DB (bawaan false, tugas 3.9b) */
+  simpanVirtual?: boolean;
   /**
    * Tugas 3.8b: dipanggil untuk setiap telemetri sah yang BARU (bukan terlambat), dengan angka
    * SETELAH dipotong K3. Identitas berasal dari koneksi yang lolos autentikasi/ACL, bukan dari
@@ -242,7 +252,9 @@ export class LayananIngest {
     for (const [id, k] of this.keadaan) {
       if (k.sesiId !== sesiId) continue;
       // Sesi selesai: perangkatnya tidak lagi tampak online di DB.
-      if (masihAda) this.ubahStatus({ sesiId, perangkatId: id }, k, "offline");
+      // Virtual (3.9b) dilewati: offlinkanSesi di bawah meng-offline-kan semuanya dalam satu
+      // UPDATE, tanpa baris peristiwa per perangkat (review keamanan 3.9b, temuan 1).
+      if (masihAda && !k.virtual) this.ubahStatus({ sesiId, perangkatId: id }, k, "offline");
       this.keadaan.delete(id);
       this.emberPesan.lupakan(id);
       this.emberKeras.lupakan(id);
@@ -345,7 +357,8 @@ export class LayananIngest {
       k.lompatanTotal += lompatan;
       k.aktivitasTerakhir = t.activity;
       k.telemetriTerakhir = kini;
-      if (this.opsi.padaTelemetri) {
+      // K8 (3.9): perangkat virtual tidak ikut tantangan; kaitnya tidak dipanggil sama sekali.
+      if (this.opsi.padaTelemetri && !p.virtual) {
         try {
           this.opsi.padaTelemetri(p, { langkah, lompatan });
         } catch (galat) {
@@ -366,6 +379,9 @@ export class LayananIngest {
       }
     }
 
+    // 3.9b: jendela virtual (dan terakhir_terlihat-nya) hanya ditulis ke DB bila SIMPAN_VIRTUAL=1,
+    // supaya 1000 perangkat virtual tidak membuat database membengkak (skema-database.md).
+    if (p.virtual && !this.opsi.simpanVirtual) return { ok: true };
     if (this.antrean.length >= MAKS_ANTREAN) {
       this.dibuang++;
     } else {
@@ -446,6 +462,7 @@ export class LayananIngest {
         latensiTerakhirMs: null,
         latensiRiwayat: [],
       };
+      if (p.virtual) k.virtual = true;
       this.keadaan.set(p.perangkatId, k);
     }
     return k;
@@ -457,7 +474,9 @@ export class LayananIngest {
     k.status = status;
     const kini = this.opsi.jam();
     try {
-      if (this.opsi.repo.perbaruiStatusPerangkat(p.perangkatId, status, kini)) {
+      // 3.9b: status virtual tetap ditulis ke DB (online.virtual dihitung dari sana, D1), tetapi
+      // tanpa baris peristiwa per perangkat, supaya log proyektor tidak dibanjiri 1000 baris.
+      if (this.opsi.repo.perbaruiStatusPerangkat(p.perangkatId, status, kini) && !p.virtual && !k.virtual) {
         this.peredamStatus.lapor(p.perangkatId, { sesiId: p.sesiId, perangkatId: p.perangkatId, status });
       }
     } catch (galat) {

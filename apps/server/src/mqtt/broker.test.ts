@@ -50,6 +50,8 @@ async function siapkan(
     agregator?: boolean;
   /** baris log (JSON pino) ditampung ke sini bila diisi */
   tampungLog?: string[];
+    /** SIMPAN_VIRTUAL=1 (tugas 3.9b) */
+    simpanVirtual?: boolean;
   } = {},
 ) {
   const jam = { t: AWAL };
@@ -57,7 +59,11 @@ async function siapkan(
   const repo = buatRepositori(db);
   app = bangunAplikasi({
     repo,
-    konfigurasi: bacaKonfigurasi({ TEACHER_PASSWORD: SANDI, PUBLIC_URL: "https://kelas-uji.trycloudflare.com" }),
+    konfigurasi: bacaKonfigurasi({
+      TEACHER_PASSWORD: SANDI,
+      PUBLIC_URL: "https://kelas-uji.trycloudflare.com",
+      ...(o.simpanVirtual ? { SIMPAN_VIRTUAL: "1" } : {}),
+    }),
     jam: () => jam.t,
     jedaPutusMs: 50,
     ...(o.tampungLog
@@ -3163,5 +3169,396 @@ describe("broker: ganti nama ujung-ke-ujung (3.8d, K12)", () => {
     expect(papan.map((e) => e.nickname)).toEqual(["Bagus"]);
     expect(papan[0]).toMatchObject({ value: 5, rank: 1 });
     expect(JSON.stringify(papan)).not.toContain("Hp0");
+  });
+});
+
+describe("perangkat virtual: jalur telemetri (3.9b, T10)", () => {
+  const V1 = "virt0001";
+  const V2 = "virt0002";
+  const tambahVirtual = (env: Lingkungan) => env.repo.tambahVirtual(SESI, [V1, V2], "virtual", AWAL);
+  const jumlahJendela = (env: Lingkungan) =>
+    (env.db.prepare("SELECT COUNT(*) AS n FROM jendela_aktivitas").get() as { n: number }).n;
+
+  async function monitorSiap(env: Lingkungan) {
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    expect(await langganan(mon, `kelas/${SESI}/#`, 0)).toBe(0);
+    return mon;
+  }
+  /** Penanda siaran: saat penanda sampai, pesan yang diterbitkan sebelumnya pasti sudah sampai juga. */
+  const tandaiSampai = async (env: Lingkungan, mon: Klien) => {
+    env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, type: "uji" }, 0);
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikSesi(SESI, "siaran") && p.isi.includes('"uji"')));
+  };
+
+  it("telemetri sah diteruskan ke monitor apa adanya, dan masuk keadaan ingest", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const mon = await monitorSiap(env);
+    const isi = objekTelemetri(0, { activity: "jalan", steps: 3, mag_std: 1.5, dom_freq_hz: 1.8 });
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, isi)).toEqual({ ok: true });
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikTelemetri(V1)));
+    expect(JSON.parse(mon.pesan.find((p) => p.topic === topikTelemetri(V1))!.isi)).toEqual(isi);
+    const k = env.app.mqtt.ingest.ambilKeadaan(V1)!;
+    expect(k.langkahTotal).toBe(3);
+    expect(k.aktivitasTerakhir).toBe("jalan");
+  });
+
+  it("telemetri yang gagal skema dibuang: tidak diteruskan, dicatat tolak_skema", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const mon = await monitorSiap(env);
+    const h = env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0, { steps: 3, activity: "lompat" }));
+    expect(h.ok).toBe(false);
+    await tandaiSampai(env, mon);
+    expect(mon.pesan.filter((p) => p.topic === topikTelemetri(V1))).toHaveLength(0);
+    expect(peristiwa(env.repo, "tolak_skema")).toHaveLength(1);
+  });
+
+  it("ID yang bukan virtual aktif milik sesi aktif ditolak 'bukan_virtual' tanpa menyentuh ingest", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const spy = vi.spyOn(env.app.mqtt.ingest, "terima");
+    const t = objekTelemetri(0);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, A, t)).toEqual({ ok: false, alasan: "bukan_virtual" });
+    expect(env.app.mqtt.terbitkanVirtual(SESI, "tidakada1", t)).toEqual({ ok: false, alasan: "bukan_virtual" });
+    expect(env.app.mqtt.terbitkanVirtual("sesilain1", V1, t)).toEqual({ ok: false, alasan: "bukan_virtual" });
+    env.repo.hapusVirtual(SESI, AWAL);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, t)).toEqual({ ok: false, alasan: "bukan_virtual" });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("virtual milik sesi lain (sudah selesai) tidak bisa dipakai lewat sesi aktif", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    env.db
+      .prepare("INSERT INTO sesi (id, kode, judul, status, dibuat_pada, selesai_pada) VALUES (?,?,?,'selesai',?,?)")
+      .run("sesilama", "XYZ234", "Lama", AWAL, AWAL + 1);
+    env.repo.tambahVirtual("sesilama", ["virtlama"], "virtual", AWAL);
+    const spy = vi.spyOn(env.app.mqtt.ingest, "terima");
+    expect(env.app.mqtt.terbitkanVirtual(SESI, "virtlama", objekTelemetri(0))).toEqual({ ok: false, alasan: "bukan_virtual" });
+    expect(env.app.mqtt.virtualOnline(SESI, ["virtlama"])).toBe(0);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("sesi berakhir: virtual tidak bisa terbit lagi", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    env.repo.akhiriSesi(SESI, AWAL + 1);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0))).toEqual({ ok: false, alasan: "bukan_virtual" });
+  });
+
+  it("payload > 1 KB atau bukan JSON ditolak sebelum ingest", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const spy = vi.spyOn(env.app.mqtt.ingest, "terima");
+    const besar = { ...objekTelemetri(0), isi: "x".repeat(1100) };
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, besar)).toEqual({ ok: false, alasan: "ukuran" });
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, undefined)).toEqual({ ok: false, alasan: "json" });
+    const siklus: Record<string, unknown> = {};
+    siklus.diri = siklus;
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, siklus)).toEqual({ ok: false, alasan: "json" });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("bawaan (SIMPAN_VIRTUAL=0): jendela virtual tidak ditulis ke DB, jendela HP tetap", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0)).ok).toBe(true);
+    env.app.mqtt.ingest.flush();
+    expect(jumlahJendela(env)).toBe(0);
+    expect(env.repo.ambilPerangkat(V1)!.terakhir_terlihat).toBeNull();
+  });
+
+  it("SIMPAN_VIRTUAL=1: jendela virtual ditulis ke DB", async () => {
+    const env = await siapkan({ simpanVirtual: true });
+    tambahVirtual(env);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0)).ok).toBe(true);
+    env.app.mqtt.ingest.flush();
+    expect(jumlahJendela(env)).toBe(1);
+  });
+
+  it("virtualOnline/Offline: status DB berubah (online.virtual), tanpa peristiwa status per perangkat", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    expect(env.app.mqtt.virtualOnline(SESI, [V1, V2, A, "tidakada1"])).toBe(2);
+    expect(env.repo.hitungOnline(SESI, "virtual")).toBe(2);
+    expect(env.repo.ambilPerangkat(A)!.status).toBe("offline");
+    expect(env.app.mqtt.virtualOffline(SESI, [V1])).toBe(1);
+    expect(env.repo.hitungOnline(SESI, "virtual")).toBe(1);
+    env.app.mqtt.bersihkanBerkala();
+    for (const j of ["online", "offline", "latar"]) expect(peristiwa(env.repo, j)).toHaveLength(0);
+  });
+
+  it("K8: telemetri virtual tidak masuk mesin tantangan", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const spy = vi.spyOn(env.app.mqtt.tantangan, "telemetri");
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0, { activity: "lompat", jumps: 2 })).ok).toBe(true);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("dihitung di metrik L2 (pesan masuk), tetapi tidak di statistik HP (activities/total)", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    env.app.mqtt.virtualOnline(SESI, [V1]);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0, { activity: "jalan", steps: 4, mag_std: 1.5, dom_freq_hz: 1.8 })).ok).toBe(true);
+    expect(env.app.mqtt.penghitung.ambil(SESI).pesanMasuk).toBe(1);
+    const terbit = vi.spyOn(env.app.mqtt, "terbitkan");
+    env.app.mqtt.agregator.tick();
+    const st = terbit.mock.calls.find((c) => c[0] === topikSesi(SESI, "statistik"))![1] as {
+      online: { hp: number; virtual: number };
+      activities: Record<string, number>;
+      total_steps: number;
+    };
+    expect(st.online).toEqual({ hp: 0, virtual: 1 });
+    expect(st.activities.jalan).toBe(0);
+    expect(st.total_steps).toBe(0);
+  });
+  // --- tambahan QA 3.9b ---
+
+  const mintaKlienAedes = (env: Lingkungan, id: string) => {
+    const aedes = env.app.mqtt.aedes;
+    const klien = (aedes as unknown as { clients: unknown }).clients as Record<string, Parameters<NonNullable<typeof aedes.authorizeForward>>[0]>;
+    return { aedes, c: klien[id]! };
+  };
+  const paketTel = (topic: string, payload: Buffer) =>
+    ({ cmd: "publish", topic, payload, qos: 0, retain: false, dup: false }) as Parameters<
+      NonNullable<ReturnType<typeof mintaKlienAedes>["aedes"]["authorizeForward"]>
+    >[1];
+  const telDiMonitor = (mon: Klien, id: string) => mon.pesan.filter((p) => p.topic === topikTelemetri(id));
+
+  it("HP biasa (A) tidak pernah menerima telemetri virtual, dan tidak boleh berlangganan topiknya", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const a = await sambungSah(env, A);
+    expect(await langganan(a, topikSesi(SESI, "siaran"))).toBe(1);
+    expect(await langganan(a, topikPerintah(A))).toBe(1);
+    expect(await langganan(a, topikTelemetri(V1), 0)).toBe(128);
+    expect(await langganan(a, `kelas/${SESI}/#`, 0)).toBe(128);
+    const mon = await monitorSiap(env);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0)).ok).toBe(true);
+    await vi_waitFor(() => telDiMonitor(mon, V1).length === 1); // monitor menerima
+    await tandaiSampai(env, mon);
+    expect(a.pesan.filter((p) => p.topic.includes("/telemetri"))).toHaveLength(0);
+    expect(a.pesan.filter((p) => p.topic === topikTelemetri(V1))).toHaveLength(0);
+  });
+
+  it("payload yang diteruskan sama persis (byte demi byte) dengan JSON telemetri yang dikirim", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const mon = await monitorSiap(env);
+    const isi = objekTelemetri(0, { activity: "jalan", steps: 3, mag_std: 1.5, dom_freq_hz: 1.8, mag_mean: 9.8123456 });
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, isi).ok).toBe(true);
+    await vi_waitFor(() => telDiMonitor(mon, V1).length === 1);
+    expect(telDiMonitor(mon, V1)[0]!.isi).toBe(JSON.stringify(isi));
+  });
+
+  it("authorizeForward: payload yang lolos ingest diteruskan, yang ditolak ingest tidak (dicek langsung)", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    await monitorSiap(env);
+    const spy = vi.spyOn(env.app.mqtt.ingest, "terima");
+    const ok = env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0));
+    const buruk = env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(1, { steps: 3, activity: "lompat" }));
+    expect(ok.ok).toBe(true);
+    expect(buruk.ok).toBe(false);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const payloadOk = spy.mock.calls[0]![2] as Buffer;
+    const payloadBuruk = spy.mock.calls[1]![2] as Buffer;
+    const t = await tokenMonitor(env);
+    await sambungSah(env, t.monitor_id, { password: t.token });
+    const { aedes, c } = mintaKlienAedes(env, t.monitor_id);
+    const teruskan = aedes.authorizeForward!.bind(aedes);
+    expect(teruskan(c, paketTel(topikTelemetri(V1), payloadOk))).not.toBeNull();
+    expect(teruskan(c, paketTel(topikTelemetri(V1), payloadBuruk))).toBeNull();
+    // salinan isi yang sama tetapi Buffer lain tidak dikenali (hanya Buffer yang lolos ingest)
+    expect(teruskan(c, paketTel(topikTelemetri(V1), Buffer.from(payloadOk)))).toBeNull();
+  });
+
+  it("ditolak skema atau ember: tidak ada yang terbit ke monitor (dengan penanda urutan)", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const mon = await monitorSiap(env);
+    for (let i = 0; i < 3; i++) expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(i, { steps: 3, activity: "lompat" })).ok).toBe(false);
+    await tandaiSampai(env, mon);
+    expect(telDiMonitor(mon, V1)).toHaveLength(0);
+  });
+
+  it("ember pesan (40, +2/dtk) berlaku untuk virtual: pesan ke-41 'pesan', pulih setelah 1 dtk, dan hanya yang lolos terbit", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const mon = await monitorSiap(env);
+    for (let i = 0; i < 40; i++) expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(i)).ok, `pesan ${i}`).toBe(true);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(40))).toEqual({ ok: false, alasan: "pesan" });
+    // ember perangkat virtual lain terpisah
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V2, objekTelemetri(0)).ok).toBe(true);
+    env.jam.t += 1000;
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(41)).ok).toBe(true);
+    await tandaiSampai(env, mon);
+    expect(telDiMonitor(mon, V1)).toHaveLength(41);
+    expect(telDiMonitor(mon, V2)).toHaveLength(1);
+    expect(peristiwa(env.repo, "tolak_rate").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("ember keras habis: alasan 'putus', tidak melempar, tidak ada koneksi yang diputus, HP lain tetap tersambung", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const a = await sambungSah(env, A);
+    const sebelum = env.app.mqtt.jumlahKlien;
+    const hasil: string[] = [];
+    expect(() => {
+      for (let i = 0; i < 260; i++) {
+        const h = env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(i));
+        if (!h.ok) hasil.push(h.alasan);
+      }
+    }).not.toThrow();
+    expect(hasil).toContain("pesan");
+    expect(hasil).toContain("putus");
+    expect(env.app.mqtt.jumlahKlien).toBe(sebelum);
+    expect(a.tertutup()).toBe(false);
+  });
+
+  it("DELETE …/virtual: telemetri virtual sesudahnya ditolak 'bukan_virtual' dan keadaan ingest dilupakan", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const mon = await monitorSiap(env);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0)).ok).toBe(true);
+    expect(env.app.mqtt.ingest.ambilKeadaan(V1)).toBeDefined();
+    const panggil = await dosen(env);
+    const res = await panggil("DELETE", `/api/dosen/sesi/${SESI}/virtual`);
+    expect(res.statusCode).toBe(200);
+    expect(env.app.mqtt.ingest.ambilKeadaan(V1)).toBeUndefined();
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(1))).toEqual({ ok: false, alasan: "bukan_virtual" });
+    expect(env.app.mqtt.virtualOnline(SESI, [V1, V2])).toBe(0);
+    await tandaiSampai(env, mon);
+    expect(telDiMonitor(mon, V1)).toHaveLength(1); // hanya yang sebelum dihapus
+  });
+
+  it("urutan: telemetri virtual yang diterbitkan sebelum siaran server sampai ke monitor lebih dulu", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const mon = await monitorSiap(env);
+    const siaran = (n: number) => env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, type: `urut${n}` }, 0);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0)).ok).toBe(true);
+    siaran(1);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V2, objekTelemetri(0)).ok).toBe(true);
+    siaran(2);
+    await vi_waitFor(() => mon.pesan.some((p) => p.isi.includes('"urut2"')));
+    const urutan = mon.pesan.map((p) => (p.topic === topikSesi(SESI, "siaran") ? (JSON.parse(p.isi) as { type: string }).type : p.topic));
+    expect(urutan).toEqual([topikTelemetri(V1), "urut1", topikTelemetri(V2), "urut2"]);
+  });
+
+  it("telemetri virtual tidak retained: monitor yang baru bergabung tidak menerimanya", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const mon1 = await monitorSiap(env);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0)).ok).toBe(true);
+    await vi_waitFor(() => telDiMonitor(mon1, V1).length === 1);
+    expect(await adaRetained(env, topikTelemetri(V1))).toBe(false);
+    const mon2 = await monitorSiap(env);
+    await tandaiSampai(env, mon2);
+    expect(telDiMonitor(mon2, V1)).toHaveLength(0);
+  });
+
+  it("batas ukuran: tepat 1024 byte lolos pengecekan ukuran, 1025 byte ditolak 'ukuran' sebelum ingest dan penghitung", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const spy = vi.spyOn(env.app.mqtt.ingest, "terima");
+    const dengan = (panjang: number) => {
+      const dasar = objekTelemetri(0) as Record<string, unknown>;
+      const kosong = JSON.stringify({ ...dasar, x: "" }).length;
+      return { ...dasar, x: "y".repeat(panjang - kosong) };
+    };
+    const b1025 = dengan(1025);
+    expect(Buffer.byteLength(JSON.stringify(b1025))).toBe(1025);
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, b1025)).toEqual({ ok: false, alasan: "ukuran" });
+    expect(spy).not.toHaveBeenCalled();
+    expect(env.app.mqtt.penghitung.ambil(SESI).pesanMasuk).toBe(0);
+    const b1024 = dengan(1024);
+    expect(Buffer.byteLength(JSON.stringify(b1024))).toBe(1024);
+    const h = env.app.mqtt.terbitkanVirtual(SESI, V1, b1024);
+    expect(spy).toHaveBeenCalledTimes(1); // lolos cek ukuran, ditolak ingest (field asing) atau diterima
+    expect(h.ok === true || h.alasan !== "ukuran").toBe(true);
+    expect(env.app.mqtt.penghitung.ambil(SESI).pesanMasuk).toBe(1);
+  });
+
+  it("galat tak terduga di ingest: dikembalikan sebagai 'galat', tidak melempar, tidak diteruskan", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const mon = await monitorSiap(env);
+    vi.spyOn(env.app.mqtt.ingest, "terima").mockImplementation(() => {
+      throw new Error("rusak");
+    });
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0))).toEqual({ ok: false, alasan: "galat" });
+    await tandaiSampai(env, mon);
+    expect(telDiMonitor(mon, V1)).toHaveLength(0);
+  });
+
+  it("galat DB saat cek virtual: terbitkanVirtual 'galat', virtualOnline/Offline tidak melempar (review 3.9b, temuan 2)", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const spyTerima = vi.spyOn(env.app.mqtt.ingest, "terima");
+    const spyBaru = vi.spyOn(env.app.mqtt.ingest, "koneksiBaru");
+    const spyAmbil = vi.spyOn(env.repo, "ambilPerangkat").mockImplementation(() => {
+      throw new Error("database is closed");
+    });
+    expect(env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0))).toEqual({ ok: false, alasan: "galat" });
+    expect(env.app.mqtt.virtualOnline(SESI, [V1, V2])).toBe(0);
+    expect(env.app.mqtt.virtualOffline(SESI, [V1, V2])).toBe(0);
+    expect(spyTerima).not.toHaveBeenCalled();
+    expect(spyBaru).not.toHaveBeenCalled();
+    // Galat hanya untuk satu ID: ID lainnya tetap diproses.
+    spyAmbil.mockRestore();
+    const asli = env.repo.ambilPerangkat.bind(env.repo);
+    vi.spyOn(env.repo, "ambilPerangkat").mockImplementation((id: string) => {
+      if (id === V1) throw new Error("SQLITE_BUSY");
+      return asli(id);
+    });
+    expect(env.app.mqtt.virtualOnline(SESI, [V1, V2])).toBe(1);
+    expect(env.app.mqtt.ingest.ambilKeadaan(V2)?.status).toBe("online");
+    expect(env.app.mqtt.ingest.ambilKeadaan(V1)).toBeUndefined();
+  });
+
+  it("virtualOnline/Offline: ID bukan virtual, virtual sesi lain, atau dicabut dilewati; sesi berakhir mengembalikan 0", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    expect(env.app.mqtt.virtualOnline("sesilain1", [V1, V2])).toBe(0);
+    expect(env.app.mqtt.virtualOnline(SESI, [])).toBe(0);
+    expect(env.app.mqtt.virtualOnline(SESI, [V1, A, B])).toBe(1);
+    expect(env.repo.ambilPerangkat(A)!.status).toBe("offline");
+    env.repo.akhiriSesi(SESI, AWAL + 1);
+    expect(env.app.mqtt.virtualOnline(SESI, [V2])).toBe(0);
+    expect(env.app.mqtt.virtualOffline(SESI, [V1])).toBe(0);
+  });
+
+  it("telemetri virtual dihitung di metrik: pesanMasuk dan waktuProses, termasuk yang ditolak skema", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    const waktu = vi.spyOn(env.app.mqtt.penghitung, "waktuProses");
+    env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0));
+    env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(1, { steps: 3, activity: "lompat" }));
+    expect(env.app.mqtt.penghitung.ambil(SESI).pesanMasuk).toBe(2);
+    expect(waktu).toHaveBeenCalledTimes(2);
+  });
+
+  it("metrik: loss_pct dan latensi tidak terpengaruh telemetri virtual, l1.devices menghitung virtual online", async () => {
+    const env = await siapkan();
+    tambahVirtual(env);
+    env.app.mqtt.virtualOnline(SESI, [V1, V2]);
+    env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0, { ts: AWAL - 8000 }));
+    env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(9)); // celah seq
+    env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(3)); // terlambat
+    const terbit = vi.spyOn(env.app.mqtt, "terbitkan");
+    env.app.mqtt.agregator.tick();
+    const m = terbit.mock.calls.find((c) => c[0] === topikSesi(SESI, "metrik"))![1] as {
+      l1: { devices: number };
+      l2: { loss_pct: number; late: number };
+      l4: { latency_ms_p50: number | null };
+    };
+    expect(m.l1.devices).toBe(2);
+    expect(m.l2.loss_pct).toBe(0);
+    expect(m.l2.late).toBe(0);
+    expect(m.l4.latency_ms_p50).toBeNull();
   });
 });
