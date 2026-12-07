@@ -2443,12 +2443,22 @@ describe("POST/DELETE /api/dosen/sesi/:id/virtual (3.9a)", () => {
       token_hash: "h",
       bergabung_pada: AWAL,
     });
+    jamVirtual = s.jam;
     return { ...s, cookie };
   }
-  const buat = (cookie: string | null, count: unknown, url = URL(), origin?: string | null) =>
-    minta(cookie, "POST", url, { payload: { count }, ...(origin === undefined ? {} : { origin }) });
-  const hapus = (cookie: string | null, url = URL(), origin?: string | null) =>
-    minta(cookie, "DELETE", url, origin === undefined ? {} : { origin });
+  /** Jam aplikasi uji; buat/hapus memajukannya 1 dtk lebih dulu supaya ember R2 (1×/dtk per sesi) tidak ikut menolak. */
+  let jamVirtual: { t: number } = { t: AWAL };
+  const majuSedetik = () => {
+    jamVirtual.t += 1000;
+  };
+  const buat = (cookie: string | null, count: unknown, url = URL(), origin?: string | null) => {
+    majuSedetik();
+    return minta(cookie, "POST", url, { payload: { count }, ...(origin === undefined ? {} : { origin }) });
+  };
+  const hapus = (cookie: string | null, url = URL(), origin?: string | null) => {
+    majuSedetik();
+    return minta(cookie, "DELETE", url, origin === undefined ? {} : { origin });
+  };
   const virtualSesi = (repo: Repositori, sesi = "sesi0001") =>
     repo.daftarPerangkatSesi(sesi).filter((p) => p.jenis === "virtual");
 
@@ -2461,7 +2471,7 @@ describe("POST/DELETE /api/dosen/sesi/:id/virtual (3.9a)", () => {
     const v = virtualSesi(repo);
     expect(v.map((p) => p.nama_panggilan)).toEqual(["sim-0001", "sim-0002", "sim-0003"]);
     for (const p of v) {
-      expect(p).toMatchObject({ jenis: "virtual", platform: "sim", status: "offline", dicabut_pada: null, bergabung_pada: AWAL });
+      expect(p).toMatchObject({ jenis: "virtual", platform: "sim", status: "offline", dicabut_pada: null, bergabung_pada: jamVirtual.t });
       expect(p.token_hash).not.toMatch(/^[0-9a-f]{64}$/);
       expect(p.nama_kerangka).toBe(`virtual:${p.id}`);
     }
@@ -2542,7 +2552,7 @@ describe("POST/DELETE /api/dosen/sesi/:id/virtual (3.9a)", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ removed: 3 });
     expect(spy).toHaveBeenCalledWith(ids);
-    expect(virtualSesi(repo).every((p) => p.dicabut_pada === AWAL && p.status === "offline")).toBe(true);
+    expect(virtualSesi(repo).every((p) => p.dicabut_pada === jamVirtual.t && p.status === "offline")).toBe(true);
     expect(repo.ambilPerangkat("hp000001")!.dicabut_pada).toBeNull();
     const ev = repo.peristiwaTerbaru("sesi0001", 100).filter((e) => e.jenis === "dikeluarkan");
     expect(ev).toHaveLength(1);
@@ -2766,6 +2776,78 @@ describe("POST/DELETE /api/dosen/sesi/:id/virtual (3.9a)", () => {
       repo.tambahVirtual("sesi0002", ["lama0001", "lama0002"], "virtual", AWAL - 6);
       expect((await buat(cookie, 2)).json()).toEqual({ created: 2, total: 2 });
       expect((await buat(cookie, 3)).json()).toEqual({ created: 3, total: 5 });
+    });
+  });
+  describe("batas laju 1×/detik per sesi (review 3.9a, R2)", () => {
+    it("POST kedua dalam detik yang sama: 429 terlalu_sering + Retry-After; tidak ada yang dibuat", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      expect((await buat(cookie, 2)).statusCode).toBe(201);
+      const res = await minta(cookie, "POST", URL(), { payload: { count: 2 } });
+      expect(res.statusCode).toBe(429);
+      expect(res.json()).toEqual({ error: "terlalu_sering" });
+      expect(Number(res.headers["retry-after"])).toBeGreaterThanOrEqual(1);
+      expect(virtualSesi(repo)).toHaveLength(2);
+    });
+
+    it("POST dan DELETE berbagi satu ember: DELETE langsung setelah POST ditolak 429, virtual tetap ada", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      await buat(cookie, 2);
+      const res = await minta(cookie, "DELETE", URL());
+      expect(res.statusCode).toBe(429);
+      expect(repo.idVirtualAktif("sesi0001")).toHaveLength(2);
+      majuSedetik();
+      expect((await minta(cookie, "DELETE", URL())).json()).toEqual({ removed: 2 });
+    });
+
+    it("permintaan yang salah (400/409/404) tidak memakan jatah", async () => {
+      const { cookie } = await siapkanVirtual();
+      expect((await minta(cookie, "POST", URL(), { payload: { count: 0 } })).statusCode).toBe(400);
+      expect((await minta(cookie, "POST", URL(), { payload: { count: 1001 } })).statusCode).toBe(400);
+      expect((await minta(cookie, "POST", URL("sesi0002"), { payload: { count: 1 } })).statusCode).toBe(409);
+      expect((await minta(cookie, "POST", URL("tidakada1"), { payload: { count: 1 } })).statusCode).toBe(404);
+      expect((await minta(cookie, "POST", URL(), { payload: { count: 1 } })).statusCode).toBe(201);
+    });
+
+    it("batas_virtual (409) tidak memakan jatah", async () => {
+      const { cookie } = await siapkanVirtual();
+      expect((await buat(cookie, 1000)).statusCode).toBe(201);
+      majuSedetik();
+      expect((await minta(cookie, "POST", URL(), { payload: { count: 1 } })).statusCode).toBe(409);
+      expect((await minta(cookie, "DELETE", URL())).json()).toEqual({ removed: 1000 });
+    });
+
+    it("ember per sesi: sesi baru tidak terkena jatah sesi lama di detik yang sama", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      await buat(cookie, 1);
+      // Hanya boleh ada satu sesi aktif (migrasi 004): akhiri sesi0001 lalu buka sesi0003 tanpa memajukan jam.
+      repo.akhiriSesi("sesi0001", jamVirtual.t);
+      repo.buatSesi({ id: "sesi0003", kode: "DEF567", judul: "Baru", dibuat_pada: jamVirtual.t });
+      const res = await minta(cookie, "POST", URL("sesi0003"), { payload: { count: 1 } });
+      expect(res.statusCode).toBe(201);
+      expect(repo.idVirtualAktif("sesi0003")).toHaveLength(1);
+    });
+  });
+
+  describe("nama HP yang tampak virtual ditolak (review 3.9a, R1)", () => {
+    it("join dengan nama 'sim-0007': 400 nama_tidak_pantas", async () => {
+      const { repo } = await siapkanVirtual();
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/join",
+        remoteAddress: "127.0.0.1",
+        payload: { code: "ABC234", nickname: "sim-0007", platform: "android" },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ error: "nama_tidak_pantas" });
+      expect(repo.daftarPerangkatSesi("sesi0001").filter((p) => p.jenis === "hp")).toHaveLength(1);
+    });
+
+    it("ganti nama HP ke 'Sim 12': 400 nama_tidak_pantas, nama lama tetap", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      const res = await minta(cookie, "PATCH", "/api/dosen/perangkat/hp000001", { payload: { nickname: "Sim 12" } });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: "nama_tidak_pantas" });
+      expect(repo.ambilPerangkat("hp000001")!.nama_panggilan).toBe("Rina");
     });
   });
 });

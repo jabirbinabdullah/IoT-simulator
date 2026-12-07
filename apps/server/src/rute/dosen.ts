@@ -151,6 +151,11 @@ export const BATAS_TANTANGAN_SESI = { kapasitas: 1, isiPerDetik: 0.5 };
 export const BATAS_PERINTAH_TUJUAN = { kapasitas: 1, isiPerDetik: 1 };
 /** Perintah dosen (K10, B5): 30 per menit per sesi. */
 export const BATAS_PERINTAH_SESI = { kapasitas: 30, isiPerDetik: 30 / 60 };
+/**
+ * Buat/hapus perangkat virtual: 1 per detik per sesi, satu ember untuk POST dan DELETE (review
+ * keamanan 3.9a, R2). Tiap POST bisa menulis 1000 baris secara sinkron.
+ */
+export const BATAS_VIRTUAL_SESI = { kapasitas: 1, isiPerDetik: 1 };
 /** Baris perangkat virtual per sesi, termasuk yang sudah dihapus (tugas 3.9a). */
 export const MAKS_BARIS_VIRTUAL = 3000;
 /**
@@ -213,6 +218,7 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
   const emberTantangan = new EmberToken({ ...BATAS_TANTANGAN_SESI, jam: opsi.jam });
   const emberPerintahTujuan = new EmberToken({ ...BATAS_PERINTAH_TUJUAN, jam: opsi.jam });
   const emberPerintahSesi = new EmberToken({ ...BATAS_PERINTAH_SESI, jam: opsi.jam });
+  const emberVirtual = new EmberToken({ ...BATAS_VIRTUAL_SESI, jam: opsi.jam });
   const izinOrigin = originDiizinkan(opsi.urlPublik, opsi.port);
 
   const pembersih = setInterval(() => {
@@ -220,6 +226,7 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
     emberTantangan.bersihkan();
     emberPerintahTujuan.bersihkan();
     emberPerintahSesi.bersihkan();
+    emberVirtual.bersihkan();
     login.bersihkan();
   }, 60_000);
   pembersih.unref();
@@ -579,6 +586,9 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       ) {
         return balas.status(409).send({ error: "batas_virtual" });
       }
+      // R2: permintaan yang salah (400/404/409) tidak memakan jatah; ember diambil tepat sebelum menulis.
+      const laju = emberVirtual.ambil(sesi.id);
+      if (!laju.boleh) return tolakTerlaluSering(balas, laju);
       const ids = new Set<string>();
       while (ids.size < body.count) {
         const id = buatId();
@@ -593,6 +603,8 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       const sesi = sesiDariPath(req, balas);
       if (!sesi) return balas;
       if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
+      const laju = emberVirtual.ambil(sesi.id);
+      if (!laju.boleh) return tolakTerlaluSering(balas, laju);
       const ids = repo.hapusVirtual(sesi.id, opsi.jam());
       try {
         opsi.mqtt.lupakanVirtual(ids);

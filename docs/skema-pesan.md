@@ -233,11 +233,16 @@ perintah `dikeluarkan`, lalu koneksinya diputus. Galat: `400 id_tidak_valid`,
 Nama otomatis `sim-0001`, `sim-0002`, … Perangkat virtual tidak punya token dan tidak bisa login
 MQTT; datanya dibangkitkan di dalam server. Galat: `400 id_tidak_valid`, `400 permintaan_tidak_valid`,
 `404 sesi_tidak_ditemukan`, `409 sesi_sudah_selesai`, `409 batas_virtual` (lebih dari 1000 aktif
-atau 3000 baris virtual per sesi; tidak ada yang dibuat sebagian). *(Tugas 3.9a.)*
+atau 3000 baris virtual per sesi; tidak ada yang dibuat sebagian), `429 terlalu_sering` +
+`Retry-After` (POST dan DELETE berbagi batas 1×/detik per sesi). *(Tugas 3.9a.)*
+
+Nama `sim-…` dicadangkan untuk perangkat virtual: join atau ganti nama HP dengan nama yang
+tampak seperti itu (mis. `sim-0007`, `Sim 7`, `sim-OOOl`; huruf O/l/I dihitung sebagai angka) dijawab
+`400 nama_tidak_pantas` (review 3.9a, R1).
 
 **`DELETE /api/dosen/sesi/{id}/virtual`** → tanpa body. `200 {"removed": 50}`: semua perangkat
 virtual aktif di sesi itu dihapus (dicabut). Galat: `400 id_tidak_valid`, `404 sesi_tidak_ditemukan`,
-`409 sesi_sudah_selesai`. *(Tugas 3.9a.)*
+`409 sesi_sudah_selesai`, `429 terlalu_sering`. *(Tugas 3.9a.)*
 
 **`PATCH /api/dosen/perangkat/{id}`**
 ```json
