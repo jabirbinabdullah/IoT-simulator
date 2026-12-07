@@ -714,13 +714,16 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
   berikutnya hanya menghitung kotak terbaru (±10 ms). Kotak terakhir selalu dihitung ulang.
   Simpanan dibuang saat HP dikeluarkan (tunggal/massal) dan saat sesi dihapus. Permintaan
   **pertama** di sesi panjang (atau setelah server restart) tetap ±2 detik; panel Fase 6 sebaiknya
-  tidak memanggil riwayat lebih sering dari perlu.
+  tidak memanggil riwayat lebih sering dari perlu. Tes kinerja 540 ribu jendela (±40 dtk) tidak ikut
+  `npm test`; jalankan dengan `UJI_KINERJA=1` saat mengubah query atau simpanan riwayat.
 - **Review keamanan 3.9c (aman untuk merge, tanpa temuan tinggi/sedang):** **R1** mengeluarkan satu
   HP membuang simpanan **semua** `bucket_s` sesi itu, jadi catatan untuk Fase 6: panel hanya
   meminta `bucket_s` yang sedang ditampilkan dan tidak langsung meminta ulang setelah keluarkan.
-  **R2** bila jam laptop dimundurkan lebih dari 30 detik, jendela baru bisa jatuh ke kotak yang
-  sudah tersimpan sehingga grafik kurang hitung sampai simpanan dibuang (hanya ketepatan angka,
-  bukan kebocoran data). **R3** setiap jalur pencabutan HP yang baru wajib memanggil
+  **R2** bila jam laptop dimundurkan, jendela baru bisa jatuh ke kotak yang sudah tersimpan
+  sehingga grafik kurang hitung (hanya ketepatan angka, bukan kebocoran data). Diperbaiki (lead
+  07-12-2026): `CacheRiwayat` membuang semua simpanan bila jam lebih kecil daripada permintaan
+  sebelumnya, lalu memakai jam baru sebagai acuan. Sisa batas: jam yang mundur lalu menyusul lagi
+  sebelum ada permintaan riwayat tidak terdeteksi. **R3** setiap jalur pencabutan HP yang baru wajib memanggil
   `CacheRiwayat.lupakan` (dicatat di komentar repositori); saat ini satu-satunya jalur adalah
   `keluarkanPerangkat` (tunggal dan massal).
 - **P6–P8 ekspor CSV:** label `p01…pNN` dibagikan acak **baru setiap ekspor**. Kolom: `perangkat,

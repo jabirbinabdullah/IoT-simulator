@@ -105,6 +105,8 @@ interface EntriCache {
  */
 export class CacheRiwayat {
   private readonly entri = new Map<string, EntriCache>();
+  /** `sekarang` terbesar yang pernah dilihat, untuk mengenali jam mundur (review 3.9c R2). */
+  private kiniTerakhir = -Infinity;
 
   get ukuran(): number {
     return this.entri.size;
@@ -117,6 +119,12 @@ export class CacheRiwayat {
     sekarang: number,
     hitung: (r: RentangRiwayat, dari: number) => BarisKotakRiwayat[],
   ): BarisKotakRiwayat[] {
+    // R2: jam server mundur → jendela baru bisa jatuh ke kotak yang sudah dianggap stabil.
+    // Semua simpanan dibuang (sekali hitung ulang penuh). Batas: bila jam mundur lalu sudah
+    // menyusul lagi sebelum ada permintaan riwayat, kejadian itu tidak terlihat di sini.
+    // Acuan ikut pindah ke jam baru, supaya permintaan berikutnya memakai simpanan lagi.
+    if (sekarang < this.kiniTerakhir) this.entri.clear();
+    this.kiniTerakhir = sekarang;
     const kunci = `${sesi.id}:${bucketS}`;
     const lama = this.entri.get(kunci);
     const kotakTerakhir = rentang.jumlahKotak - 1;
