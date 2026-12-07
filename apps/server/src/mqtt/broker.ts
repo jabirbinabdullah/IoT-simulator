@@ -270,7 +270,12 @@ export class LayananMqtt {
         // Review 3.8c R-A: perintah untuk satu HP (mis. pesan pribadi dosen) tidak diteruskan ke
         // monitor/proyektor, walaupun langganannya kelas/{sesi}/# cocok. Siaran tetap diteruskan.
         // Gagal tertutup: klien tanpa konteks juga tidak menerima perintah HP lain.
-        if (t?.jenis === "perintah" && this.konteks.get(client)?.peran !== "perangkat") return null;
+        // Temuan 2 review R-A/R-B: lapis kedua di belakang ACL subscribe, ID perangkat dan sesi
+        // juga harus cocok dengan pemilik topik.
+        if (t?.jenis === "perintah") {
+          const ktx = this.konteks.get(client);
+          if (ktx?.peran !== "perangkat" || ktx.perangkatId !== t.perangkat || ktx.sesiId !== t.sesi) return null;
+        }
         // 3.7a: pesan keluar = satu pesan diteruskan ke satu pelanggan.
         if (t) hitungAman(() => this.penghitung.pesanKeluar(t.sesi));
         return paket;
@@ -571,19 +576,81 @@ export class LayananMqtt {
     isi: unknown,
     qos: 0 | 1,
     retain = false,
-    selesai: (galat?: Error) => void = () => {},
+    selesai: (galat?: Error) => void = (galat) => {
+      if (galat) this.log?.error({ err: galat }, "publish server gagal");
+    },
   ): void {
-    this.aedes.publish(
-      {
-        cmd: "publish",
-        topic: topik,
-        payload: Buffer.from(JSON.stringify(isi)),
-        qos: retain ? 0 : qos,
-        retain,
-        dup: false,
-      },
-      (galat) => selesai(galat ?? undefined),
-    );
+    // Isi diubah ke JSON sekarang, jadi galat bentuk isi tetap dilempar ke pemanggil.
+    const paket = {
+      cmd: "publish" as const,
+      topic: topik,
+      payload: Buffer.from(JSON.stringify(isi)),
+      qos: retain ? 0 : qos,
+      retain,
+      dup: false,
+    };
+    this.antreanTerbit.push((lepas) => {
+      let sudah = false;
+      const akhiri = (galat?: Error) => {
+        if (sudah) return;
+        sudah = true;
+        try {
+          selesai(galat);
+        } catch (g) {
+          // Callback pemanggil dijalankan dari callback Aedes/setImmediate: galatnya tidak boleh
+          // mematikan proses (review antrean terbit, temuan 3).
+          this.log?.error({ err: g }, "callback publish server gagal");
+        } finally {
+          lepas();
+        }
+      };
+      try {
+        this.aedes.publish(paket, (galat) => akhiri(galat ?? undefined));
+      } catch (galat) {
+        akhiri(galat instanceof Error ? galat : new Error(String(galat)));
+      }
+    });
+    this.kurasAntreanTerbit();
+  }
+
+  /**
+   * Antrean terbit server (temuan 1 review R-A/R-B, keputusan lead 07-12-2026).
+   *
+   * Aedes memberi nomor urut saat publish dipanggil, tetapi paket QoS 1 baru diteruskan setelah
+   * satu langkah async (enqueueOffline), sedangkan paket berikutnya bisa diteruskan lebih dulu.
+   * Fitur dedupe Aedes lalu membuang paket bernomor lebih kecil untuk klien yang sudah menerima
+   * paket bernomor lebih besar: siaran tantangan_selesai hilang bila statistik terbit di tick
+   * yang sama.
+   *
+   * Karena itu publish berikutnya baru dimulai setelah publish sebelumnya selesai ATAU setelah
+   * setImmediate, mana yang lebih dulu. Persistence memori Aedes hanya memakai promise/nextTick,
+   * jadi paket sudah diteruskan sebelum setImmediate. Antrean tidak menunggu tulisan ke soket,
+   * sehingga HP yang lambat (menunggu drain hingga 60 dtk) tidak menahan publish lain.
+   */
+  private readonly antreanTerbit: Array<(lepas: () => void) => void> = [];
+  private terbitDitahan = false;
+  private mengurasAntrean = false;
+
+  private kurasAntreanTerbit(): void {
+    if (this.mengurasAntrean) return; // dipanggil ulang dari dalam: putaran di bawah melanjutkan
+    this.mengurasAntrean = true;
+    try {
+      while (!this.terbitDitahan && this.antreanTerbit.length > 0) {
+        const kerja = this.antreanTerbit.shift()!;
+        this.terbitDitahan = true;
+        let dilepas = false;
+        const lepas = () => {
+          if (dilepas) return;
+          dilepas = true;
+          this.terbitDitahan = false;
+          this.kurasAntreanTerbit();
+        };
+        setImmediate(lepas);
+        kerja(lepas);
+      }
+    } finally {
+      this.mengurasAntrean = false;
+    }
   }
 
   /**
@@ -802,6 +869,8 @@ export class LayananMqtt {
     this.timer.clear();
     for (const s of this.soket) s.destroy();
     await new Promise<void>((selesai) => this.aedes.close(() => selesai()));
+    // Publish yang masih antre tidak dikirim ke broker yang sudah ditutup.
+    this.antreanTerbit.length = 0;
     await new Promise<void>((selesai) => this.wss.close(() => selesai()));
     // Sisa antrean ingest ditulis sebelum database ditutup pemanggil.
     this.ingest.berhenti();

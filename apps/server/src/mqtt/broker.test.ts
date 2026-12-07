@@ -1934,6 +1934,31 @@ describe("broker: tantangan ujung-ke-ujung (3.8b)", () => {
     expect(siaranTipe(a, "tantangan_selesai")).toHaveLength(1);
   });
 
+  // Temuan 1 review R-A/R-B (keputusan lead 07-12-2026): siaran QoS 1 dan statistik QoS 0 terbit
+  // pada tick yang sama. Tanpa antrean terbit, statistik (nomor urut lebih besar) sampai lebih dulu
+  // dan dedupe Aedes membuang siarannya untuk klien yang berlangganan keduanya.
+  it.each([
+    ["waktu habis (lompat_n)", MULAI],
+    ["semua_diam tidak tercapai", { action: "mulai", kind: "semua_diam", target: 5, duration_s: 10 }],
+  ])("%s: HP yang juga berlangganan statistik dan monitor '#' tetap menerima siaran tantangan_selesai", async (_n, mulai) => {
+    const env = await siapkan();
+    const post = await dosenBody(env);
+    const a = await hpSiap(env, A);
+    expect(await langganan(a, topikSesi(SESI, "statistik"))).toBe(1);
+    const t = await tokenMonitor(env);
+    const mon = await sambung(env, { clientId: t.monitor_id, password: t.token });
+    await langganan(mon, `kelas/${SESI}/#`);
+    const id = (await post(urlTantangan, mulai)).json().id as string;
+    await vi_waitFor(() => siaranTipe(a, "tantangan_mulai").length === 1 && siaranTipe(mon, "tantangan_mulai").length === 1);
+    env.jam.t += 10_000;
+    env.app.mqtt.agregator.tick();
+    await vi_waitFor(() => jenisPesan(a, topikSesi(SESI, "statistik")).length > 0);
+    await vi_waitFor(() => jenisPesan(mon, topikSesi(SESI, "metrik")).length > 0);
+    await tunggu(100);
+    expect(siaranTipe(a, "tantangan_selesai")).toMatchObject([{ challenge_id: id }]);
+    expect(siaranTipe(mon, "tantangan_selesai")).toMatchObject([{ challenge_id: id }]);
+  });
+
   it("dosen batalkan: HP menerima siaran tantangan_selesai dan status DB 'batal'", async () => {
     const env = await siapkan();
     const post = await dosenBody(env);
@@ -2394,6 +2419,22 @@ describe("broker: perintah dosen ujung-ke-ujung (3.8c)", () => {
       expect(teruskan(monC!, paket(topikSesi(SESI, "siaran")))).not.toBeNull();
     });
 
+    it("temuan 2 R-A: perintah hanya diteruskan ke HP pemilik topik (ID perangkat DAN sesi cocok)", async () => {
+      const env = await siapkan();
+      await hpSiap(env, A);
+      await hpSiap(env, B);
+      const aedes = env.app.mqtt.aedes;
+      const klien = (aedes as unknown as { clients: unknown }).clients as Record<string, Parameters<NonNullable<typeof aedes.authorizeForward>>[0]>;
+      const paket = (topic: string) =>
+        ({ cmd: "publish", topic, payload: Buffer.from("{}"), qos: 1, retain: false, dup: false }) as Parameters<
+          NonNullable<typeof aedes.authorizeForward>
+        >[1];
+      const teruskan = aedes.authorizeForward!.bind(aedes);
+      expect(teruskan(klien[A]!, paket(topikPerintah(A)))).not.toBeNull();
+      expect(teruskan(klien[B]!, paket(topikPerintah(A)))).toBeNull(); // HP lain, sesi sama
+      expect(teruskan(klien[A]!, paket(topikPerangkat("sesi0002", A, "perintah")))).toBeNull(); // ID sama, sesi lain
+    });
+
     it("perintah dikeluarkan sampai ke HP yang dikeluarkan, tidak ke monitor", async () => {
       const env = await siapkan();
       const post = await masukDosen(env);
@@ -2546,5 +2587,173 @@ describe("broker: perintah dosen ujung-ke-ujung (3.8c)", () => {
       expect(env.repo.hasilTantangan(id).find((h) => h.perangkat_id === A)).toBeUndefined();
       expect(env.repo.hasilTantangan(id).find((h) => h.perangkat_id === B)).toMatchObject({ progres: 10 });
     });
+  });
+});
+
+describe("broker: antrean terbit server (temuan 1 review R-A/R-B)", () => {
+  type CbPublish = (galat?: Error | null) => void;
+  type PanggilanPublish = { topik: string; cb: CbPublish };
+
+  /** Mengganti aedes.publish dengan tiruan yang mencatat panggilan; `perilaku` menentukan nasib callback. */
+  const tiruPublish = (env: Lingkungan, perilaku: (p: PanggilanPublish, urutan: number) => void) => {
+    const panggilan: PanggilanPublish[] = [];
+    vi.spyOn(env.app.mqtt.aedes, "publish").mockImplementation(((paket: { topic: string }, cb: CbPublish) => {
+      const p = { topik: paket.topic, cb };
+      panggilan.push(p);
+      perilaku(p, panggilan.length - 1);
+    }) as never);
+    return panggilan;
+  };
+  const topikUji = (n: number) => `kelas/${SESI}/uji${n}`;
+
+  it("beberapa terbitkan dalam satu tick sampai ke aedes.publish dalam urutan yang sama", async () => {
+    const env = await siapkan();
+    const panggilan = tiruPublish(env, (p) => p.cb());
+    for (let i = 0; i < 6; i++) env.app.mqtt.terbitkan(topikUji(i), { i }, i % 2 === 0 ? 1 : 0);
+    await tunggu(50);
+    expect(panggilan.map((p) => p.topik)).toEqual([0, 1, 2, 3, 4, 5].map(topikUji));
+  });
+
+  it("publish kedua menunggu publish pertama selesai, tidak dipanggil bersamaan", async () => {
+    const env = await siapkan();
+    const panggilan = tiruPublish(env, () => {}); // callback tidak dipanggil
+    env.app.mqtt.terbitkan(topikUji(0), {}, 1);
+    env.app.mqtt.terbitkan(topikUji(1), {}, 1);
+    expect(panggilan).toHaveLength(1);
+    panggilan[0]!.cb();
+    expect(panggilan).toHaveLength(2);
+  });
+
+  it("pengaman: callback aedes.publish tidak pernah dipanggil, publish berikutnya tetap jalan (dilepas setImmediate)", async () => {
+    const env = await siapkan();
+    const panggilan = tiruPublish(env, () => {}); // tidak pernah memanggil callback
+    for (let i = 0; i < 4; i++) env.app.mqtt.terbitkan(topikUji(i), {}, 1);
+    await tunggu(50);
+    expect(panggilan.map((p) => p.topik)).toEqual([0, 1, 2, 3].map(topikUji));
+  });
+
+  it("aedes.publish melempar sinkron: tidak ada galat ke pemanggil, galat dicatat di log, publish berikutnya tetap jalan", async () => {
+    const log: string[] = [];
+    const env = await siapkan({ tampungLog: log });
+    const dipanggil: string[] = [];
+    vi.spyOn(env.app.mqtt.aedes, "publish").mockImplementation(((paket: { topic: string }, cb: CbPublish) => {
+      dipanggil.push(paket.topic);
+      if (paket.topic === topikUji(0)) throw new Error("aedes rusak (tiruan)");
+      cb();
+    }) as never);
+    expect(() => {
+      env.app.mqtt.terbitkan(topikUji(0), {}, 1);
+      env.app.mqtt.terbitkan(topikUji(1), {}, 1);
+    }).not.toThrow();
+    await tunggu(50);
+    expect(dipanggil).toEqual([topikUji(0), topikUji(1)]);
+    const teks = log.join("");
+    expect(teks).toContain("publish server gagal");
+    expect(teks).toContain("aedes rusak (tiruan)");
+  });
+
+  it("terbitkanAman dengan aedes.publish yang melempar sinkron: tercatat dengan pesan log-nya dan antrean tidak macet", async () => {
+    const log: string[] = [];
+    const env = await siapkan({ tampungLog: log });
+    const dipanggil: string[] = [];
+    vi.spyOn(env.app.mqtt.aedes, "publish").mockImplementation(((paket: { topic: string }, cb: CbPublish) => {
+      dipanggil.push(paket.topic);
+      if (dipanggil.length === 1) throw new Error("aedes rusak (tiruan)");
+      cb();
+    }) as never);
+    expect(() => env.app.mqtt.kirimPerintah(SESI, { to: "semua", type: "pesan", text: "halo" } as never)).not.toThrow();
+    env.app.mqtt.terbitkan(topikUji(1), {}, 1);
+    await tunggu(50);
+    expect(dipanggil).toEqual([`kelas/${SESI}/siaran`, topikUji(1)]);
+    expect(log.join("")).toContain("siaran pengumuman gagal");
+  });
+
+  it("aedes.publish memanggil callback dengan galat: diteruskan ke callback selesai dan publish berikutnya tetap jalan", async () => {
+    const env = await siapkan();
+    const panggilan = tiruPublish(env, (p, n) => p.cb(n === 0 ? new Error("gagal (tiruan)") : null));
+    const selesai1 = vi.fn();
+    const selesai2 = vi.fn();
+    env.app.mqtt.terbitkan(topikUji(0), {}, 1, false, selesai1);
+    env.app.mqtt.terbitkan(topikUji(1), {}, 1, false, selesai2);
+    await tunggu(50);
+    expect(panggilan).toHaveLength(2);
+    expect(selesai1).toHaveBeenCalledTimes(1);
+    expect(selesai1.mock.calls[0]![0]).toBeInstanceOf(Error);
+    expect(selesai2).toHaveBeenCalledTimes(1);
+    expect(selesai2.mock.calls[0]![0]).toBeUndefined();
+  });
+
+  it("galat bentuk isi (JSON tak bisa dibuat) tetap dilempar ke pemanggil dan tidak masuk antrean", async () => {
+    const env = await siapkan();
+    const panggilan = tiruPublish(env, (p) => p.cb());
+    const melingkar: Record<string, unknown> = {};
+    melingkar.diri = melingkar;
+    expect(() => env.app.mqtt.terbitkan(topikUji(0), melingkar, 1)).toThrow();
+    env.app.mqtt.terbitkan(topikUji(1), {}, 1);
+    await tunggu(50);
+    expect(panggilan.map((p) => p.topik)).toEqual([topikUji(1)]);
+  });
+
+  it("callback dipanggil dua kali: selesai hanya sekali dan antrean tidak dilepas dua kali", async () => {
+    const env = await siapkan();
+    const panggilan = tiruPublish(env, () => {});
+    const selesai = [vi.fn(), vi.fn(), vi.fn()];
+    for (let i = 0; i < 3; i++) env.app.mqtt.terbitkan(topikUji(i), {}, 1, false, selesai[i]!);
+    expect(panggilan).toHaveLength(1);
+
+    // item 0: callback dipanggil, lalu dipanggil lagi segera
+    panggilan[0]!.cb();
+    panggilan[0]!.cb();
+    expect(panggilan).toHaveLength(2); // item 1 jalan, item 2 masih menunggu
+    expect(selesai[0]).toHaveBeenCalledTimes(1);
+
+    // setImmediate item 0 sudah tidak berpengaruh; item 1 tetap ditahan sampai dilepas sendiri
+    await tunggu(50);
+    expect(panggilan.map((p) => p.topik)).toEqual([0, 1, 2].map(topikUji));
+    expect(panggilan.filter((p) => p.topik === topikUji(1))).toHaveLength(1);
+    expect(selesai[1]).toHaveBeenCalledTimes(0); // callback item 1 tak pernah dipanggil
+  });
+
+  it("callback terlambat milik item lama tidak melepas item yang sedang berjalan", async () => {
+    const env = await siapkan();
+    const panggilan = tiruPublish(env, () => {});
+    for (let i = 0; i < 3; i++) env.app.mqtt.terbitkan(topikUji(i), {}, 1);
+    await tunggu(0);
+    await new Promise<void>((s) => setImmediate(s)); // item 0 dilepas setImmediate, item 1 mulai
+    expect(panggilan.length).toBeGreaterThanOrEqual(2);
+    const sebelum = panggilan.length;
+    if (sebelum < 3) {
+      // item 1 sedang berjalan; callback terlambat item 0 tidak boleh memajukan item 2
+      panggilan[0]!.cb();
+      expect(panggilan).toHaveLength(sebelum);
+    }
+    await tunggu(50);
+    expect(panggilan).toHaveLength(3);
+  });
+
+  it("callback selesai milik pemanggil yang melempar: dicatat ke log, proses hidup, antrean berlanjut", async () => {
+    const log: string[] = [];
+    const env = await siapkan({ tampungLog: log });
+    const panggilan = tiruPublish(env, (p) => setImmediate(() => p.cb()));
+    env.app.mqtt.terbitkan(topikUji(0), {}, 1, false, () => {
+      throw new Error("callback rusak (tiruan)");
+    });
+    env.app.mqtt.terbitkan(topikUji(1), {}, 1);
+    await tunggu(50);
+    expect(panggilan.map((p) => p.topik)).toEqual([0, 1].map(topikUji));
+    const baris = log.join("").split("\n").filter((l) => l.includes("callback publish server gagal"));
+    expect(baris).toHaveLength(1);
+    expect(baris[0]).toContain("callback rusak (tiruan)");
+  });
+
+  it("tutup() mengosongkan antrean: publish yang tertunda tidak dikirim lagi", async () => {
+    const env = await siapkan();
+    const panggilan = tiruPublish(env, () => {});
+    for (let i = 0; i < 3; i++) env.app.mqtt.terbitkan(topikUji(i), {}, 1);
+    expect(panggilan).toHaveLength(1);
+    await env.app.close();
+    app = null;
+    await tunggu(30);
+    expect(panggilan.length).toBeLessThanOrEqual(2);
   });
 });
