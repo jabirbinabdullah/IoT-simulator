@@ -35,4 +35,5 @@ Perangkat virtual (simulator) memakai pipeline edge yang sama dengan HP asli.
 ## Cara menjalankan
 - Instal dependensi: `npm install`
 - Jalankan tes: `npm test`
+- Uji asap server sungguhan (proses + HTTP + MQTT/WS + restart, tidak ikut `npm test`): `npm run uji:asap`
 - Menjalankan aplikasi: (belum ada — akan ditambahkan di Fase 3 dan 7)
