@@ -1768,3 +1768,27 @@ describe("POST /api/dosen/sesi/:id/perintah (3.8c)", () => {
     });
   });
 });
+
+describe("teks tak terlihat ditolak di ujung rute (review 3.8c R-B)", () => {
+  it("POST perintah dengan pesan hanya karakter tak terlihat dijawab 400 dan tidak terkirim", async () => {
+    siapkan();
+    const cookie = await loginBerhasil();
+    const sesi = (await buatSesi(cookie)).json() as { id: string };
+    const spy = vi.spyOn(app.mqtt, "kirimPerintah");
+    const res = await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/perintah`, {
+      payload: { to: "semua", type: "pesan", text: "\u034F" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("permintaan_tidak_valid");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("POST sesi dengan judul hanya variation selector dijawab 400 dan sesi tidak dibuat", async () => {
+    const { repo } = siapkan();
+    const cookie = await loginBerhasil();
+    const res = await minta(cookie, "POST", "/api/dosen/sesi", { payload: { title: "\uFE0F" } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("permintaan_tidak_valid");
+    expect(repo.daftarSesi()).toHaveLength(0);
+  });
+});

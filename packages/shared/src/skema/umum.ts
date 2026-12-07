@@ -32,9 +32,18 @@ export const POLA_TANPA_KARAKTER_TERSEMBUNYI = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs
 /** Tanda kombinasi (aksen) maksimal berturut-turut; lebih dari ini = teks "Zalgo" (C11). */
 const TANDA_KOMBINASI_BERLEBIH = /\p{M}{4,}/u;
 
+/** Minimal satu karakter yang benar-benar terlihat: huruf, angka, tanda baca, atau simbol/emoji (B6). */
+const KARAKTER_TERLIHAT = /[\p{L}\p{N}\p{P}\p{S}]/u;
+
+/** Tanda kombinasi di awal teks menempel pada apa pun yang tampil sebelumnya di layar (B6). */
+const DIAWALI_TANDA_KOMBINASI = /^\p{M}/u;
+
 /**
  * Teks bebas yang tampil ke kelas (pesan dosen, judul sesi): maksimal `maks` karakter, tanpa
  * karakter tersembunyi, tanpa tumpukan tanda kombinasi, dan tidak boleh hanya spasi.
+ * Review 3.8c R-B (B6): wajib memuat minimal satu karakter terlihat dan tidak boleh diawali tanda
+ * kombinasi, supaya teks seperti "\u034F" atau "\uFE0F" (lolos aturan lain) tidak tampil sebagai
+ * pengumuman kosong.
  */
 export function teksTampil(maks: number, nama: string) {
   return z
@@ -42,7 +51,9 @@ export function teksTampil(maks: number, nama: string) {
     .max(maks, { abort: true }) // string raksasa ditolak sebelum regex dijalankan (C12)
     .regex(POLA_TANPA_KARAKTER_TERSEMBUNYI, `${nama} berisi karakter tersembunyi`)
     .refine((s) => !TANDA_KOMBINASI_BERLEBIH.test(s), `${nama} berisi tumpukan tanda aksen`)
-    .refine((s) => s.trim().length > 0, `${nama} tidak boleh kosong`);
+    .refine((s) => s.trim().length > 0, `${nama} tidak boleh kosong`)
+    .refine((s) => KARAKTER_TERLIHAT.test(s), `${nama} harus memuat huruf, angka, atau tanda yang terlihat`)
+    .refine((s) => !DIAWALI_TANDA_KOMBINASI.test(s), `${nama} tidak boleh diawali tanda aksen`);
 }
 
 /**

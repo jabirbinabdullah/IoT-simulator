@@ -1681,16 +1681,36 @@ describe("broker: monitor selalu QoS 0 (D5, temuan S1)", () => {
     expect(qos[0]).toBe(0);
   });
 
-  it("monitor yang meminta QoS 1 menerima siaran dan perintah QoS 1 sebagai QoS 0", async () => {
+  it("monitor yang meminta QoS 1 menerima siaran QoS 1 sebagai QoS 0, dan tidak menerima perintah HP (R-A 3.8c)", async () => {
     const env = await siapkan();
     const t = await tokenMonitor(env);
     const mon = await sambungSah(env, t.monitor_id, { password: t.token });
     const qos = catatQos(mon);
     await langganan(mon, `kelas/${SESI}/#`, 1);
-    env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, type: "uji" }, 1);
+    // Perintah diterbitkan LEBIH DULU: Aedes meneruskan berurutan, jadi bila perintah ikut
+    // diteruskan, ia pasti sudah sampai saat siaran sampai.
     env.app.mqtt.terbitkan(topikPerintah(A), { v: 1, ts: AWAL, type: "uji" }, 1);
-    await vi_waitFor(() => mon.pesan.length === 2);
-    expect(qos).toEqual([0, 0]);
+    env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, type: "uji" }, 1);
+    await vi_waitFor(() => mon.pesan.length >= 1);
+    await tunggu(100);
+    expect(mon.pesan.map((p) => p.topic)).toEqual([topikSesi(SESI, "siaran")]);
+    expect(qos).toEqual([0]);
+  });
+
+  it("R-A 3.8c: pesan dosen ke satu HP sampai ke HP itu tetapi tidak ke monitor", async () => {
+    const env = await siapkan();
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    await langganan(mon, `kelas/${SESI}/#`, 1);
+    const a = await sambungSah(env, A);
+    expect(await langganan(a, topikPerintah(A), 1)).toBe(1);
+    expect(env.app.mqtt.kirimPerintah(SESI, { to: A, type: "pesan", text: "Rina, simpan HP-nya" })).toBe(1);
+    env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, type: "uji" }, 1);
+    await vi_waitFor(() => a.pesan.some((p) => p.topic === topikPerintah(A)));
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikSesi(SESI, "siaran")));
+    await tunggu(100);
+    expect(mon.pesan.some((p) => p.topic === topikPerintah(A))).toBe(false);
+    expect(mon.pesan.map((p) => p.isi).join("")).not.toContain("Rina");
   });
 
   it("perangkat tetap diberi QoS 1 untuk perintah dan siaran bila meminta QoS 1", async () => {
@@ -1707,8 +1727,9 @@ describe("broker: monitor selalu QoS 0 (D5, temuan S1)", () => {
     await langganan(mon, `kelas/${SESI}/#`, 1);
     // Jam aplikasi dibekukan: ember paket (300) tidak terisi ulang. Dengan QoS 1, 400 PUBACK
     // akan memutus monitor; dengan QoS 0 tidak ada paket balasan sama sekali.
+    // Sejak R-A (3.8c) perintah HP tidak lagi diteruskan ke monitor, jadi semuanya lewat siaran.
     for (let i = 0; i < 400; i++) {
-      env.app.mqtt.terbitkan(i % 2 === 0 ? topikSesi(SESI, "siaran") : topikPerintah(A), { v: 1, ts: AWAL, i }, 1);
+      env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), { v: 1, ts: AWAL, i }, 1);
     }
     await vi_waitFor(() => mon.pesan.length === 400);
     expect(mon.tertutup()).toBe(false);
@@ -2280,6 +2301,109 @@ describe("broker: perintah dosen ujung-ke-ujung (3.8c)", () => {
     await tunggu(150);
     expect(a.pesan).toHaveLength(0);
     expect(b.pesan).toHaveLength(1);
+  });
+
+  describe("R-A 3.8c: monitor tidak menerima perintah HP", () => {
+    /** Monitor berlangganan kelas/{sesi}/# (termasuk perintah semua HP). */
+    async function monitorSiap(env: Lingkungan) {
+      const t = await tokenMonitor(env);
+      const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+      expect(await langganan(mon, `kelas/${SESI}/#`, 0)).toBe(0);
+      return mon;
+    }
+    const PENANDA = { v: 1, ts: AWAL, type: "uji" };
+    const tandaiSampai = async (env: Lingkungan, mon: Klien) => {
+      // Penanda diterbitkan SETELAH perintah; Aedes berurutan, jadi saat penanda sampai di monitor,
+      // perintah yang (salah) diteruskan pasti sudah sampai juga.
+      env.app.mqtt.terbitkan(topikSesi(SESI, "siaran"), PENANDA, 0);
+      await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikSesi(SESI, "siaran") && p.isi.includes('"uji"')));
+    };
+    const perintahDiMonitor = (mon: Klien) => mon.pesan.filter((p) => p.topic.endsWith("/perintah"));
+
+    it("getar ke semua: tiap HP menerima perintahnya, monitor menerima 0 perintah", async () => {
+      const env = await siapkan();
+      const post = await masukDosen(env);
+      const a = await hpSiap(env, A);
+      const b = await hpSiap(env, B);
+      const mon = await monitorSiap(env);
+      expect((await post(urlPerintah, GETAR)).json()).toEqual({ sent: 2 });
+      await tandaiSampai(env, mon);
+      await vi_waitFor(() => perintahDi(a, A, "getar").length === 1 && perintahDi(b, B, "getar").length === 1);
+      expect(perintahDiMonitor(mon)).toHaveLength(0);
+    });
+
+    it("siaran pengumuman tetap sampai ke monitor dan HP", async () => {
+      const env = await siapkan();
+      const post = await masukDosen(env);
+      const a = await hpSiap(env, A);
+      const mon = await monitorSiap(env);
+      expect((await post(urlPerintah, { to: "semua", type: "pesan", text: "Istirahat" })).json()).toEqual({ sent: 1 });
+      await vi_waitFor(() => siaranDi(mon, "pengumuman").length === 1 && siaranDi(a, "pengumuman").length === 1);
+      expect(perintahDiMonitor(mon)).toHaveLength(0);
+    });
+
+    // Review R-A/R-B: bagian "tidak ke monitor" dari tes ini TIDAK membuktikan R-A. Perintah ini
+    // diterbitkan di dalam authorizePublish telemetri, jadi nomor urutnya lebih kecil dari telemetri
+    // yang sampai lebih dulu, dan fitur dedupe Aedes membuangnya untuk monitor sebelum
+    // authorizeForward dipanggil (uji mutasi: tetap hijau tanpa R-A). Bukti R-A ada di tes
+    // "keputusan authorizeForward" di bawah.
+    it("perintah tantangan_selesai dari server sampai ke HP (rank 1)", async () => {
+      const env = await siapkan();
+      const post = await masukDosen(env);
+      const a = await hpSiap(env, A);
+      const mon = await monitorSiap(env);
+      const id = (await post(`/api/dosen/sesi/${SESI}/tantangan`, { action: "mulai", kind: "lompat_n", target: 10, duration_s: 10 }))
+        .json().id as string;
+      const lompat = async (seq: number) => {
+        a.c.publish(
+          topikTelemetri(A),
+          telemetriSah(seq, { ts: env.jam.t, activity: "lompat", jumps: 7, window_ms: 2000 }),
+          { qos: 0 },
+        );
+        await vi_waitFor(() => env.app.mqtt.ingest.ambilKeadaan(A)?.seqMaks === seq);
+      };
+      env.jam.t += 4000;
+      await lompat(0);
+      env.jam.t += 2000;
+      await lompat(1);
+      await vi_waitFor(() => perintahDi(a, A, "tantangan_selesai").length === 1);
+      expect(perintahDi(a, A, "tantangan_selesai")[0]).toMatchObject({ challenge_id: id, rank: 1 });
+      await tandaiSampai(env, mon);
+    });
+
+    it("keputusan authorizeForward: perintah HP ditahan untuk monitor dan klien tanpa konteks, diteruskan ke HP; siaran diteruskan ke monitor", async () => {
+      const env = await siapkan();
+      await hpSiap(env, A);
+      const t = await tokenMonitor(env);
+      await sambungSah(env, t.monitor_id, { password: t.token });
+      const aedes = env.app.mqtt.aedes;
+      // `clients` ada di objek Aedes tetapi tidak dicantumkan di tipenya.
+      const klien = (aedes as unknown as { clients: unknown }).clients as Record<string, Parameters<NonNullable<typeof aedes.authorizeForward>>[0]>;
+      const monC = klien[t.monitor_id];
+      const hpC = klien[A];
+      expect(monC).toBeDefined();
+      expect(hpC).toBeDefined();
+      const paket = (topic: string) =>
+        ({ cmd: "publish", topic, payload: Buffer.from("{}"), qos: 1, retain: false, dup: false }) as Parameters<
+          NonNullable<typeof aedes.authorizeForward>
+        >[1];
+      const teruskan = aedes.authorizeForward!.bind(aedes);
+      expect(teruskan(monC!, paket(topikPerintah(A)))).toBeNull();
+      expect(teruskan(undefined as unknown as typeof monC & object, paket(topikPerintah(A)))).toBeNull();
+      expect(teruskan(hpC!, paket(topikPerintah(A)))).not.toBeNull();
+      expect(teruskan(monC!, paket(topikSesi(SESI, "siaran")))).not.toBeNull();
+    });
+
+    it("perintah dikeluarkan sampai ke HP yang dikeluarkan, tidak ke monitor", async () => {
+      const env = await siapkan();
+      const post = await masukDosen(env);
+      const a = await hpSiap(env, A);
+      const mon = await monitorSiap(env);
+      expect((await post(`/api/dosen/perangkat/${A}/keluarkan`)).statusCode).toBe(204);
+      await vi_waitFor(() => perintahDi(a, A, "dikeluarkan").length === 1);
+      await tandaiSampai(env, mon);
+      expect(perintahDiMonitor(mon)).toHaveLength(0);
+    });
   });
 
   it("ACL: HP tidak bisa berlangganan perintah HP lain, jadi tidak menerimanya", async () => {
