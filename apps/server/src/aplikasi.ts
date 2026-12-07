@@ -70,6 +70,13 @@ export interface OpsiAplikasi {
   logger?: FastifyServerOptions["logger"];
 }
 
+/** Kode galat proyek untuk galat 4xx bawaan Fastify (FST_*) atau tanpa kode (3.10, temuan T3). */
+export function kodeGalatKlien(status: number): string {
+  if (status === 413) return "payload_terlalu_besar";
+  if (status === 415) return "tipe_tidak_didukung";
+  return "permintaan_tidak_valid";
+}
+
 export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
   const jam = opsi.jam ?? Date.now;
   const app = Fastify({
@@ -96,7 +103,11 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
       req.log.error({ err: galat }, "galat server");
       return balas.status(500).send({ error: "kesalahan_server" });
     }
-    return balas.status(kode).send({ error: galat.code ?? "permintaan_tidak_valid" });
+    // 3.10 (temuan T3): kode bawaan Fastify (FST_*, berbahasa Inggris) tidak dikirim ke klien;
+    // klien hanya melihat kode galat proyek (docs/skema-pesan.md §7). Galat yang dilempar rute
+    // sendiri dengan kode proyek tetap diteruskan apa adanya.
+    const kodeRute = galat.code && !galat.code.startsWith("FST_") ? galat.code : null;
+    return balas.status(kode).send({ error: kodeRute ?? kodeGalatKlien(kode) });
   });
   app.setNotFoundHandler((_req, balas) => balas.status(404).send({ error: "tidak_ditemukan" }));
 

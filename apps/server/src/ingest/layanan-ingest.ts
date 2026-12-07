@@ -462,9 +462,12 @@ export class LayananIngest {
         latensiTerakhirMs: null,
         latensiRiwayat: [],
       };
-      if (p.virtual) k.virtual = true;
       this.keadaan.set(p.perangkatId, k);
     }
+    // 3.10 (temuan T2): keadaan bisa sudah ada tanpa tanda virtual, mis. dibuat pulihkanTotal saat
+    // server menyala (SIMPAN_VIRTUAL=1). Tanda dipasang begitu identitas virtual pertama datang
+    // (virtualOnline / terbitkanVirtual), supaya selesaiSesi tidak menulis peristiwa per perangkat.
+    if (p.virtual) k.virtual = true;
     return k;
   }
 

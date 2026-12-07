@@ -266,3 +266,142 @@ describe("OPSI_LOGGER - sensor rahasia", () => {
     expect(ambil()).toContain("galat server");
   });
 });
+
+// 3.10 temuan T3: galat dari Fastify sendiri harus memakai kode galat proyek (docs/skema-pesan.md §7),
+// bukan kode bawaan Fastify yang berbahasa Inggris.
+describe("QA 3.10: kode galat untuk body rusak, terlalu besar, dan tipe salah", () => {
+  const json = { "content-type": "application/json" };
+
+  it("JSON rusak di /api/join dijawab 400 permintaan_tidak_valid", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const res = await app.inject({ method: "POST", url: "/api/join", payload: "{rusak", headers: json });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("permintaan_tidak_valid");
+  });
+
+  it("body kosong dengan Content-Type JSON di /api/join dijawab 400 permintaan_tidak_valid", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const res = await app.inject({ method: "POST", url: "/api/join", payload: "", headers: json });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("permintaan_tidak_valid");
+  });
+
+  it("kode galat apa pun dari Fastify tidak bocor ke klien (tidak berawalan FST_ERR)", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const besar = await app.inject({
+      method: "POST",
+      url: "/api/join",
+      payload: JSON.stringify({ a: "x".repeat(BATAS_BODY + 10) }),
+      headers: json,
+    });
+    const tanpaTipe = await app.inject({ method: "POST", url: "/api/join", payload: "{}" });
+    expect(besar.statusCode).toBe(413);
+    expect(tanpaTipe.statusCode).toBe(415);
+    expect(besar.json()).toEqual({ error: "payload_terlalu_besar" });
+    expect(tanpaTipe.json()).toEqual({ error: "tipe_tidak_didukung" });
+  });
+});
+
+describe("QA 3.10: kode galat Fastify lain tidak bocor (jalur dosen dan router)", () => {
+  const json = { "content-type": "application/json" };
+  const ORIGIN = "http://localhost:3000";
+  const kodeError = (res: { json: () => unknown }) => (res.json() as { error: string }).error;
+
+  async function masukDosen(): Promise<string> {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/dosen/login",
+      remoteAddress: "127.0.0.1",
+      headers: { ...json, origin: ORIGIN },
+      payload: { password: "kata-sandi-dosen-kuat" },
+    });
+    expect(res.statusCode).toBe(204);
+    const c = res.cookies.find((x) => x.name === "dosen");
+    return `dosen=${c?.value}`;
+  }
+
+  it("login dosen dengan JSON rusak dijawab permintaan_tidak_valid", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const res = await app.inject({
+      method: "POST", url: "/api/dosen/login", remoteAddress: "127.0.0.1",
+      headers: { ...json, origin: ORIGIN }, payload: "{rusak",
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: "permintaan_tidak_valid" });
+  });
+
+  it("buat sesi dosen dengan JSON rusak, tipe salah, atau terlalu besar memakai kode proyek", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const cookie = await masukDosen();
+    const h = { ...json, origin: ORIGIN, cookie };
+    const rusak = await app.inject({ method: "POST", url: "/api/dosen/sesi", headers: h, payload: "{rusak" });
+    const besar = await app.inject({
+      method: "POST", url: "/api/dosen/sesi", headers: h,
+      payload: JSON.stringify({ title: "x".repeat(BATAS_BODY + 10) }),
+    });
+    const tanpaTipe = await app.inject({
+      method: "POST", url: "/api/dosen/sesi", headers: { origin: ORIGIN, cookie, "content-type": "application/xml" }, payload: "<a/>",
+    });
+    expect([rusak.statusCode, besar.statusCode, tanpaTipe.statusCode]).toEqual([400, 413, 415]);
+    expect(kodeError(rusak)).toBe("permintaan_tidak_valid");
+    expect(kodeError(besar)).toBe("payload_terlalu_besar");
+    expect(kodeError(tanpaTipe)).toBe("tipe_tidak_didukung");
+  });
+
+  it("pagar dosen tetap menang: body besar tanpa Origin atau tanpa login ditolak sebelum body dibaca", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const tanpaOrigin = await app.inject({
+      method: "POST", url: "/api/dosen/sesi", headers: json, payload: "{rusak",
+    });
+    const tanpaLogin = await app.inject({
+      method: "POST", url: "/api/dosen/sesi", headers: { ...json, origin: ORIGIN }, payload: "{rusak",
+    });
+    expect(tanpaOrigin.statusCode).toBe(403);
+    expect(kodeError(tanpaOrigin)).toBe("origin_ditolak");
+    expect(tanpaLogin.statusCode).toBe(401);
+    expect(kodeError(tanpaLogin)).toBe("belum_login");
+  });
+
+  it("rute dosen tak dikenal dan metode salah memakai kode proyek, tanpa FST_", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const cookie = await masukDosen();
+    const hasil = [
+      await app.inject({ method: "GET", url: "/api/dosen/tidak-ada", headers: { cookie } }),
+      await app.inject({ method: "PUT", url: "/api/join", headers: { ...json, origin: ORIGIN }, payload: "{}" }),
+      await app.inject({ method: "GET", url: "/api/join/%E0%A4%A" }),
+      await app.inject({ method: "GET", url: "/api/dosen/sesi/%zz", headers: { cookie } }),
+      await app.inject({ method: "GET", url: "/api/dosen/sesi/" + "a".repeat(500) + "/perangkat", headers: { cookie } }),
+    ];
+    for (const r of hasil) {
+      expect(r.statusCode).toBeGreaterThanOrEqual(400);
+      expect(r.body).not.toMatch(/FST_|Bad Request|Unsupported|Payload/);
+      expect(kodeError(r)).toMatch(/^[a-z_]+$/);
+    }
+  });
+
+  it("cookie rusak tidak membuat galat berkode Fastify", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    const res = await app.inject({
+      method: "GET", url: "/api/dosen/sesi", headers: { cookie: "dosen=%E0%A4%A; ; =; dosen" },
+    });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "belum_login" });
+  });
+
+  it("galat rute dengan kode proyek sendiri diteruskan, kode FST_ diganti", async () => {
+    app = bangunAplikasi({ repo: repoUji(), konfigurasi });
+    app.get("/uji-proyek", async () => {
+      throw Object.assign(new Error("x"), { statusCode: 409, code: "bentrok_proyek" });
+    });
+    app.get("/uji-fst", async () => {
+      throw Object.assign(new Error("x"), { statusCode: 400, code: "FST_ERR_APA_SAJA" });
+    });
+    app.get("/uji-tanpa-kode", async () => {
+      throw Object.assign(new Error("x"), { statusCode: 418 });
+    });
+    await app.ready();
+    expect(kodeError(await app.inject({ method: "GET", url: "/uji-proyek" }))).toBe("bentrok_proyek");
+    expect(kodeError(await app.inject({ method: "GET", url: "/uji-fst" }))).toBe("permintaan_tidak_valid");
+    expect(kodeError(await app.inject({ method: "GET", url: "/uji-tanpa-kode" }))).toBe("permintaan_tidak_valid");
+  });
+});

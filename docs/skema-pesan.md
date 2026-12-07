@@ -190,6 +190,11 @@ dihitung HP saat join dari `serverTime` dan waktu pulang-pergi, lalu dikirim ber
   | 409 | `nama_dipakai` | nama dan semua akhiran 2–99 sudah dipakai |
   | 429 | `terlalu_sering` | kena batas laju; ada header `Retry-After` (detik) |
 
+- Galat umum untuk **semua** rute REST (tugas 3.10, temuan T3): body yang tidak bisa dibaca
+  (JSON rusak atau kosong) → `400 permintaan_tidak_valid`; body > 4 KB → `413 payload_terlalu_besar`;
+  `Content-Type` selain JSON → `415 tipe_tidak_didukung`; galat server → `500 kesalahan_server`.
+  Kode bawaan Fastify (`FST_ERR_*`) tidak pernah dikirim ke klien.
+
 **`POST /api/dosen/login`** → `{ "password": "…" }`. Berhasil: `204` + cookie `dosen`
 (`HttpOnly; Secure; SameSite=Strict; Path=/api/dosen`, 8 jam). Salah: `401`. Terlalu sering:
 `429` + `Retry-After` (5×/menit per IP dan 20 gagal per 10 menit untuk semua IP; login dari
