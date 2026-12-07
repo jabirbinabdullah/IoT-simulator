@@ -1090,3 +1090,165 @@ describe("ingest 3.8b: kait padaTelemetri", () => {
     expect(ingest.terima(A, "telemetri", tel()).ok).toBe(true);
   });
 });
+
+describe("ingest 3.9b: perangkat virtual", () => {
+  const V: IdentitasPerangkat = { sesiId: SESI, perangkatId: "virt0001", virtual: true };
+  const jumlahBaris = () => (db.prepare("SELECT COUNT(*) AS n FROM jendela_aktivitas").get() as { n: number }).n;
+  let kait: Array<{ p: IdentitasPerangkat; langkah: number; lompatan: number }>;
+
+  const buatDenganKait = (simpanVirtual?: boolean) => {
+    ingest.berhenti();
+    ingest = new LayananIngest({
+      repo,
+      jam: () => jam.t,
+      padaGalat: (g, k) => galat.push({ galat: g, konteks: k }),
+      padaTelemetri: (p, a) => kait.push({ p, ...a }),
+      ...(simpanVirtual !== undefined ? { simpanVirtual } : {}),
+    });
+  };
+
+  beforeEach(() => {
+    kait = [];
+    repo.tambahVirtual(SESI, [V.perangkatId], "virtual", AWAL);
+    buatDenganKait();
+  });
+
+  it("bawaan: jendela virtual lolos tetapi tidak masuk antrean DB dan terakhir_terlihat tidak berubah", () => {
+    expect(ingest.terima(V, "telemetri", tel()).ok).toBe(true);
+    expect(ingest.panjangAntrean).toBe(0);
+    ingest.flush();
+    expect(jumlahBaris()).toBe(0);
+    expect(repo.ambilPerangkat(V.perangkatId)!.terakhir_terlihat).toBeNull();
+  });
+
+  it("simpanVirtual=false eksplisit sama dengan bawaan", () => {
+    buatDenganKait(false);
+    ingest.terima(V, "telemetri", tel());
+    expect(ingest.panjangAntrean).toBe(0);
+  });
+
+  it("simpanVirtual=true: jendela virtual masuk antrean dan DB, terakhir_terlihat terisi", () => {
+    buatDenganKait(true);
+    expect(ingest.terima(V, "telemetri", tel({ activity: "jalan", steps: 2, mag_std: 1.5, dom_freq_hz: 1.8 })).ok).toBe(true);
+    expect(ingest.panjangAntrean).toBe(1);
+    ingest.flush();
+    expect(jendelaDb(V.perangkatId)).toHaveLength(1);
+    expect(jendelaDb(V.perangkatId)[0]).toMatchObject({ aktivitas: "jalan", langkah: 2 });
+    expect(repo.ambilPerangkat(V.perangkatId)!.terakhir_terlihat).toBe(AWAL);
+  });
+
+  it("jendela HP tetap masuk antrean walau simpanVirtual tidak diisi", () => {
+    ingest.terima(A, "telemetri", tel());
+    ingest.terima(V, "telemetri", tel());
+    expect(ingest.panjangAntrean).toBe(1);
+    ingest.flush();
+    expect(jendelaDb(A.perangkatId)).toHaveLength(1);
+    expect(jendelaDb(V.perangkatId)).toHaveLength(0);
+  });
+
+  it("kait tantangan tidak dipanggil untuk virtual (juga dengan simpanVirtual), tetapi tetap untuk HP", () => {
+    for (const sv of [false, true]) {
+      buatDenganKait(sv);
+      expect(ingest.terima(V, "telemetri", tel({ activity: "lompat", jumps: 2, peak_g: 2.5, min_g: 0.05 })).ok).toBe(true);
+    }
+    expect(kait).toHaveLength(0);
+    ingest.terima(A, "telemetri", tel());
+    expect(kait).toHaveLength(1);
+    expect(kait[0]!.p.perangkatId).toBe(A.perangkatId);
+  });
+
+  it("status virtual tetap ditulis ke DB tetapi tanpa baris peristiwa, juga setelah bersihkan()", () => {
+    ingest.koneksiBaru(V);
+    expect(statusDb(V.perangkatId)).toBe("online");
+    ingest.koneksiPutus(V);
+    expect(statusDb(V.perangkatId)).toBe("offline");
+    ingest.koneksiBaru(V);
+    ingest.koneksiPutus(V);
+    jam.t += 61_000;
+    ingest.bersihkan();
+    for (const j of ["online", "offline", "latar"]) expect(peristiwa(j)).toHaveLength(0);
+  });
+
+  it("selesaiSesi: virtual online menjadi offline tanpa baris peristiwa; HP tetap mencatat (review 3.9b, temuan 1)", () => {
+    const V2: IdentitasPerangkat = { sesiId: SESI, perangkatId: "virt0002", virtual: true };
+    repo.tambahVirtual(SESI, [V2.perangkatId], "virtual", AWAL);
+    ingest.koneksiBaru(V);
+    ingest.koneksiBaru(V2);
+    ingest.koneksiBaru(A);
+    jam.t += SELANG_PERISTIWA_STATUS_MS;
+    ingest.selesaiSesi(SESI);
+    expect(statusDb(V.perangkatId)).toBe("offline");
+    expect(statusDb(V2.perangkatId)).toBe("offline");
+    expect(statusDb(A.perangkatId)).toBe("offline");
+    expect(peristiwa("offline").map((e) => e.perangkat_id)).toEqual([A.perangkatId]);
+    jam.t += 61_000;
+    ingest.bersihkan();
+    expect(peristiwa("offline").map((e) => e.perangkat_id)).toEqual([A.perangkatId]);
+  });
+
+  it("status lewat pesan MQTT virtual juga tanpa peristiwa; HP pembanding tetap mencatat peristiwa", () => {
+    ingest.terima(V, "status", status("online"));
+    expect(statusDb(V.perangkatId)).toBe("online");
+    ingest.terima(A, "status", status("online"));
+    expect(peristiwa("online").map((e) => e.perangkat_id)).toEqual([A.perangkatId]);
+  });
+
+  it("tolak_rate dan tolak_skema untuk virtual tetap dicatat sebagai peristiwa", () => {
+    ingest.terima(V, "telemetri", Buffer.from("{bukan json"));
+    expect(peristiwa("tolak_skema").map((e) => e.perangkat_id)).toEqual([V.perangkatId]);
+    for (let i = 0; i < 41; i++) ingest.terima(V, "telemetri", tel());
+    expect(peristiwa("tolak_rate").map((e) => e.perangkat_id)).toEqual([V.perangkatId]);
+  });
+
+  it("ember pesan 40 + 2 per detik berlaku untuk virtual; ember keras mengembalikan 'putus'", () => {
+    for (let i = 0; i < 40; i++) expect(ingest.terima(V, "telemetri", tel()).ok).toBe(true);
+    expect(ingest.terima(V, "telemetri", tel())).toEqual({ ok: false, jenis: "tolak_rate", alasan: "pesan" });
+    jam.t += 1000;
+    expect(ingest.terima(V, "telemetri", tel()).ok).toBe(true);
+    expect(ingest.terima(V, "telemetri", tel()).ok).toBe(true);
+    expect(ingest.terima(V, "telemetri", tel()).ok).toBe(false);
+    // banjir sampai ember keras habis
+    let putus = false;
+    for (let i = 0; i < BATAS_KERAS_PERANGKAT.kapasitas + 5 && !putus; i++) {
+      const h = ingest.terima(V, "telemetri", tel());
+      if (!h.ok && h.alasan === "putus") putus = true;
+    }
+    expect(putus).toBe(true);
+  });
+
+  it("K3: langkah virtual dipotong sama seperti HP dan dicatat langkah_dipotong", () => {
+    buatDenganKait(true);
+    for (let i = 0; i < 12; i++) expect(ingest.terima(V, "telemetri", tel({ activity: "jalan", steps: 20 })).ok).toBe(true);
+    expect(ingest.ambilKeadaan(V.perangkatId)!.langkahTotal).toBe(240);
+    expect(ingest.terima(V, "telemetri", tel({ activity: "jalan", steps: 20 })).ok).toBe(true);
+    expect(ingest.ambilKeadaan(V.perangkatId)!.langkahTotal).toBe(240);
+    ingest.flush();
+    const baris = jendelaDb(V.perangkatId);
+    expect(baris).toHaveLength(13);
+    expect(baris[12]!.langkah).toBe(0);
+    expect(detail("tolak_rate")).toEqual([{ alasan: "langkah_dipotong", dipotong: 20 }]);
+  });
+
+  it("seq: celah dihitung hilang, seq mundur dihitung terlambat dan tidak masuk total (seperti HP)", () => {
+    ingest.terima(V, "telemetri", tel({ seq: 0, steps: 1, activity: "jalan", mag_std: 1.5, dom_freq_hz: 1.8 }));
+    ingest.terima(V, "telemetri", tel({ seq: 2 }));
+    ingest.terima(V, "telemetri", tel({ seq: 1, steps: 1, activity: "jalan", mag_std: 1.5, dom_freq_hz: 1.8 }));
+    const k = ingest.ambilKeadaan(V.perangkatId)!;
+    expect(k.hilang).toBe(1);
+    expect(k.terlambat).toBe(1);
+    expect(k.diterima).toBe(2);
+    expect(k.langkahTotal).toBe(1 + 0);
+  });
+
+  it("pesan virtual rusak tidak mengubah keadaan; skema salah ditolak", () => {
+    expect(ingest.terima(V, "telemetri", tel({ steps: 3, activity: "lompat" })).ok).toBe(false);
+    expect(ingest.ambilKeadaan(V.perangkatId)).toBeUndefined();
+    expect(ingest.panjangAntrean).toBe(0);
+  });
+
+  it("perangkat virtual yang dilupakan mulai dari keadaan kosong", () => {
+    ingest.terima(V, "telemetri", tel({ seq: 5 }));
+    ingest.lupakanPerangkat(V.perangkatId);
+    expect(ingest.ambilKeadaan(V.perangkatId)).toBeUndefined();
+  });
+});

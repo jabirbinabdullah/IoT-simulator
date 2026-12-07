@@ -269,6 +269,35 @@ describe("Agregator: hanya HP asli di angka kelas", () => {
     expect(m.l1.devices).toBe(2);
   });
 
+  it("3.9b: virtual lewat jalur ber-flag virtual: l1.devices dan online.virtual menghitungnya, loss/late/latensi tidak", () => {
+    const v = tambah(2, "virtual");
+    const idv = { sesiId: SESI, perangkatId: v, virtual: true as const };
+    ingest.koneksiBaru(idv);
+    const kirimV = (seq: number, ts: number) =>
+      ingest.terima(
+        idv,
+        "telemetri",
+        Buffer.from(
+          JSON.stringify({
+            v: 1, seq, ts, window_ms: 2000, n: 100, activity: "diam", confidence: 0.9, steps: 0, jumps: 0,
+            mag_mean: 9.81, mag_std: 0.1, dom_freq_hz: 0, peak_g: 1.02, min_g: 0.98, battery: 0.8, bytes_raw: 4800,
+          }),
+        ),
+      );
+    expect(kirimV(0, jam.t).ok).toBe(true);
+    jam.t += 1500;
+    expect(kirimV(9, jam.t).ok).toBe(true); // celah seq
+    expect(kirimV(2, jam.t).ok).toBe(true); // terlambat
+    hpJalan(1, 0);
+    tick();
+    const m = metrikTerakhir();
+    expect(m.l1.devices).toBe(2);
+    expect(m.l2.loss_pct).toBe(0);
+    expect(m.l2.late).toBe(0);
+    expect(m.l4.latency_ms_p50).toBe(0);
+    expect(statistikTerakhir().online).toEqual({ hp: 1, virtual: 1 });
+  });
+
   it("perangkat yang dicabut tidak dihitung walau keadaannya masih ada di ingest", () => {
     const a = hpJalan(1, 4);
     hpJalan(2, 6);

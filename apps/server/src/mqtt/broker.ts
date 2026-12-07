@@ -22,6 +22,7 @@ import { createWebSocketStream, WebSocketServer } from "ws";
 import {
   topikPerangkat,
   topikSesi,
+  UKURAN_MAKS_PAYLOAD,
   uraiTopik,
   VERSI_SKEMA,
   type Perintah,
@@ -78,7 +79,12 @@ export interface OpsiMqtt {
   batasWaktuConnectMs?: number;
   /** bawaan MAKS_KONEKSI; tes memakai nilai kecil untuk menguji jawaban 503 (review akhir 3.5, R-2b) */
   maksKoneksi?: number;
+  /** SIMPAN_VIRTUAL=1: jendela perangkat virtual ikut disimpan ke DB (bawaan: tidak, tugas 3.9b) */
+  simpanVirtual?: boolean;
 }
+
+/** Hasil terbitkanVirtual (tugas 3.9b). */
+export type HasilVirtual = { ok: true } | { ok: false; alasan: string };
 
 /** Data satu baris tolak_auth yang menunggu dicatat oleh peredam. */
 interface DataTolakAuth {
@@ -152,6 +158,7 @@ export class LayananMqtt {
       repo: opsi.repo,
       jam: opsi.jam,
       penghitung: this.penghitung,
+      simpanVirtual: opsi.simpanVirtual ?? false,
       padaGalat: (galat, pesan) => this.log?.error({ err: galat }, pesan),
       // R-3 (review 3.8b): kait ini dipanggil untuk SETIAP telemetri, jadi galatnya ditangkap di
       // sini dan lognya diredam 1× per menit; tanpa itu galat berulang membanjiri log.
@@ -420,6 +427,100 @@ export class LayananMqtt {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Perangkat virtual (tugas 3.9b, T10)
+  //
+  //   penggerak (Fase 4) ──► terbitkanVirtual ──► cek: virtual aktif milik sesi aktif?
+  //     ──► ≤ 1 KB ──► ingest.terima (ember, zod, K3, seq; sama dengan HP) ──► lolosIngest
+  //     ──► antrean terbit (QoS 0) ──► authorizeForward (TIDAK dilonggarkan) ──► proyektor
+  //
+  // Identitas berasal dari pemanggil di dalam server, tetapi tetap dicek ke DB tiap pesan:
+  // perangkat yang dihapus atau sesi yang berakhir langsung berhenti terbit.
+
+  /**
+   * Apakah ID ini perangkat virtual yang belum dicabut, milik sesi aktif `sesiId`? Galat DB
+   * (mis. DB sudah ditutup saat server berhenti) tidak dilempar: hasilnya "galat" (review 3.9b, temuan 2).
+   */
+  private cekVirtual(sesiId: string, perangkatId: string): "sah" | "bukan" | "galat" {
+    try {
+      const p = this.opsi.repo.ambilPerangkat(perangkatId);
+      if (!p || p.jenis !== "virtual" || p.sesi_id !== sesiId || p.dicabut_pada !== null) return "bukan";
+      return this.opsi.repo.ambilSesi(sesiId)?.status === "aktif" ? "sah" : "bukan";
+    } catch (galat) {
+      this.peredamLogIngest.lapor("galat_ingest", galat);
+      return "galat";
+    }
+  }
+
+  /**
+   * Perangkat virtual mulai/berhenti (dipanggil penggerak Fase 4): status di DB menjadi
+   * online/offline, tanpa baris peristiwa per perangkat. ID yang bukan virtual aktif milik sesi
+   * aktif ini dilewati, begitu juga ID yang gagal karena galat DB. Tidak pernah melempar.
+   * Hasil: jumlah perangkat yang diproses.
+   */
+  virtualOnline(sesiId: string, ids: readonly string[]): number {
+    let n = 0;
+    for (const id of ids) {
+      if (this.cekVirtual(sesiId, id) !== "sah") continue;
+      try {
+        this.ingest.koneksiBaru({ sesiId, perangkatId: id, virtual: true });
+        n++;
+      } catch (galat) {
+        this.peredamLogIngest.lapor("galat_ingest", galat);
+      }
+    }
+    return n;
+  }
+
+  virtualOffline(sesiId: string, ids: readonly string[]): number {
+    let n = 0;
+    for (const id of ids) {
+      if (this.cekVirtual(sesiId, id) !== "sah") continue;
+      try {
+        this.ingest.koneksiPutus({ sesiId, perangkatId: id, virtual: true });
+        n++;
+      } catch (galat) {
+        this.peredamLogIngest.lapor("galat_ingest", galat);
+      }
+    }
+    return n;
+  }
+
+  /**
+   * Telemetri satu perangkat virtual (T10). Melewati jalur ingest yang sama dengan HP; hanya
+   * payload yang lolos yang didaftarkan ke lolosIngest lalu diterbitkan (QoS 0, tanpa retain).
+   * Tidak pernah melempar: galat dikembalikan sebagai { ok: false, alasan }.
+   */
+  terbitkanVirtual(sesiId: string, perangkatId: string, telemetri: unknown): HasilVirtual {
+    const cek = this.cekVirtual(sesiId, perangkatId);
+    if (cek !== "sah") return { ok: false, alasan: cek === "galat" ? "galat" : "bukan_virtual" };
+    let payload: Buffer;
+    try {
+      const teks = JSON.stringify(telemetri);
+      if (typeof teks !== "string") return { ok: false, alasan: "json" };
+      payload = Buffer.from(teks);
+    } catch {
+      return { ok: false, alasan: "json" };
+    }
+    // Batas yang sama dengan ACL HP (≤ 1 KB, B9), dicek sebelum ingest.
+    if (payload.length > UKURAN_MAKS_PAYLOAD) return { ok: false, alasan: "ukuran" };
+    hitungAman(() => this.penghitung.pesanMasuk(sesiId, payload.length));
+    const mulai = performance.now();
+    let h: ReturnType<LayananIngest["terima"]>;
+    try {
+      h = this.ingest.terima({ sesiId, perangkatId, virtual: true }, "telemetri", payload);
+    } catch (galat) {
+      // T9: gagal tertutup, seperti jalur HP.
+      this.peredamLogIngest.lapor("galat_ingest", galat);
+      return { ok: false, alasan: "galat" };
+    }
+    hitungAman(() => this.penghitung.waktuProses(sesiId, performance.now() - mulai));
+    if (!h.ok) return { ok: false, alasan: h.alasan };
+    this.lolosIngest.add(payload);
+    this.terbitkanPaket(topikPerangkat(sesiId, perangkatId, "telemetri"), payload, 0, false);
+    return { ok: true };
+  }
+
   /**
    * Perangkat virtual dihapus dosen (tugas 3.9a; sudah dicabut di DB oleh pemanggil): keadaannya
    * di ingest dilupakan. Perangkat virtual tidak punya koneksi MQTT dan tidak ikut tantangan (K8).
@@ -608,10 +709,26 @@ export class LayananMqtt {
     },
   ): void {
     // Isi diubah ke JSON sekarang, jadi galat bentuk isi tetap dilempar ke pemanggil.
+    this.terbitkanPaket(topik, Buffer.from(JSON.stringify(isi)), qos, retain, selesai);
+  }
+
+  /**
+   * Seperti terbitkan, tetapi dengan payload yang sudah jadi. Buffer yang SAMA diteruskan ke
+   * Aedes, jadi payload yang didaftarkan di lolosIngest tetap dikenali authorizeForward (3.9b).
+   */
+  private terbitkanPaket(
+    topik: string,
+    payload: Buffer,
+    qos: 0 | 1,
+    retain: boolean,
+    selesai: (galat?: Error) => void = (galat) => {
+      if (galat) this.log?.error({ err: galat }, "publish server gagal");
+    },
+  ): void {
     const paket = {
       cmd: "publish" as const,
       topic: topik,
-      payload: Buffer.from(JSON.stringify(isi)),
+      payload,
       qos: retain ? 0 : qos,
       retain,
       dup: false,

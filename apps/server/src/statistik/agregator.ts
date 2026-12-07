@@ -18,7 +18,8 @@
  *   disusun, jadi tantangan yang baru berakhir langsung tampil `null` (K3). challenge, leaderboard
  *   tantangan (K2) dan rules_fired (K7) dibaca dari mesin; nama leaderboard dibangun ulang tiap
  *   detik dari HP asli yang belum dicabut (S3), jadi nama hasil ganti nama langsung tampil.
- * - Belum ada: virtual (3.9) → 0.
+ * - Perangkat virtual (3.9b): hanya di online.virtual dan angka lalu lintas (Penghitung); keadaan
+ *   per perangkat dan nama hanya dari HP asli, jadi activities/total/leaderboard/latensi tanpa virtual.
  */
 import {
   AKTIVITAS,
