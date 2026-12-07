@@ -1356,3 +1356,121 @@ describe("repositori: perangkat virtual (3.9a)", () => {
     expect(repo.hitungPerangkatAktif("sesi0001", "hp")).toBe(0);
   });
 });
+
+describe("repositori: riwayat (3.9c, P5)", () => {
+  // Sesi mulai 1000 ms; kotak 60 dtk = 60 000 ms; 3 kotak → akhir 181 000.
+  const RENTANG = { mulai: 1000, akhir: 181_000, lebarMs: 60_000, jumlahKotak: 3 };
+  const siapkanRiwayat = () => {
+    siapkan(); // sesi0001 + HP perang0001 "Budi"
+    repo.tambahPerangkat(perangkatBaru({ id: "perang0002", nama_panggilan: "Rina" }));
+  };
+  let seq = 0;
+  const j = (o: Partial<BarisJendela>) => jendela({ seq: ++seq, ...o });
+
+  it("sesi tanpa jendela → daftar kosong", () => {
+    siapkanRiwayat();
+    expect(repo.riwayatJendela("sesi0001", RENTANG)).toEqual([]);
+  });
+
+  it("mengelompokkan per kotak: aktivitas, perangkat berbeda, jumlah, byte, rata-rata latensi", () => {
+    siapkanRiwayat();
+    repo.sisipkanBanyakJendela([
+      j({ diterima_pada: 1000, aktivitas: "jalan", langkah: 4, bytes_mentah: 100, bytes_terkirim: 10, latensi_ms: 10 }),
+      j({ diterima_pada: 30_000, aktivitas: "jalan", langkah: 5, bytes_mentah: 200, bytes_terkirim: 20, latensi_ms: 20 }),
+      j({ perangkat_id: "perang0002", diterima_pada: 60_999, aktivitas: "lompat", lompatan: 2, latensi_ms: null }),
+      // kotak 1 (mulai tepat di 61 000)
+      j({ diterima_pada: 61_000, aktivitas: "lari", langkah: 6, latensi_ms: 7 }),
+      j({ diterima_pada: 61_500, aktivitas: "tidak_diketahui", latensi_ms: 8 }),
+    ]);
+    const hasil = repo.riwayatJendela("sesi0001", RENTANG);
+    expect(hasil).toEqual([
+      {
+        kotak: 0, diam: 0, jalan: 2, lari: 0, lompat: 1, tidak_diketahui: 0,
+        perangkat: 2, langkah: 9, lompatan: 2, pesan: 3,
+        bytes_mentah: 300, bytes_terkirim: 130, latensi_rata: 15,
+      },
+      {
+        kotak: 1, diam: 0, jalan: 0, lari: 1, lompat: 0, tidak_diketahui: 1,
+        perangkat: 1, langkah: 6, lompatan: 0, pesan: 2,
+        bytes_mentah: 0, bytes_terkirim: 200, latensi_rata: 7.5,
+      },
+    ]);
+  });
+
+  it("kotak tanpa latensi sama sekali → latensi_rata null", () => {
+    siapkanRiwayat();
+    repo.sisipkanBanyakJendela([j({ diterima_pada: 5000, latensi_ms: null })]);
+    expect(repo.riwayatJendela("sesi0001", RENTANG)[0]!.latensi_rata).toBeNull();
+  });
+
+  it("jendela tepat di ujung rentang masuk kotak terakhir; di luar rentang tidak ikut", () => {
+    siapkanRiwayat();
+    repo.sisipkanBanyakJendela([
+      j({ diterima_pada: 999 }), // sebelum awal
+      j({ diterima_pada: 181_000, aktivitas: "lari" }), // tepat di akhir → kotak 2
+      j({ diterima_pada: 181_001 }), // sesudah akhir
+    ]);
+    const hasil = repo.riwayatJendela("sesi0001", RENTANG);
+    expect(hasil.map((k) => [k.kotak, k.pesan, k.lari])).toEqual([[2, 1, 1]]);
+  });
+
+  it("HP yang dikeluarkan tidak ikut, juga jendela lamanya", () => {
+    siapkanRiwayat();
+    repo.sisipkanBanyakJendela([
+      j({ diterima_pada: 5000 }),
+      j({ perangkat_id: "perang0002", diterima_pada: 5000, langkah: 3, aktivitas: "jalan" }),
+    ]);
+    repo.cabutPerangkat("perang0002", 9000);
+    const hasil = repo.riwayatJendela("sesi0001", RENTANG);
+    expect(hasil).toHaveLength(1);
+    expect(hasil[0]).toMatchObject({ perangkat: 1, pesan: 1, langkah: 0, jalan: 0 });
+  });
+
+  it("perangkat virtual tidak ikut walau jendelanya tersimpan (SIMPAN_VIRTUAL=1)", () => {
+    siapkanRiwayat();
+    repo.tambahVirtual("sesi0001", ["virt00000001"], "virtual", 3000);
+    repo.sisipkanBanyakJendela([
+      j({ perangkat_id: "virt00000001", diterima_pada: 5000, langkah: 7 }),
+      j({ diterima_pada: 5000, langkah: 1 }),
+    ]);
+    const hasil = repo.riwayatJendela("sesi0001", RENTANG);
+    expect(hasil[0]).toMatchObject({ perangkat: 1, pesan: 1, langkah: 1 });
+  });
+
+  it("jendela sesi lain tidak bocor", () => {
+    siapkanRiwayat();
+    buatSesiSelesai("sesi0002", "XYZ789", "Lain", 1000, 200_000);
+    repo.tambahPerangkat(perangkatBaru({ id: "perang0009", sesi_id: "sesi0002", nama_panggilan: "Lain" }));
+    repo.sisipkanBanyakJendela([j({ sesi_id: "sesi0002", perangkat_id: "perang0009", diterima_pada: 5000 })]);
+    expect(repo.riwayatJendela("sesi0001", RENTANG)).toEqual([]);
+    expect(repo.riwayatJendela("sesi0002", RENTANG)).toHaveLength(1);
+  });
+
+  it("ID sesi berisi SQL diperlakukan sebagai data biasa", () => {
+    siapkanRiwayat();
+    repo.sisipkanBanyakJendela([j({ diterima_pada: 5000 })]);
+    expect(repo.riwayatJendela("' OR 1=1 --", RENTANG)).toEqual([]);
+  });
+
+  it("dari: hanya jendela sejak `dari`, indeks kotak tetap dihitung dari `mulai`", () => {
+    siapkanRiwayat();
+    repo.sisipkanBanyakJendela([
+      j({ diterima_pada: 5000 }),
+      j({ diterima_pada: 60_999 }),
+      j({ diterima_pada: 61_000 }),
+      j({ diterima_pada: 125_000 }),
+    ]);
+    const hasil = repo.riwayatJendela("sesi0001", RENTANG, 61_000);
+    expect(hasil.map((k) => [k.kotak, k.pesan])).toEqual([[1, 1], [2, 1]]);
+    expect(repo.riwayatJendela("sesi0001", RENTANG).map((k) => k.pesan)).toEqual([2, 1, 1]);
+  });
+
+  it("tantanganSesi: hanya sesi ini, urut waktu mulai", () => {
+    siapkanRiwayat();
+    buatSesiSelesai("sesi0002", "XYZ789", "Lain", 1000);
+    repo.buatTantangan({ id: "tant0002", sesi_id: "sesi0001", jenis: "langkah_n", target: 20, mulai_pada: 90_000, berakhir_pada: 120_000 });
+    repo.buatTantangan({ id: "tant0001", sesi_id: "sesi0001", jenis: "lompat_n", target: 5, mulai_pada: 10_000, berakhir_pada: 40_000 });
+    repo.buatTantangan({ id: "tant0009", sesi_id: "sesi0002", jenis: "lompat_n", target: 5, mulai_pada: 10_000, berakhir_pada: 40_000 });
+    expect(repo.tantanganSesi("sesi0001").map((t) => t.id)).toEqual(["tant0001", "tant0002"]);
+  });
+});

@@ -703,6 +703,26 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
   Per kotak: jumlah jendela per aktivitas, perangkat aktif, langkah, lompatan, pesan, byte
   mentah/terkirim, rata-rata latensi. Hanya HP asli yang belum dikeluarkan, ditambah penanda
   tantangan. Berlaku untuk sesi aktif dan selesai.
+- **Rincian 3.9c (lead, 07-12-2026, Q1–Q5):** semua kotak dikirim, kotak kosong = 0 (Q1); waktu
+  `t_s`/`start_s`/`end_s` relatif terhadap awal sesi, `start`/`end` absolut (Q2); tanpa batas laju
+  (Q3); semua tantangan termasuk yang batal (Q4); lebih dari 1000 kotak → `400
+  terlalu_banyak_kotak`, tanpa pelebaran otomatis (Q5). Waktu kotak = `diterima_pada` (jam server).
+- **Kinerja riwayat (opsi A, lead 07-12-2026):** query DB sinkron, jadi selama query berjalan
+  server (termasuk broker MQTT) tertahan. Kasus terberat 100 HP × 3 jam (540 ribu jendela) butuh
+  ±2 detik di laptop dosen. Karena itu kotak yang sudah berakhir ≥ 30 detik lalu disimpan di memori
+  per (sesi, `bucket_s`) (`CacheRiwayat` di `rute/riwayat.ts`, paling banyak 32 entri); permintaan
+  berikutnya hanya menghitung kotak terbaru (±10 ms). Kotak terakhir selalu dihitung ulang.
+  Simpanan dibuang saat HP dikeluarkan (tunggal/massal) dan saat sesi dihapus. Permintaan
+  **pertama** di sesi panjang (atau setelah server restart) tetap ±2 detik; panel Fase 6 sebaiknya
+  tidak memanggil riwayat lebih sering dari perlu.
+- **Review keamanan 3.9c (aman untuk merge, tanpa temuan tinggi/sedang):** **R1** mengeluarkan satu
+  HP membuang simpanan **semua** `bucket_s` sesi itu, jadi catatan untuk Fase 6: panel hanya
+  meminta `bucket_s` yang sedang ditampilkan dan tidak langsung meminta ulang setelah keluarkan.
+  **R2** bila jam laptop dimundurkan lebih dari 30 detik, jendela baru bisa jatuh ke kotak yang
+  sudah tersimpan sehingga grafik kurang hitung sampai simpanan dibuang (hanya ketepatan angka,
+  bukan kebocoran data). **R3** setiap jalur pencabutan HP yang baru wajib memanggil
+  `CacheRiwayat.lupakan` (dicatat di komentar repositori); saat ini satu-satunya jalur adalah
+  `keluarkanPerangkat` (tunggal dan massal).
 - **P6–P8 ekspor CSV:** label `p01…pNN` dibagikan acak **baru setiap ekspor**. Kolom: `perangkat,
   jenis, t_detik, seq, aktivitas, keyakinan, langkah, lompatan, mag_rata, mag_std, frek_dominan,
   puncak_g, min_g, bytes_mentah, bytes_terkirim, latensi_ms`. Tanpa nama, ID asli, platform,
@@ -736,7 +756,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `DELETE /api/dosen/sesi/{id}/virtual` | dosen | hapus semua perangkat virtual aktif → `200 {removed}`; `409 sesi_sudah_selesai`, `429` (3.9a) |
 | `POST /api/dosen/sesi/{id}/keluarkan-massal` | dosen | `{device_ids}` 1–100 HP sesi ini → `200 {removed, skipped}`; satu ID asing → `404 perangkat_tidak_ditemukan` (tidak ada yang berubah); `409 sesi_sudah_selesai` (3.8d, K11) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan HP asli `{nickname}` → `200 {device_id, nickname}` + perintah `nama_diganti`; `400 nama_tidak_pantas`, `404 perangkat_tidak_ditemukan`, `409 nama_dipakai` / `sudah_dikeluarkan` / `sesi_sudah_selesai` (3.8d, K12) |
-| `GET /api/dosen/sesi/{id}/riwayat` | dosen | data agregat untuk grafik |
+| `GET /api/dosen/sesi/{id}/riwayat` | dosen | `?bucket_s=` 10/30/60/300 (bawaan 60) → `200` kotak waktu (jumlah jendela per aktivitas, HP, langkah, lompatan, pesan, byte, latensi) + penanda tantangan; hanya HP asli yang belum dikeluarkan; `400 bucket_tidak_valid` / `terlalu_banyak_kotak` (> 1000) (3.9c) |
 | `GET /api/dosen/sesi/{id}/ekspor.csv` | dosen | jendela aktivitas (tanpa nama, ID diacak) untuk analisis di kelas |
 | `POST /api/dosen/monitor-token` | dosen | token MQTT hanya-baca untuk proyektor (sesi aktif; di memori, 8 jam, maks 5 per sesi) |
 

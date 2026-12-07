@@ -5,7 +5,7 @@
  * Nama kolom sama dengan docs/skema-database.md (bahasa Indonesia, snake_case), supaya mudah
  * dicocokkan saat mahasiswa membuka database dengan DB Browser for SQLite.
  *
- * Query untuk tantangan (tugas 3.8) serta riwayat/ekspor (3.9) ditambahkan di tugasnya masing-masing.
+ * Query untuk tantangan (tugas 3.8), riwayat (3.9c), dan ekspor (3.9d) ditambahkan di tugasnya masing-masing.
  */
 import type { Aktivitas } from "@iot/shared";
 import { kerangkaNama } from "../keamanan/nama.js";
@@ -117,6 +117,35 @@ export interface HasilTantanganBaru {
   progres: number;
   selesai_pada: number | null;
   peringkat: number | null;
+}
+
+/** Rentang riwayat (3.9c): waktu server ms, lebar kotak ms, jumlah kotak ≥ 1. */
+export interface RentangRiwayat {
+  mulai: number;
+  akhir: number;
+  lebarMs: number;
+  jumlahKotak: number;
+}
+
+/**
+ * Satu kotak riwayat yang berisi data (kotak kosong tidak dikembalikan). Hanya HP asli yang
+ * belum dikeluarkan. `kotak` = indeks 0 … jumlahKotak-1.
+ */
+export interface BarisKotakRiwayat {
+  kotak: number;
+  diam: number;
+  jalan: number;
+  lari: number;
+  lompat: number;
+  tidak_diketahui: number;
+  perangkat: number;
+  langkah: number;
+  lompatan: number;
+  pesan: number;
+  bytes_mentah: number;
+  bytes_terkirim: number;
+  /** rata-rata latensi yang ada (belum dibulatkan); null bila tidak ada */
+  latensi_rata: number | null;
 }
 
 export interface BarisPeristiwa {
@@ -265,6 +294,33 @@ export function buatRepositori(db: BasisData) {
        FROM jendela_aktivitas j JOIN perangkat p ON p.id = j.perangkat_id
        WHERE j.sesi_id = ? AND p.dicabut_pada IS NULL
        GROUP BY j.perangkat_id`,
+    ),
+
+    // riwayat (tugas 3.9c, P5). Memakai idx_jendela_sesi_waktu (sesi_id, diterima_pada).
+    // Jendela tepat di `akhir` masuk kotak terakhir (MIN). CAST: pembagian bulat walau parameter
+    // terikat sebagai REAL.
+    riwayatJendela: db.prepare<[{ sesi: string; dari: number } & RentangRiwayat], BarisKotakRiwayat>(
+      `SELECT MIN(CAST((j.diterima_pada - @mulai) / @lebarMs AS INTEGER), @jumlahKotak - 1) AS kotak,
+         SUM(j.aktivitas = 'diam') AS diam,
+         SUM(j.aktivitas = 'jalan') AS jalan,
+         SUM(j.aktivitas = 'lari') AS lari,
+         SUM(j.aktivitas = 'lompat') AS lompat,
+         SUM(j.aktivitas = 'tidak_diketahui') AS tidak_diketahui,
+         COUNT(DISTINCT j.perangkat_id) AS perangkat,
+         SUM(j.langkah) AS langkah,
+         SUM(j.lompatan) AS lompatan,
+         COUNT(*) AS pesan,
+         SUM(j.bytes_mentah) AS bytes_mentah,
+         SUM(j.bytes_terkirim) AS bytes_terkirim,
+         AVG(j.latensi_ms) AS latensi_rata
+       FROM jendela_aktivitas j JOIN perangkat p ON p.id = j.perangkat_id
+       WHERE j.sesi_id = @sesi AND j.diterima_pada BETWEEN @dari AND @akhir
+         AND p.jenis = 'hp' AND p.dicabut_pada IS NULL
+       GROUP BY kotak
+       ORDER BY kotak`,
+    ),
+    tantanganSesi: db.prepare<[string], BarisTantangan>(
+      "SELECT * FROM tantangan WHERE sesi_id = ? ORDER BY mulai_pada, rowid",
     ),
 
     // tantangan (tugas 3.8b)
@@ -522,12 +578,17 @@ export function buatRepositori(db: BasisData) {
     offlinkanSemua: (): number => s.offlinkanSemua.run().changes,
     perbaruiTerakhirTerlihat: (id: string, waktu: number): boolean =>
       s.perbaruiTerakhirTerlihat.run(waktu, id).changes === 1,
-    /** Cabut token (dikeluarkan dosen). true hanya pada pencabutan pertama. */
+    /**
+     * Cabut token (dikeluarkan dosen). true hanya pada pencabutan pertama.
+     * WAJIB (3.9c, review R3): setiap jalur pencabutan HP juga memanggil `CacheRiwayat.lupakan`
+     * (rute/riwayat.ts), supaya jendela HP itu tidak tetap tampil dari simpanan riwayat.
+     */
     cabutPerangkat: (id: string, waktu: number): boolean =>
       s.cabutPerangkat.run(waktu, id).changes === 1,
     /**
      * Keluarkan beberapa HP sesi ini: cabut + peristiwa "dikeluarkan" dalam satu transaksi (K11).
      * ID yang sudah dicabut atau bukan milik sesi dilewati. Hasil: ID yang dicabut sekarang.
+     * WAJIB (3.9c, review R3): pemanggil juga memanggil `CacheRiwayat.lupakan(sesiId)`.
      */
     keluarkanPerangkat: (sesiId: string, ids: readonly string[], waktu: number): string[] =>
       ids.length === 0 ? [] : keluarkanPerangkat(sesiId, ids, waktu),
@@ -567,6 +628,18 @@ export function buatRepositori(db: BasisData) {
     },
     peristiwaTerbaru: (sesiId: string, batas: number): BarisPeristiwa[] =>
       s.peristiwaTerbaru.all(sesiId, batas),
+
+    // --- riwayat (tugas 3.9c) ---
+    /**
+     * Ringkasan jendela per kotak waktu (server) untuk grafik panel dosen. Hanya kotak yang berisi
+     * data; HP asli yang belum dikeluarkan; jendela di luar [dari, akhir] tidak ikut. `dari`
+     * (bawaan `mulai`) dipakai CacheRiwayat untuk menghitung kotak terbaru saja; indeks kotak
+     * tetap dihitung dari `mulai`.
+     */
+    riwayatJendela: (sesiId: string, r: RentangRiwayat, dari: number = r.mulai): BarisKotakRiwayat[] =>
+      s.riwayatJendela.all({ sesi: sesiId, ...r, dari }),
+    /** Semua tantangan sesi ini (termasuk batal), urut waktu mulai. */
+    tantanganSesi: (sesiId: string): BarisTantangan[] => s.tantanganSesi.all(sesiId),
 
     // --- statistik (tugas 3.7b) ---
     daftarSesiAktif: (): BarisSesi[] => s.daftarSesiAktif.all(),

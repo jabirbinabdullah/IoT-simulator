@@ -14,6 +14,10 @@ import {
   skemaBuatVirtual,
   skemaBuatVirtualJawaban,
   skemaHapusVirtualJawaban,
+  MAKS_KOTAK_RIWAYAT,
+  PILIHAN_BUCKET,
+  skemaRiwayatKueri,
+  skemaRiwayatJawaban,
   skemaKunciJoin,
   skemaLoginDosen,
   skemaSesiDosen,
@@ -774,5 +778,104 @@ describe("skema perangkat virtual (3.9a)", () => {
     expect(ok({ removed: 0.5 })).toBe(false);
     expect(ok({})).toBe(false);
     expect(ok({ removed: 1, x: 1 })).toBe(false);
+  });
+});
+
+describe("skema riwayat (3.9c, P5)", () => {
+  const kueri = (x: unknown) => skemaRiwayatKueri.safeParse(x);
+
+  it("konstanta: pilihan kotak 10/30/60/300 detik, paling banyak 1000 kotak", () => {
+    expect(PILIHAN_BUCKET).toEqual([10, 30, 60, 300]);
+    expect(MAKS_KOTAK_RIWAYAT).toBe(1000);
+  });
+
+  it("kueri: tanpa bucket_s → bawaan 60", () => {
+    const h = kueri({});
+    expect(h.success).toBe(true);
+    expect(h.data).toEqual({ bucket_s: 60 });
+  });
+
+  it("kueri: string pilihan yang sah diubah menjadi angka", () => {
+    for (const b of ["10", "30", "60", "300"]) {
+      const h = kueri({ bucket_s: b });
+      expect(h.success, b).toBe(true);
+      expect(h.data).toEqual({ bucket_s: Number(b) });
+    }
+  });
+
+  it("kueri: nilai lain ditolak (termasuk angka mentah, spasi, desimal, larik ganda)", () => {
+    for (const b of ["", "0", "15", "60.0", " 60", "060", "1e1", "abc", "-60", 60, ["60", "10"], null]) {
+      expect(kueri({ bucket_s: b }).success, JSON.stringify(b)).toBe(false);
+    }
+  });
+
+  it("kueri: parameter tambahan ditolak (strict)", () => {
+    expect(kueri({ bucket_s: "60", dari: "0" }).success).toBe(false);
+  });
+
+  const kotak = (lebih: Record<string, unknown> = {}) => ({
+    t_s: 0,
+    activities: { diam: 1, jalan: 2, lari: 0, lompat: 0, tidak_diketahui: 0 },
+    devices: 2,
+    steps: 10,
+    jumps: 0,
+    msgs: 3,
+    bytes_raw: 9000,
+    bytes_sent: 400,
+    latency_ms_avg: 80,
+    ...lebih,
+  });
+  const jawaban = (lebih: Record<string, unknown> = {}) => ({
+    session_id: "sesi12345678",
+    status: "aktif",
+    bucket_s: 60,
+    start: 1_765_000_000_000,
+    end: 1_765_000_060_000,
+    buckets: [kotak()],
+    challenges: [
+      { id: "tant1234", kind: "lompat_n", target: 10, start_s: 5, end_s: 35, status: "selesai", success: null },
+      { id: "tant5678", kind: "semua_diam", target: 10, start_s: 40, end_s: 50, status: "batal", success: false },
+    ],
+    ...lebih,
+  });
+  const ok = (x: unknown) => skemaRiwayatJawaban.safeParse(x).success;
+
+  it("jawaban yang lengkap lolos; latensi boleh null; tantangan boleh kosong", () => {
+    expect(ok(jawaban())).toBe(true);
+    expect(ok(jawaban({ buckets: [kotak({ latency_ms_avg: null })] }))).toBe(true);
+    expect(ok(jawaban({ challenges: [], status: "selesai" }))).toBe(true);
+  });
+
+  it("jawaban: minimal 1 kotak, paling banyak MAKS_KOTAK_RIWAYAT", () => {
+    expect(ok(jawaban({ buckets: [] }))).toBe(false);
+    const banyak = (n: number) => Array.from({ length: n }, (_, i) => kotak({ t_s: i * 60 }));
+    expect(ok(jawaban({ buckets: banyak(MAKS_KOTAK_RIWAYAT) }))).toBe(true);
+    expect(ok(jawaban({ buckets: banyak(MAKS_KOTAK_RIWAYAT + 1) }))).toBe(false);
+  });
+
+  it("jawaban: bucket_s hanya pilihan yang sah", () => {
+    expect(ok(jawaban({ bucket_s: 300 }))).toBe(true);
+    expect(ok(jawaban({ bucket_s: 15 }))).toBe(false);
+  });
+
+  it("jawaban: angka negatif / pecahan / field tambahan ditolak", () => {
+    expect(ok(jawaban({ buckets: [kotak({ steps: -1 })] }))).toBe(false);
+    expect(ok(jawaban({ buckets: [kotak({ latency_ms_avg: 1.5 })] }))).toBe(false);
+    expect(ok(jawaban({ buckets: [kotak({ nickname: "Budi" })] }))).toBe(false);
+    expect(ok(jawaban({ extra: 1 }))).toBe(false);
+    expect(ok(jawaban({ buckets: [kotak({ activities: { diam: 1 } })] }))).toBe(false);
+  });
+
+  it("jawaban: penanda tantangan tanpa field tambahan, status hanya berjalan/selesai/batal", () => {
+    const t = { id: "tant1234", kind: "lompat_n", target: 10, start_s: 0, end_s: 30, status: "berjalan", success: true };
+    expect(ok(jawaban({ challenges: [t] }))).toBe(true);
+    expect(ok(jawaban({ challenges: [{ ...t, status: "x" }] }))).toBe(false);
+    expect(ok(jawaban({ challenges: [{ ...t, start_s: -1 }] }))).toBe(false);
+    expect(ok(jawaban({ challenges: [{ ...t, peserta: [] }] }))).toBe(false);
+  });
+
+  it("diekspor lewat indeks paket", () => {
+    expect(indeks.skemaRiwayatJawaban).toBe(skemaRiwayatJawaban);
+    expect(indeks.skemaRiwayatKueri).toBe(skemaRiwayatKueri);
   });
 });

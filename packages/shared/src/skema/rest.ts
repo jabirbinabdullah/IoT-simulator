@@ -8,6 +8,8 @@ import { ALFABET_KODE, PANJANG_KODE } from "../konstanta.js";
 import { POLA_ID } from "../topik.js";
 import { polaGetar, teksSingkat, warnaHex } from "./perintah.js";
 import {
+  cacah,
+  idPendek,
   jenisTantangan,
   namaPanggilan,
   targetTantangan,
@@ -188,6 +190,76 @@ export const skemaBuatVirtualJawaban = z.strictObject({
 export const skemaHapusVirtualJawaban = z.strictObject({ removed: z.int().min(0) });
 
 // ---------------------------------------------------------------------------
+// GET /api/dosen/sesi/{id}/riwayat (tugas 3.9c, P5)
+// ---------------------------------------------------------------------------
+
+/** Lebar kotak waktu yang boleh dipilih panel (detik). */
+export const PILIHAN_BUCKET = [10, 30, 60, 300] as const;
+
+/** Paling banyak 1000 kotak per jawaban; lebih dari itu → 400 (panel memilih kotak lebih lebar). */
+export const MAKS_KOTAK_RIWAYAT = 1000;
+
+const bucketS = z.union(PILIHAN_BUCKET.map((b) => z.literal(b)));
+
+/**
+ * Query string riwayat. Nilai dari URL berupa teks, jadi hanya "10", "30", "60", "300" yang
+ * diterima (tanpa spasi, nol di depan, desimal, atau parameter ganda). Bawaan 60.
+ */
+export const skemaRiwayatKueri = z.strictObject({
+  bucket_s: z
+    .enum(PILIHAN_BUCKET.map(String) as ["10", "30", "60", "300"])
+    .optional()
+    .transform((b) => (b === undefined ? 60 : Number(b)) as (typeof PILIHAN_BUCKET)[number]),
+});
+
+/** Satu kotak waktu. Hanya HP asli yang belum dikeluarkan; tanpa nama/ID perangkat. */
+const kotakRiwayat = z.strictObject({
+  /** detik sejak awal sesi (awal kotak) */
+  t_s: cacah,
+  /** jumlah JENDELA per aktivitas di kotak ini */
+  activities: z.strictObject({
+    diam: cacah,
+    jalan: cacah,
+    lari: cacah,
+    lompat: cacah,
+    tidak_diketahui: cacah,
+  }),
+  /** jumlah HP berbeda yang mengirim minimal satu jendela */
+  devices: cacah,
+  steps: cacah,
+  jumps: cacah,
+  /** jumlah jendela tersimpan */
+  msgs: cacah,
+  bytes_raw: cacah,
+  bytes_sent: cacah,
+  /** rata-rata latensi yang ada (dibulatkan); null bila tidak ada */
+  latency_ms_avg: cacah.nullable(),
+});
+
+/** Penanda tantangan pada grafik; waktu dalam detik sejak awal sesi. */
+const penandaTantangan = z.strictObject({
+  id: idPendek,
+  kind: jenisTantangan,
+  target: targetTantangan,
+  start_s: cacah,
+  end_s: cacah,
+  status: z.enum(["berjalan", "selesai", "batal"]),
+  /** hanya tantangan kolektif (semua_diam) yang punya nilai */
+  success: z.boolean().nullable(),
+});
+
+/** Jawaban 200. `start`/`end` = waktu server (ms epoch); `end` = sekarang bila sesi masih aktif. */
+export const skemaRiwayatJawaban = z.strictObject({
+  session_id: idEntitas,
+  status: z.enum(["aktif", "selesai"]),
+  bucket_s: bucketS,
+  start: waktu,
+  end: waktu,
+  buckets: z.array(kotakRiwayat).min(1).max(MAKS_KOTAK_RIWAYAT),
+  challenges: z.array(penandaTantangan),
+});
+
+// ---------------------------------------------------------------------------
 // Panel dosen: login dan pengelolaan sesi (tugas 3.3)
 // ---------------------------------------------------------------------------
 
@@ -249,4 +321,6 @@ export type KeluarkanMassalJawaban = z.infer<typeof skemaKeluarkanMassalJawaban>
 export type BuatVirtual = z.infer<typeof skemaBuatVirtual>;
 export type BuatVirtualJawaban = z.infer<typeof skemaBuatVirtualJawaban>;
 export type HapusVirtualJawaban = z.infer<typeof skemaHapusVirtualJawaban>;
+export type RiwayatKueri = z.infer<typeof skemaRiwayatKueri>;
+export type RiwayatJawaban = z.infer<typeof skemaRiwayatJawaban>;
 export type Platform = z.infer<typeof platform>;

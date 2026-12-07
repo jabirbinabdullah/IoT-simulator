@@ -26,6 +26,7 @@ import {
   skemaKunciJoin,
   skemaLoginDosen,
   skemaPerintahDosen,
+  skemaRiwayatKueri,
   skemaTantanganPermintaan,
   type GantiNamaJawaban,
   type KeluarkanMassalJawaban,
@@ -44,6 +45,7 @@ import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
 import { PATH_MQTT, type LayananMqtt } from "../mqtt/broker.js";
 import type { StatusJoin } from "../status-join.js";
 import { melanggarNamaUnik, parse, tolakTerlaluSering } from "./bantu.js";
+import { CacheRiwayat, hitungRentang, susunRiwayat } from "./riwayat.js";
 
 export const NAMA_COOKIE = "dosen";
 export const PREFIX_DOSEN = "/api/dosen";
@@ -220,6 +222,8 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
   const emberPerintahSesi = new EmberToken({ ...BATAS_PERINTAH_SESI, jam: opsi.jam });
   const emberVirtual = new EmberToken({ ...BATAS_VIRTUAL_SESI, jam: opsi.jam });
   const izinOrigin = originDiizinkan(opsi.urlPublik, opsi.port);
+  // 3.9c opsi A: kotak riwayat yang stabil disimpan; dilupakan saat HP dikeluarkan / sesi dihapus.
+  const cacheRiwayat = new CacheRiwayat();
 
   const pembersih = setInterval(() => {
     emberIp.bersihkan();
@@ -261,6 +265,8 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
    */
   const keluarkanDanPutus = (req: FastifyRequest, sesiId: string, ids: readonly string[]): number => {
     const dicabut = repo.keluarkanPerangkat(sesiId, ids, opsi.jam());
+    // Jendela HP yang dicabut tidak lagi dihitung di riwayat → simpanan sesi ini usang.
+    if (dicabut.length > 0) cacheRiwayat.lupakan(sesiId);
     for (const id of dicabut) {
       try {
         opsi.mqtt.keluarkanPerangkat(sesiId, id);
@@ -385,6 +391,7 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       const sesi = sesiDariPath(req, balas);
       if (!sesi) return balas;
       repo.hapusSesi(sesi.id);
+      cacheRiwayat.lupakan(sesi.id);
       akhiriAtauHapus(sesi);
       return balas.status(204).send();
     });
@@ -567,6 +574,31 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       }
       const removed = keluarkanDanPutus(req, sesi.id, ids);
       const jawaban: KeluarkanMassalJawaban = { removed, skipped: ids.length - removed };
+      return balas.status(200).send(jawaban);
+    });
+
+    // --- riwayat untuk grafik (tugas 3.9c, P5) ---
+    // Hanya baca, hanya dosen, tanpa batas laju (Q3). Sesi aktif dan selesai sama-sama boleh.
+    dosen.get("/sesi/:id/riwayat", async (req, balas) => {
+      const sesi = sesiDariPath(req, balas);
+      if (!sesi) return balas;
+      const kueri = skemaRiwayatKueri.safeParse(req.query ?? {});
+      if (!kueri.success) {
+        const hanyaBucket = kueri.error.issues.every((i) => i.path[0] === "bucket_s");
+        if (hanyaBucket) return balas.status(400).send({ error: "bucket_tidak_valid" });
+        return parse(skemaRiwayatKueri, req.query ?? {}, balas) ?? balas;
+      }
+      const bucketS = kueri.data.bucket_s;
+      const rentang = hitungRentang(sesi, opsi.jam(), bucketS);
+      // Q5: tidak melebarkan kotak otomatis; panel memilih bucket_s yang lebih besar.
+      if (!rentang) return balas.status(400).send({ error: "terlalu_banyak_kotak" });
+      const jawaban = susunRiwayat(
+        sesi,
+        rentang,
+        bucketS,
+        cacheRiwayat.ambil(sesi, rentang, bucketS, opsi.jam(), (r, dari) => repo.riwayatJendela(sesi.id, r, dari)),
+        repo.tantanganSesi(sesi.id),
+      );
       return balas.status(200).send(jawaban);
     });
 
