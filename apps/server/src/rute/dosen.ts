@@ -42,10 +42,12 @@ import { ipKlien, kunciLajuIp, permintaanLokal } from "../keamanan/ip-klien.js";
 import { cocokKataSandi, DaftarLoginDosen, LAMA_LOGIN_MS } from "../keamanan/login-dosen.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
 import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
+import type { LayananIngest } from "../ingest/layanan-ingest.js";
 import { PATH_MQTT, type LayananMqtt } from "../mqtt/broker.js";
 import type { StatusJoin } from "../status-join.js";
 import { melanggarNamaUnik, parse, tolakTerlaluSering } from "./bantu.js";
 import { aliranDiawasi, buatLabel, potonganCsv, TUNGGU_EKSPOR_S } from "./ekspor.js";
+import { susunDaftarPerangkat } from "./perangkat.js";
 import { CacheRiwayat, hitungRentang, susunRiwayat } from "./riwayat.js";
 
 export const NAMA_COOKIE = "dosen";
@@ -185,7 +187,10 @@ export interface OpsiRuteDosen {
     | "kirimPerintah"
     | "kirimNamaDiganti"
     | "lupakanVirtual"
-  >;
+  > & {
+    /** keadaan langsung per perangkat untuk daftar perangkat (tugas 3.9e) */
+    readonly ingest: Pick<LayananIngest, "ambilKeadaan">;
+  };
   /** token MQTT hanya-baca untuk proyektor (tugas 3.5) */
   tokenMonitor: DaftarTokenMonitor;
   /** dipanggil saat sesi berakhir/dihapus: siaran MQTT + putuskan klien sesi itu */
@@ -577,6 +582,17 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       }
       const removed = keluarkanDanPutus(req, sesi.id, ids);
       const jawaban: KeluarkanMassalJawaban = { removed, skipped: ids.length - removed };
+      return balas.status(200).send(jawaban);
+    });
+
+    // --- daftar perangkat untuk panel dosen (tugas 3.9e, P9 + Q1–Q5) ---
+    // Hanya baca, hanya dosen, tanpa batas laju (Q4). Sesi aktif dan selesai sama-sama boleh (Q5).
+    dosen.get("/sesi/:id/perangkat", async (req, balas) => {
+      const sesi = sesiDariPath(req, balas);
+      if (!sesi) return balas;
+      const jawaban = susunDaftarPerangkat(sesi, repo.daftarPerangkatSesi(sesi.id), (id) =>
+        opsi.mqtt.ingest.ambilKeadaan(id),
+      );
       return balas.status(200).send(jawaban);
     });
 

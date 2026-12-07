@@ -4,7 +4,7 @@
  * Acuan: docs/skema-pesan.md §7
  */
 import { z } from "zod";
-import { ALFABET_KODE, PANJANG_KODE } from "../konstanta.js";
+import { AKTIVITAS, ALFABET_KODE, PANJANG_KODE } from "../konstanta.js";
 import { POLA_ID } from "../topik.js";
 import { polaGetar, teksSingkat, warnaHex } from "./perintah.js";
 import {
@@ -190,6 +190,51 @@ export const skemaBuatVirtualJawaban = z.strictObject({
 export const skemaHapusVirtualJawaban = z.strictObject({ removed: z.int().min(0) });
 
 // ---------------------------------------------------------------------------
+// GET /api/dosen/sesi/{id}/perangkat (tugas 3.9e, P9 + Q1–Q5)
+// ---------------------------------------------------------------------------
+
+/**
+ * Satu perangkat seperti yang dilihat panel dosen. TANPA token_hash, baterai (C13), dan kerangka
+ * nama. Angka langsung (aktivitas, langkah, % hilang, latensi) berasal dari memori server:
+ * null bila belum ada (HP baru, dikeluarkan, sesi selesai, atau setelah restart).
+ */
+const perangkatDosen = z.strictObject({
+  device_id: idEntitas,
+  nickname: namaPanggilan,
+  kind: z.enum(["hp", "virtual"]),
+  /** "sim" hanya untuk perangkat virtual */
+  platform: z.enum([...PLATFORM, "sim"]),
+  status: z.enum(["online", "offline", "latar"]),
+  joined_at: waktu,
+  last_seen: waktu.nullable(),
+  /** diisi bila HP sudah dikeluarkan (Q2); virtual yang dihapus tidak ditampilkan */
+  removed_at: waktu.nullable(),
+  activity: z.enum(AKTIVITAS).nullable(),
+  steps: cacah.nullable(),
+  jumps: cacah.nullable(),
+  /** persentase pesan hilang (celah seq) 0–100, dua desimal (sama dengan metrik) */
+  loss_pct: z.number().min(0).max(100).nullable(),
+  /** median latensi terakhir (ms, dibulatkan) */
+  latency_ms: cacah.nullable(),
+});
+
+/** Jawaban 200. Urut menurut waktu bergabung (Q4), tanpa paging. */
+export const skemaDaftarPerangkatJawaban = z.strictObject({
+  session_id: idEntitas,
+  status: z.enum(["aktif", "selesai"]),
+  counts: z.strictObject({
+    /** HP yang belum dikeluarkan */
+    hp: cacah,
+    hp_online: cacah,
+    hp_removed: cacah,
+    /** virtual aktif (belum dihapus) */
+    virtual: cacah,
+    virtual_online: cacah,
+  }),
+  devices: z.array(perangkatDosen),
+});
+
+// ---------------------------------------------------------------------------
 // GET /api/dosen/sesi/{id}/riwayat (tugas 3.9c, P5)
 // ---------------------------------------------------------------------------
 
@@ -323,4 +368,5 @@ export type BuatVirtualJawaban = z.infer<typeof skemaBuatVirtualJawaban>;
 export type HapusVirtualJawaban = z.infer<typeof skemaHapusVirtualJawaban>;
 export type RiwayatKueri = z.infer<typeof skemaRiwayatKueri>;
 export type RiwayatJawaban = z.infer<typeof skemaRiwayatJawaban>;
+export type DaftarPerangkatJawaban = z.infer<typeof skemaDaftarPerangkatJawaban>;
 export type Platform = z.infer<typeof platform>;

@@ -18,6 +18,7 @@ import {
   PILIHAN_BUCKET,
   skemaRiwayatKueri,
   skemaRiwayatJawaban,
+  skemaDaftarPerangkatJawaban,
   skemaKunciJoin,
   skemaLoginDosen,
   skemaSesiDosen,
@@ -877,5 +878,78 @@ describe("skema riwayat (3.9c, P5)", () => {
   it("diekspor lewat indeks paket", () => {
     expect(indeks.skemaRiwayatJawaban).toBe(skemaRiwayatJawaban);
     expect(indeks.skemaRiwayatKueri).toBe(skemaRiwayatKueri);
+  });
+});
+
+describe("GET /api/dosen/sesi/{id}/perangkat (tugas 3.9e)", () => {
+  const ok = (x: unknown) => skemaDaftarPerangkatJawaban.safeParse(x).success;
+  const perangkat = (o: Record<string, unknown> = {}) => ({
+    device_id: "hp000001",
+    nickname: "Rina",
+    kind: "hp",
+    platform: "android",
+    status: "online",
+    joined_at: 1,
+    last_seen: null,
+    removed_at: null,
+    activity: "jalan",
+    steps: 1,
+    jumps: 0,
+    loss_pct: 12.5,
+    latency_ms: 80,
+    ...o,
+  });
+  const jawaban = (o: Record<string, unknown> = {}) => ({
+    session_id: "sesi0001",
+    status: "aktif",
+    counts: { hp: 1, hp_online: 1, hp_removed: 0, virtual: 0, virtual_online: 0 },
+    devices: [perangkat()],
+    ...o,
+  });
+
+  it("menerima jawaban sah, termasuk virtual (platform sim) dan angka null", () => {
+    expect(ok(jawaban())).toBe(true);
+    expect(ok(jawaban({ devices: [] }))).toBe(true);
+    const nol = { activity: null, steps: null, jumps: null, loss_pct: null, latency_ms: null };
+    expect(ok(jawaban({ devices: [perangkat({ kind: "virtual", platform: "sim", nickname: "sim-0001", ...nol })] }))).toBe(true);
+    expect(ok(jawaban({ devices: [perangkat({ status: "latar", removed_at: 5 })] }))).toBe(true);
+  });
+
+  it("menolak kolom rahasia/pribadi dan field tambahan", () => {
+    expect(ok(jawaban({ devices: [perangkat({ token_hash: "x" })] }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ battery: 0.8 })] }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ nama_kerangka: "rina" })] }))).toBe(false);
+    expect(ok(jawaban({ extra: 1 }))).toBe(false);
+    expect(ok(jawaban({ counts: { hp: 1 } }))).toBe(false);
+  });
+
+  it("menolak nilai di luar batas", () => {
+    expect(ok(jawaban({ devices: [perangkat({ loss_pct: 100.1 })] }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ loss_pct: -1 })] }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ latency_ms: 1.5 })] }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ kind: "tablet" })] }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ status: "mati" })] }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ activity: "terbang" })] }))).toBe(false);
+    expect(ok(jawaban({ status: "x" }))).toBe(false);
+  });
+
+  it("menolak ID/nama rusak, hitungan negatif, dan bidang wajib yang hilang", () => {
+    expect(ok(jawaban({ devices: [perangkat({ device_id: "../x" })] }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ nickname: "" })] }))).toBe(false);
+    expect(ok(jawaban({ session_id: "BUKAN ID" }))).toBe(false);
+    expect(ok(jawaban({ counts: { hp: -1, hp_online: 0, hp_removed: 0, virtual: 0, virtual_online: 0 } }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ steps: -1 })] }))).toBe(false);
+    expect(ok(jawaban({ devices: [perangkat({ platform: "windows" })] }))).toBe(false);
+    const { removed_at: _hapus, ...tanpaRemoved } = perangkat();
+    expect(ok(jawaban({ devices: [tanpaRemoved] }))).toBe(false);
+    expect(ok({ session_id: "sesi0001", status: "aktif", devices: [] })).toBe(false);
+  });
+
+  it("menerima batas loss_pct 0 dan 100", () => {
+    expect(ok(jawaban({ devices: [perangkat({ loss_pct: 0 }), perangkat({ loss_pct: 100 })] }))).toBe(true);
+  });
+
+  it("diekspor lewat indeks paket", () => {
+    expect(indeks.skemaDaftarPerangkatJawaban).toBe(skemaDaftarPerangkatJawaban);
   });
 });
