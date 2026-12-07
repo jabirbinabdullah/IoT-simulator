@@ -5,7 +5,7 @@
  * Acuan: docs/skema-pesan.md §3
  */
 import { z } from "zod";
-import { idPendek, teksTampil, versi, waktu } from "./umum.js";
+import { idPendek, namaPanggilan, teksTampil, versi, waktu } from "./umum.js";
 
 /** Bagian yang sama di semua perintah. */
 const dasar = { v: versi, id: idPendek, ts: waktu };
@@ -41,6 +41,8 @@ export const skemaPerintah = z.discriminatedUnion("type", [
     rank: z.int().min(1).nullable(),
   }),
   z.strictObject({ ...dasar, type: z.literal("dikeluarkan") }),
+  /** Dosen mengganti nama panggilan HP ini (tugas 3.8d, K12). */
+  z.strictObject({ ...dasar, type: z.literal("nama_diganti"), nickname: namaPanggilan }),
 ]);
 
 export type Perintah = z.infer<typeof skemaPerintah>;

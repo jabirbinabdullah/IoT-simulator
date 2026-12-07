@@ -180,6 +180,9 @@ export function buatRepositori(db: BasisData) {
     kerangkaDipakai: db.prepare<[string, string], { ada: number }>(
       "SELECT 1 AS ada FROM perangkat WHERE sesi_id = ? AND nama_kerangka = ? AND dicabut_pada IS NULL",
     ),
+    kerangkaDipakaiSelain: db.prepare<[string, string, string], { ada: number }>(
+      "SELECT 1 AS ada FROM perangkat WHERE sesi_id = ? AND nama_kerangka = ? AND id <> ? AND dicabut_pada IS NULL",
+    ),
     perbaruiStatusPerangkat: db.prepare<[StatusPerangkat, number, string]>(
       // Perangkat yang sudah dicabut tidak boleh tampak "online" lagi (MUST-DO review 3.2).
       "UPDATE perangkat SET status = ?, terakhir_terlihat = ? WHERE id = ? AND dicabut_pada IS NULL",
@@ -436,6 +439,12 @@ export function buatRepositori(db: BasisData) {
     /** Apakah kerangka nama ini sudah dipakai perangkat aktif di sesi ini? */
     kerangkaDipakai: (sesiId: string, kerangka: string): boolean =>
       s.kerangkaDipakai.get(sesiId, kerangka) !== undefined,
+    /**
+     * Seperti kerangkaDipakai, tetapi perangkat `kecualiId` sendiri tidak dihitung: ganti nama ke
+     * nama yang tampak sama dengan namanya sendiri (mis. "Rina" → "rina") boleh (3.8d, keputusan lead 7).
+     */
+    kerangkaDipakaiSelain: (sesiId: string, kerangka: string, kecualiId: string): boolean =>
+      s.kerangkaDipakaiSelain.get(sesiId, kerangka, kecualiId) !== undefined,
     namaDiSesi: (sesiId: string): string[] => s.namaDiSesi.all(sesiId).map((r) => r.nama_panggilan),
     /** Apakah perangkat aktif di sesi ini sudah memakai nama yang tampak sama (kerangka sama)? Untuk pesan galat ramah. */
     namaMiripDipakai: (sesiId: string, nama: string): boolean =>

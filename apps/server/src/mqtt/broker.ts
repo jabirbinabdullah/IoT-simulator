@@ -720,6 +720,15 @@ export class LayananMqtt {
     return tujuan.length;
   }
 
+  /**
+   * Ganti nama oleh dosen (tugas 3.8d, K12): beri tahu HP itu lewat perintah `nama_diganti`
+   * (QoS 1). Galat publish hanya dicatat; nama di DB dan leaderboard sudah berubah.
+   */
+  kirimNamaDiganti(sesiId: string, perangkatId: string, nickname: string): void {
+    const perintah: Perintah = { v: VERSI_SKEMA, id: buatIdPendek(), ts: this.opsi.jam(), type: "nama_diganti", nickname };
+    this.terbitkanAman(topikPerangkat(sesiId, perangkatId, "perintah"), perintah, "perintah nama_diganti gagal");
+  }
+
   // -------------------------------------------------------------------------
 
   /** Identitas klien dari username/password, atau null. Urutan cek: B2 + review 3.3 I2. */

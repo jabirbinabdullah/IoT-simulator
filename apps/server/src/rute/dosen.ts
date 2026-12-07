@@ -17,11 +17,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   idEntitas,
   skemaBuatSesi,
+  skemaGantiNama,
   skemaKeluarkanMassal,
   skemaKunciJoin,
   skemaLoginDosen,
   skemaPerintahDosen,
   skemaTantanganPermintaan,
+  type GantiNamaJawaban,
   type KeluarkanMassalJawaban,
   type MonitorTokenJawaban,
   type PerintahJawaban,
@@ -30,13 +32,14 @@ import {
 } from "@iot/shared";
 import type { BarisSesi, Repositori } from "../db/repositori.js";
 import { buatId, buatKodeJoin } from "../keamanan/acak.js";
+import { cekNama } from "../keamanan/nama.js";
 import { ipKlien, kunciLajuIp, permintaanLokal } from "../keamanan/ip-klien.js";
 import { cocokKataSandi, DaftarLoginDosen, LAMA_LOGIN_MS } from "../keamanan/login-dosen.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
 import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
 import { PATH_MQTT, type LayananMqtt } from "../mqtt/broker.js";
 import type { StatusJoin } from "../status-join.js";
-import { parse, tolakTerlaluSering } from "./bantu.js";
+import { melanggarNamaUnik, parse, tolakTerlaluSering } from "./bantu.js";
 
 export const NAMA_COOKIE = "dosen";
 export const PREFIX_DOSEN = "/api/dosen";
@@ -155,7 +158,10 @@ export interface OpsiRuteDosen {
   jam: () => number;
   statusJoin: StatusJoin;
   /** broker MQTT: memutus perangkat yang dikeluarkan (tugas 3.5) */
-  mqtt: Pick<LayananMqtt, "keluarkanPerangkat" | "mulaiTantangan" | "batalTantangan" | "kirimPerintah">;
+  mqtt: Pick<
+    LayananMqtt,
+    "keluarkanPerangkat" | "mulaiTantangan" | "batalTantangan" | "kirimPerintah" | "kirimNamaDiganti"
+  >;
   /** token MQTT hanya-baca untuk proyektor (tugas 3.5) */
   tokenMonitor: DaftarTokenMonitor;
   /** dipanggil saat sesi berakhir/dihapus: siaran MQTT + putuskan klien sesi itu */
@@ -475,6 +481,42 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
         return balas.status(409).send({ error: "sudah_dikeluarkan" });
       }
       return balas.status(204).send();
+    });
+
+    // --- ganti nama panggilan yang tidak pantas (tugas 3.8d, K12, K13) ---
+    dosen.patch("/perangkat/:id", async (req, balas) => {
+      const id = idEntitas.safeParse((req.params as { id?: unknown }).id);
+      if (!id.success) return balas.status(400).send({ error: "id_tidak_valid" });
+      const body = parse(skemaGantiNama, req.body, balas);
+      if (!body) return balas;
+      // Keputusan lead 8: hanya HP asli. Virtual dijawab sama dengan yang tidak ada (seperti P2).
+      const p = repo.ambilPerangkat(id.data);
+      if (!p || p.jenis !== "hp") return balas.status(404).send({ error: "perangkat_tidak_ditemukan" });
+      if (repo.ambilSesi(p.sesi_id)?.status !== "aktif") {
+        return balas.status(409).send({ error: "sesi_sudah_selesai" });
+      }
+      if (p.dicabut_pada !== null) return balas.status(409).send({ error: "sudah_dikeluarkan" });
+      const cek = cekNama(body.nickname);
+      if (!cek.ok) return balas.status(400).send({ error: cek.alasan });
+      // K12: tanpa akhiran otomatis. Nama yang tampak sama dengan nama HP ini sendiri boleh (lead 7).
+      if (repo.kerangkaDipakaiSelain(p.sesi_id, cek.kerangka, p.id)) {
+        return balas.status(409).send({ error: "nama_dipakai" });
+      }
+      try {
+        if (!repo.gantiNama(p.id, body.nickname)) return balas.status(409).send({ error: "sudah_dikeluarkan" });
+      } catch (galat) {
+        // Lapis kedua: indeks unik kerangka per sesi (HP aktif).
+        if (melanggarNamaUnik(galat)) return balas.status(409).send({ error: "nama_dipakai" });
+        throw galat;
+      }
+      // K13: tanpa peristiwa. Nama di leaderboard ikut berubah pada tick berikutnya (kewajiban 3).
+      try {
+        opsi.mqtt.kirimNamaDiganti(p.sesi_id, p.id, body.nickname);
+      } catch (galat) {
+        req.log.error({ err: galat }, "kirim nama_diganti gagal");
+      }
+      const jawaban: GantiNamaJawaban = { device_id: p.id, nickname: body.nickname };
+      return balas.status(200).send(jawaban);
     });
 
     // --- keluarkan massal (tugas 3.8d, K11) ---

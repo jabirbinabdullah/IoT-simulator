@@ -693,6 +693,38 @@ describe("repositori: hitungPerangkatAktif dan kerangkaDipakai (tugas 3.4)", () 
   it("kerangkaDipakai aman terhadap masukan berisi tanda kutip SQL", () => {
     expect(repo.kerangkaDipakai("sesi0001", "x' OR '1'='1")).toBe(false);
   });
+
+  describe("kerangkaDipakaiSelain (3.8d, K12)", () => {
+    it("perangkat itu sendiri tidak dihitung (Rina -> rina boleh)", () => {
+      repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Rina" }));
+      expect(repo.kerangkaDipakai("sesi0001", "rina")).toBe(true);
+      expect(repo.kerangkaDipakaiSelain("sesi0001", "rina", "p1")).toBe(false);
+    });
+
+    it("perangkat aktif lain dengan kerangka sama dihitung", () => {
+      repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Rina" }));
+      repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Budi" }));
+      expect(repo.kerangkaDipakaiSelain("sesi0001", "rina", "p2")).toBe(true);
+      expect(repo.kerangkaDipakaiSelain("sesi0001", "rina", "tidakada")).toBe(true);
+    });
+
+    it("perangkat yang sudah dicabut tidak dihitung", () => {
+      repo.tambahPerangkat(perangkatBaru({ id: "p1", nama_panggilan: "Rina" }));
+      repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Budi" }));
+      repo.cabutPerangkat("p1", 50);
+      expect(repo.kerangkaDipakaiSelain("sesi0001", "rina", "p2")).toBe(false);
+    });
+
+    it("sesi lain tidak dihitung", () => {
+      repo.tambahPerangkat(perangkatBaru({ id: "x1", sesi_id: "sesi0002", nama_panggilan: "Rina" }));
+      repo.tambahPerangkat(perangkatBaru({ id: "p2", nama_panggilan: "Budi" }));
+      expect(repo.kerangkaDipakaiSelain("sesi0001", "rina", "p2")).toBe(false);
+    });
+
+    it("aman terhadap masukan berisi tanda kutip SQL", () => {
+      expect(repo.kerangkaDipakaiSelain("sesi0001", "x' OR '1'='1", "p1")).toBe(false);
+    });
+  });
 });
 
 describe("repositori: pertanyaan statistik (3.7b)", () => {

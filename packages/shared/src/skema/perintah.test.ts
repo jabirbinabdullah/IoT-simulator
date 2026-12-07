@@ -206,6 +206,40 @@ describe("skema perintah", () => {
   });
 });
 
+describe("perintah nama_diganti (3.8d, K12)", () => {
+  const NAMA = { ...DASAR, type: "nama_diganti", nickname: "Budi" };
+
+  it("menerima nama panggilan yang sah", () => {
+    expect(lolos(NAMA)).toBe(true);
+    expect(lolos({ ...NAMA, nickname: "Café Zoë" })).toBe(true);
+  });
+
+  it("menolak nickname yang hilang, kosong, atau bukan teks", () => {
+    const { nickname: _n, ...tanpa } = NAMA;
+    expect(lolos(tanpa)).toBe(false);
+    for (const n of ["", "   ", 123, null, ["Budi"]]) {
+      expect(lolos({ ...NAMA, nickname: n }), String(n)).toBe(false);
+    }
+  });
+
+  it("menolak nickname yang terlalu panjang atau berisi karakter tersembunyi", () => {
+    expect(lolos({ ...NAMA, nickname: "a".repeat(200) })).toBe(false);
+    for (const n of ["a‮b", "a\nb", "a\u0000b", "a​b"]) {
+      expect(lolos({ ...NAMA, nickname: n }), JSON.stringify(n)).toBe(false);
+    }
+  });
+
+  it("menolak field tambahan", () => {
+    expect(lolos({ ...NAMA, reason: "kasar" })).toBe(false);
+  });
+
+  it("menormalkan nama lebar penuh ke NFKC", () => {
+    const hasil = skemaPerintah.safeParse({ ...NAMA, nickname: "Ｂｕｄｉ" });
+    expect(hasil.success).toBe(true);
+    if (hasil.success && hasil.data.type === "nama_diganti") expect(hasil.data.nickname).toBe("Budi");
+  });
+});
+
 describe("teks pesan perintah (review 2.9)", () => {
   const pesan = (text: string) => lolos({ ...PESAN, text });
 

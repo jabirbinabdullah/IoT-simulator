@@ -27,7 +27,7 @@ import { PATH_MQTT } from "../mqtt/broker.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
 import { buatToken, hashToken } from "../keamanan/token.js";
 import type { StatusJoin } from "../status-join.js";
-import { parse, tolakTerlaluSering } from "./bantu.js";
+import { melanggarNamaUnik, parse, tolakTerlaluSering } from "./bantu.js";
 
 
 /** Ember join per IP: longgar, karena ±60 HP sering keluar lewat satu NAT kampus (B3). */
@@ -47,13 +47,6 @@ export interface OpsiRuteJoin {
   repo: Repositori;
   jam: () => number;
   statusJoin: StatusJoin;
-}
-
-/** Galat SQLite dari indeks unik kerangka nama (migrasi 003)? */
-function melanggarNamaUnik(galat: unknown): boolean {
-  if (!(galat instanceof Error)) return false;
-  const kode = (galat as { code?: unknown }).code;
-  return kode === "SQLITE_CONSTRAINT_UNIQUE" && galat.message.includes("nama_kerangka");
 }
 
 export function ruteJoin(app: FastifyInstance, opsi: OpsiRuteJoin): void {
