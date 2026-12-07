@@ -611,6 +611,26 @@ describe("Agregator T7/U1: loss_pct", () => {
     expect(metrikTerakhir().l2.loss_pct).toBe(0);
   });
 
+  it("dua HP (jumlah genap) dengan persen tak bulat: median dihitung dari persen per HP yang sudah dibulatkan", () => {
+    // HP 1: hilang 1 dari 3 = 33,33 (dibulatkan dari 33,3333...); HP 2: hilang 2 dari 4 = 50.
+    // Perilaku baru (3.10 K-2): median(33,33 ; 50) = 41,665 -> dibulatkan. Dulu median(33,3333 ; 50) = 41,6667 -> 41,67.
+    // Selisih paling besar 0,01 poin; tes ini mencatat perilaku baru dan membatasi selisihnya.
+    const a = tambah(1);
+    kirimStatus(a);
+    kirimTel(a, { seq: 0 });
+    jam.t += 1500;
+    kirimTel(a, { seq: 2 }); // seq 1 hilang
+    const b = tambah(2);
+    kirimStatus(b);
+    kirimTel(b, { seq: 0 });
+    jam.t += 1500;
+    kirimTel(b, { seq: 3 }); // seq 1 dan 2 hilang
+    tick();
+    const hasil = metrikTerakhir().l2.loss_pct;
+    expect(Math.abs(hasil - 41.6667)).toBeLessThanOrEqual(0.01 + 1e-9);
+    expect(hasil).toBe(Math.round(((33.33 + 50) / 2) * 100) / 100);
+  });
+
   it("HP yang belum menerima pesan apa pun tidak ikut median", () => {
     tambah(1);
     kirimStatus(idPerangkat(1)); // tanpa telemetri
