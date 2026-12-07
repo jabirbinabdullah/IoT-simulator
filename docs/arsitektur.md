@@ -73,7 +73,7 @@ dua lapisan. Inilah poin pedagogis utamanya.
 | `apps/web` → `/proyektor` | browser laptop | dashboard hanya-baca, visualisasi aliran 4 lapisan |
 | `apps/web` → `/dosen` | browser laptop | login, kelola sesi, tantangan, perintah, daftar perangkat, ekspor CSV |
 | `apps/server` | laptop dosen | Fastify (HTTP + file statis), Aedes (MQTT over WS di `/mqtt`), auth/ACL, ingest, agregasi, aturan, SQLite |
-| `apps/simulator` | laptop dosen | CLI: N perangkat virtual, sinyal sintetis → pipeline edge → MQTT |
+| `apps/simulator` | laptop dosen | N perangkat virtual: sinyal sintetis → pipeline edge → server. Berjalan **di dalam proses server** (Fase 4), bukan klien MQTT terpisah, karena broker hanya menerima 300 koneksi (keputusan lead 3.9) |
 | `scripts/start-kelas` | laptop dosen | jalankan server + `cloudflared` + tampilkan URL & QR |
 
 Satu proses server, satu port (3000), satu URL publik: halaman web, REST API, dan MQTT berbagi
@@ -153,7 +153,8 @@ Jenis tantangan MVP:
 | `langkah_n` | perangkat mencapai N langkah | individu |
 | `semua_diam` | ≥ 90% HP online berstatus `diam` selama 10 detik berturut-turut | kolektif — seluruh kelas menang/kalah bersama |
 
-Perangkat virtual ikut tantangan tetapi **tidak masuk leaderboard** (diberi label "virtual").
+Perangkat virtual **tidak ikut tantangan dan tidak masuk leaderboard**; datanya ditampilkan
+terpisah (keputusan lead 3.9, K8 tetap berlaku).
 
 ## 6. Siklus hidup HP (state machine)
 
@@ -489,7 +490,7 @@ keluarkan massal + ganti nama.
   transaksi). Restart server atau sesi berakhir → tantangan berjalan menjadi `batal`.
 - **K7:** `rules_fired` = total aturan yang terpicu sejak sesi mulai (HP selesai, `semua_diam`
   tercapai, waktu habis), seperti D4.
-- **K8:** di 3.8 hanya HP asli yang ikut dihitung; perangkat virtual diputuskan di 3.9.
+- **K8:** hanya HP asli yang ikut dihitung; di 3.9 diputuskan tetap begitu (perangkat virtual tidak ikut tantangan).
 - **K9:** perintah `to: "semua"`: `getar`/`warna` dikirim per HP (QoS 1 ke tiap HP aktif); `pesan`
   dikirim sebagai **siaran `pengumuman`** (satu pesan) — contoh *unicast vs broadcast*.
 - **K10 (B5):** ember per tujuan 1/detik + ember per sesi 30/menit → `429` + `Retry-After`.
@@ -564,7 +565,7 @@ Keputusan rinci 3.8c perintah (lead, 04-12-2026):
   satu HP = 1. Angka ini memperlihatkan beda *unicast* dan *broadcast* di kelas.
 - **P2:** tujuan tunggal hanya HP asli milik sesi itu; ID yang tidak ada, milik sesi lain, atau
   virtual → `404 perangkat_tidak_ditemukan`; sudah dikeluarkan → `409 sudah_dikeluarkan`.
-  Ditinjau ulang di 3.9.
+  Ditinjau ulang di 3.9: tetap berlaku.
 - **P3:** peristiwa `perintah` berisi `{type, to: semua|satu, jumlah}`; `perangkat_id` = HP
   tujuan untuk perintah tunggal, `null` untuk `semua`.
 - **P4:** galat publish yang dilaporkan Aedes belakangan (lewat callback) juga dicatat ke log.
@@ -633,8 +634,57 @@ flowchart TD
 - **Ganti nama (K12):** hanya HP asli; sesi sudah selesai → `409`; boleh mengganti ke nama yang
   kerangkanya sama dengan nama sendiri (mis. "Rina" → "rina"). HP yang offline bisa tidak menerima
   `nama_diganti`; leaderboard tetap memakai nama baru.
-- Beda yang disengaja: keluarkan **tunggal** tetap berlaku untuk perangkat virtual dan sesi yang
-  sudah selesai (perilaku sejak 3.5), sedangkan keluarkan massal menolak keduanya.
+- ~~Beda yang disengaja: keluarkan tunggal tetap berlaku untuk perangkat virtual dan sesi yang
+  sudah selesai.~~ Dihapus di 3.9 (P4): keluarkan tunggal kini mengikuti aturan massal.
+
+### Riwayat, ekspor CSV, perangkat virtual (tugas 3.9, disetujui lead 07-12-2026, P1–P10)
+
+```mermaid
+flowchart LR
+  D["Panel dosen"] -->|"POST …/virtual {count}"| R["baris perangkat jenis=virtual<br/>(tanpa token yang bisa login)"]
+  G["Penggerak (Fase 4) / tes"] -->|"telemetri"| V["terbitkan virtual"]
+  V --> I{"ingest.terima<br/>(ember, zod, K3, seq)"}
+  I -->|"gagal"| X["dibuang"]
+  I -->|"lolos"| L["lolosIngest + antrean terbit"] --> P["proyektor<br/>(authorizeForward tidak dilonggarkan)"]
+  I --> S["statistik: online.virtual, metrik L1/L2"]
+  I -.->|"hanya bila SIMPAN_VIRTUAL=1"| DB[("jendela_aktivitas")]
+```
+
+Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual · **3.9c** riwayat ·
+**3.9d** ekspor CSV · **3.9e** daftar perangkat untuk panel dosen.
+
+- **P1:** di 3.9 dibangun "pintu masuk" virtual di server (buat, hapus, jalur telemetri). Pembangkit
+  sinyal (`buatSinyal` → `PipelineEdge`) dikerjakan di Fase 4, di dalam proses server. Klien MQTT
+  terpisah tidak bisa mencapai 1000 perangkat (batas 300 koneksi dan 150 per IP).
+- **P2 (K8 tetap):** perangkat virtual tidak ikut tantangan dan leaderboard; tidak dihitung di
+  `activities` dan `total_steps`, tetapi dihitung di `online.virtual` dan metrik L1/L2.
+- **P3 (P2 3.8c tetap):** perintah, ganti nama, dan keluarkan massal ke perangkat virtual →
+  `404 perangkat_tidak_ditemukan`. Perangkat virtual hanya dikelola lewat `…/virtual`.
+- **P4:** keluarkan tunggal = aturan massal: virtual → `404`, sesi selesai → `409 sesi_sudah_selesai`.
+- **3.9a buat/hapus:** `POST …/sesi/{id}/virtual {count: 1–1000}` → `201 {created, total}`; paling
+  banyak 1000 virtual aktif dan 3000 baris virtual per sesi (termasuk yang dihapus) →
+  `409 batas_virtual` tanpa membuat sebagian; `DELETE …/virtual` → `200 {removed}` (semua virtual
+  aktif sesi itu). Sesi selesai → `409`. Nama `sim-0001` dst. (melanjutkan nomor baris), kerangka
+  `virtual:<id>` sehingga tidak pernah bentrok dengan nama HP. Satu peristiwa ringkas per
+  permintaan (`gabung` / `dikeluarkan`, `perangkat_id` null, detail `{jenis: "virtual", jumlah}`),
+  tanpa migrasi. `token_hash` bukan hash sah, dan autentikasi broker menolak `jenis = 'virtual'`
+  dengan alasan `virtual` sebelum token dibandingkan.
+- **3.9b telemetri virtual (T10):** lewat `ingest.terima` + `lolosIngest` + antrean terbit;
+  diteruskan ke proyektor; tidak disimpan ke DB kecuali `SIMPAN_VIRTUAL=1`; tanpa peristiwa status
+  per perangkat (penolakan `tolak_*` tetap dicatat dengan peredam). Setelah server restart
+  perangkat virtual tetap tercatat tetapi offline.
+- **P5 riwayat:** `?bucket_s=` 10/30/60/300 (bawaan 60), paling banyak 1000 kotak (lebih → `400`).
+  Per kotak: jumlah jendela per aktivitas, perangkat aktif, langkah, lompatan, pesan, byte
+  mentah/terkirim, rata-rata latensi. Hanya HP asli yang belum dikeluarkan, ditambah penanda
+  tantangan. Berlaku untuk sesi aktif dan selesai.
+- **P6–P8 ekspor CSV:** label `p01…pNN` dibagikan acak **baru setiap ekspor**. Kolom: `perangkat,
+  jenis, t_detik, seq, aktivitas, keyakinan, langkah, lompatan, mag_rata, mag_std, frek_dominan,
+  puncak_g, min_g, bytes_mentah, bytes_terkirim, latensi_ms`. Tanpa nama, ID asli, platform,
+  baterai (C13), `ts_perangkat`, dan jam absolut; HP yang dikeluarkan tidak ikut. Koma + titik
+  desimal (RFC 4180, UTF-8), nama file `sesi-<id>.csv`, dikirim per potongan, satu ekspor sekaligus
+  (`429` bila sedang berjalan).
+- **P9:** `GET …/sesi/{id}/perangkat` untuk panel dosen (tanpa `token_hash`).
+- **P10:** tes soket yang kadang ETIMEDOUT diselidiki di 3.10.
 
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
@@ -655,7 +705,9 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `DELETE /api/dosen/sesi/{id}` | dosen | hapus sesi beserta seluruh datanya |
 | `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai (`201 {id, kind, target, ends_at}`) / batalkan (`204`) tantangan; `409 tantangan_berjalan`, `409 tidak_ada_tantangan`, `409 sesi_sudah_selesai` (3.8b); `429` bila lebih dari 1× per 2 dtk per sesi (R-2) |
 | `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke `semua` atau satu HP → `200 {sent}`; `404 perangkat_tidak_ditemukan`, `409 sudah_dikeluarkan`, `409 sesi_sudah_selesai`, `429` (1/dtk per tujuan, 30/menit per sesi) (3.8c) |
-| `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token, kirim perintah `dikeluarkan`, putuskan koneksi (204; 409 bila sudah dikeluarkan) |
+| `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token, kirim perintah `dikeluarkan`, putuskan koneksi (204; 409 bila sudah dikeluarkan); sejak 3.9: virtual → `404`, sesi selesai → `409 sesi_sudah_selesai` |
+| `POST /api/dosen/sesi/{id}/virtual` | dosen | `{count}` 1–1000 → `201 {created, total}`; `409 batas_virtual` (1000 aktif / 3000 baris), `409 sesi_sudah_selesai` (3.9a) |
+| `DELETE /api/dosen/sesi/{id}/virtual` | dosen | hapus semua perangkat virtual aktif → `200 {removed}`; `409 sesi_sudah_selesai` (3.9a) |
 | `POST /api/dosen/sesi/{id}/keluarkan-massal` | dosen | `{device_ids}` 1–100 HP sesi ini → `200 {removed, skipped}`; satu ID asing → `404 perangkat_tidak_ditemukan` (tidak ada yang berubah); `409 sesi_sudah_selesai` (3.8d, K11) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan HP asli `{nickname}` → `200 {device_id, nickname}` + perintah `nama_diganti`; `400 nama_tidak_pantas`, `404 perangkat_tidak_ditemukan`, `409 nama_dipakai` / `sudah_dikeluarkan` / `sesi_sudah_selesai` (3.8d, K12) |
 | `GET /api/dosen/sesi/{id}/riwayat` | dosen | data agregat untuk grafik |

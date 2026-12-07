@@ -3,6 +3,8 @@ import { bukaBasisData, type BasisData } from "./basisdata.js";
 import {
   buatRepositori,
   JENIS_PERISTIWA,
+  kerangkaVirtual,
+  namaVirtual,
   type BarisJendela,
   type JenisPeristiwa,
   type PerangkatBaru,
@@ -1175,5 +1177,182 @@ describe("repositori: keluarkanPerangkat (3.8d, satu transaksi)", () => {
     db.exec("DROP TRIGGER gagal_di_hp3");
     expect(repo.keluarkanPerangkat("sesi0001", ["hp000001", "hp000002", "hp000003"], 6000)).toHaveLength(3);
     expect(dikeluarkan()).toHaveLength(3);
+  });
+});
+
+describe("repositori: perangkat virtual (3.9a)", () => {
+  const TOKEN = "virtual";
+  const ids = (awal: number, n: number) =>
+    Array.from({ length: n }, (_, i) => `vir${String(awal + i).padStart(5, "0")}`);
+  const peristiwa = (jenis: string, sesi = "sesi0001") =>
+    repo.peristiwaTerbaru(sesi, 100).filter((e) => e.jenis === jenis);
+  const hpAktif = (id: string, nama: string) =>
+    repo.tambahPerangkat(perangkatBaru({ id, nama_panggilan: nama }));
+
+  beforeEach(() => {
+    repo.buatSesi(sesiBaru());
+  });
+
+  it("namaVirtual memberi nomor 4 digit dan kerangkaVirtual memakai awalan virtual:", () => {
+    expect(namaVirtual(1)).toBe("sim-0001");
+    expect(namaVirtual(1000)).toBe("sim-1000");
+    expect(namaVirtual(12345)).toBe("sim-12345");
+    expect(kerangkaVirtual("abc")).toBe("virtual:abc");
+  });
+
+  it("tambahVirtual membuat baris bernomor berurutan berjenis virtual, platform sim, tanpa login", () => {
+    repo.tambahVirtual("sesi0001", ids(1, 3), TOKEN, 5000);
+    const semua = repo.idVirtualAktif("sesi0001");
+    expect(semua).toEqual(ids(1, 3));
+    const p = semua.map((id) => repo.ambilPerangkat(id)!);
+    expect(p.map((x) => x.nama_panggilan)).toEqual(["sim-0001", "sim-0002", "sim-0003"]);
+    expect(p.every((x) => x.jenis === "virtual" && x.platform === "sim")).toBe(true);
+    expect(p.every((x) => x.token_hash === TOKEN && x.bergabung_pada === 5000)).toBe(true);
+    expect(p.every((x) => x.status === "offline" && x.dicabut_pada === null)).toBe(true);
+  });
+
+  it("mencatat tepat SATU peristiwa gabung tanpa perangkat dengan jumlah yang benar", () => {
+    repo.tambahVirtual("sesi0001", ids(1, 50), TOKEN, 5000);
+    const ev = peristiwa("gabung");
+    expect(ev).toHaveLength(1);
+    expect(ev[0]!.perangkat_id).toBeNull();
+    expect(ev[0]!.waktu).toBe(5000);
+    expect(JSON.parse(ev[0]!.detail!)).toEqual({ jenis: "virtual", jumlah: 50 });
+  });
+
+  it("daftar kosong tidak membuat baris maupun peristiwa", () => {
+    repo.tambahVirtual("sesi0001", [], TOKEN, 5000);
+    expect(repo.idVirtualAktif("sesi0001")).toEqual([]);
+    expect(peristiwa("gabung")).toEqual([]);
+  });
+
+  it("satu elemen: nama sim-0001 dan satu peristiwa berjumlah 1", () => {
+    repo.tambahVirtual("sesi0001", ["vir00001"], TOKEN, 5000);
+    expect(repo.ambilPerangkat("vir00001")!.nama_panggilan).toBe("sim-0001");
+    expect(JSON.parse(peristiwa("gabung")[0]!.detail!).jumlah).toBe(1);
+  });
+
+  it("gagal di tengah: tidak ada baris dan tidak ada peristiwa tersisa (transaksi dibatalkan)", () => {
+    // id kembar di urutan ketiga membuat INSERT gagal (kunci utama) setelah dua baris masuk
+    expect(() => repo.tambahVirtual("sesi0001", ["vir00001", "vir00002", "vir00001"], TOKEN, 5000)).toThrow();
+    expect(repo.idVirtualAktif("sesi0001")).toEqual([]);
+    expect(repo.hitungPerangkat("sesi0001", "virtual")).toBe(0);
+    expect(peristiwa("gabung")).toEqual([]);
+  });
+
+  it("gagal mencatat peristiwa juga membatalkan semua baris perangkat", () => {
+    db.exec(
+      `CREATE TRIGGER gagal_gabung BEFORE INSERT ON peristiwa
+       BEGIN SELECT RAISE(ABORT, 'gagal sengaja'); END`,
+    );
+    expect(() => repo.tambahVirtual("sesi0001", ids(1, 5), TOKEN, 5000)).toThrow(/gagal sengaja/);
+    expect(repo.hitungPerangkat("sesi0001", "virtual")).toBe(0);
+  });
+
+  it("nomor terus naik setelah penghapusan: tidak memakai ulang sim-0001", () => {
+    repo.tambahVirtual("sesi0001", ids(1, 2), TOKEN, 5000);
+    repo.hapusVirtual("sesi0001", 6000);
+    repo.tambahVirtual("sesi0001", ids(3, 2), TOKEN, 7000);
+    const nama = repo.idVirtualAktif("sesi0001").map((id) => repo.ambilPerangkat(id)!.nama_panggilan);
+    expect(nama).toEqual(["sim-0003", "sim-0004"]);
+  });
+
+  it("tambah kedua kali melanjutkan nomor dan tidak bentrok dengan yang sudah ada", () => {
+    repo.tambahVirtual("sesi0001", ids(1, 2), TOKEN, 5000);
+    repo.tambahVirtual("sesi0001", ids(3, 2), TOKEN, 5001);
+    expect(repo.idVirtualAktif("sesi0001")).toEqual(ids(1, 4));
+    expect(repo.ambilPerangkat("vir00004")!.nama_panggilan).toBe("sim-0004");
+  });
+
+  it("penomoran dihitung per sesi dan HP tidak ikut dihitung", () => {
+    buatSesiSelesai("sesi0002", "XYZ789", "Lain", 10);
+    hpAktif("hp000001", "Budi");
+    repo.tambahVirtual("sesi0002", ["vir20001"], TOKEN, 5000);
+    repo.tambahVirtual("sesi0001", ["vir00001"], TOKEN, 5000);
+    expect(repo.ambilPerangkat("vir20001")!.nama_panggilan).toBe("sim-0001");
+    expect(repo.ambilPerangkat("vir00001")!.nama_panggilan).toBe("sim-0001");
+  });
+
+  it("kerangka virtual tidak bentrok dengan HP bernama 'virtual' atau 'sim-0001'", () => {
+    hpAktif("hp000001", "virtual");
+    hpAktif("hp000002", "sim-0001");
+    expect(() => repo.tambahVirtual("sesi0001", ids(1, 3), TOKEN, 5000)).not.toThrow();
+    expect(repo.idVirtualAktif("sesi0001")).toHaveLength(3);
+    expect(repo.ambilPerangkat("hp000001")!.nama_panggilan).toBe("virtual");
+  });
+
+  it("idVirtualAktif tidak memuat HP, yang sudah dicabut, atau milik sesi lain", () => {
+    buatSesiSelesai("sesi0002", "XYZ789", "Lain", 10);
+    hpAktif("hp000001", "Budi");
+    repo.tambahVirtual("sesi0001", ids(1, 2), TOKEN, 5000);
+    repo.tambahVirtual("sesi0002", ["vir20001"], TOKEN, 5000);
+    repo.cabutPerangkat("vir00002", 5500);
+    expect(repo.idVirtualAktif("sesi0001")).toEqual(["vir00001"]);
+    expect(repo.idVirtualAktif("sesi0002")).toEqual(["vir20001"]);
+    expect(repo.idVirtualAktif("tidak-ada")).toEqual([]);
+  });
+
+  it("hapusVirtual mencabut semua virtual aktif sesi itu, offline, dan mengembalikan ID-nya", () => {
+    repo.tambahVirtual("sesi0001", ids(1, 3), TOKEN, 5000);
+    repo.perbaruiStatusPerangkat("vir00001", "online", 10);
+    expect(repo.hapusVirtual("sesi0001", 6000)).toEqual(ids(1, 3));
+    for (const id of ids(1, 3)) {
+      const p = repo.ambilPerangkat(id)!;
+      expect(p.dicabut_pada).toBe(6000);
+      expect(p.status).toBe("offline");
+    }
+    expect(repo.idVirtualAktif("sesi0001")).toEqual([]);
+  });
+
+  it("hapusVirtual mencatat SATU peristiwa dikeluarkan tanpa perangkat dengan jumlah benar", () => {
+    repo.tambahVirtual("sesi0001", ids(1, 4), TOKEN, 5000);
+    repo.hapusVirtual("sesi0001", 6000);
+    const ev = peristiwa("dikeluarkan");
+    expect(ev).toHaveLength(1);
+    expect(ev[0]!.perangkat_id).toBeNull();
+    expect(ev[0]!.waktu).toBe(6000);
+    expect(JSON.parse(ev[0]!.detail!)).toEqual({ jenis: "virtual", jumlah: 4 });
+  });
+
+  it("hapusVirtual tanpa virtual aktif: hasil kosong dan tidak ada peristiwa", () => {
+    expect(repo.hapusVirtual("sesi0001", 6000)).toEqual([]);
+    expect(peristiwa("dikeluarkan")).toEqual([]);
+    // dua kali berturut-turut: panggilan kedua juga tidak mencatat apa-apa
+    repo.tambahVirtual("sesi0001", ids(1, 2), TOKEN, 5000);
+    expect(repo.hapusVirtual("sesi0001", 6000)).toHaveLength(2);
+    expect(repo.hapusVirtual("sesi0001", 7000)).toEqual([]);
+    expect(peristiwa("dikeluarkan")).toHaveLength(1);
+  });
+
+  it("hapusVirtual tidak menyentuh HP sesi yang sama maupun virtual sesi lain", () => {
+    buatSesiSelesai("sesi0002", "XYZ789", "Lain", 10);
+    hpAktif("hp000001", "Budi");
+    repo.perbaruiStatusPerangkat("hp000001", "online", 10);
+    repo.tambahVirtual("sesi0001", ids(1, 2), TOKEN, 5000);
+    repo.tambahVirtual("sesi0002", ["vir20001"], TOKEN, 5000);
+    repo.hapusVirtual("sesi0001", 6000);
+    const hp = repo.ambilPerangkat("hp000001")!;
+    expect(hp.dicabut_pada).toBeNull();
+    expect(hp.status).toBe("online");
+    const lain = repo.ambilPerangkat("vir20001")!;
+    expect(lain.dicabut_pada).toBeNull();
+    expect(peristiwa("dikeluarkan", "sesi0002")).toEqual([]);
+  });
+
+  it("hapusVirtual tidak mengubah waktu cabut virtual yang sudah dicabut lebih dulu", () => {
+    repo.tambahVirtual("sesi0001", ids(1, 2), TOKEN, 5000);
+    repo.cabutPerangkat("vir00001", 5500);
+    expect(repo.hapusVirtual("sesi0001", 6000)).toEqual(["vir00002"]);
+    expect(repo.ambilPerangkat("vir00001")!.dicabut_pada).toBe(5500);
+    expect(JSON.parse(peristiwa("dikeluarkan")[0]!.detail!).jumlah).toBe(1);
+  });
+
+  it("hitungPerangkat jenis virtual tetap menghitung baris yang sudah dihapus, hitungPerangkatAktif tidak", () => {
+    repo.tambahVirtual("sesi0001", ids(1, 3), TOKEN, 5000);
+    repo.hapusVirtual("sesi0001", 6000);
+    repo.tambahVirtual("sesi0001", ids(4, 2), TOKEN, 7000);
+    expect(repo.hitungPerangkat("sesi0001", "virtual")).toBe(5);
+    expect(repo.hitungPerangkatAktif("sesi0001", "virtual")).toBe(2);
+    expect(repo.hitungPerangkatAktif("sesi0001", "hp")).toBe(0);
   });
 });

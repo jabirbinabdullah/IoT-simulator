@@ -2066,14 +2066,24 @@ describe("POST /api/dosen/sesi/:id/keluarkan-massal (3.8d)", () => {
   });
 
   describe("keluarkan tunggal memakai transaksi yang sama", () => {
-    it("HP dari sesi lama (selesai) tetap bisa ditangani seperti dulu: 204 lalu 409", async () => {
+    // 3.9 (keputusan lead P4): keluarkan tunggal disamakan dengan massal; sebelumnya 204 lalu 409.
+    it("HP dari sesi lama (selesai): 409 sesi_sudah_selesai, tidak ada yang berubah", async () => {
       const { repo, cookie } = await siapkanMassal();
+      const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
       const a = await minta(cookie, "POST", "/api/dosen/perangkat/lain0001/keluarkan");
-      expect(a.statusCode).toBe(204);
-      expect(kejadian(repo, "sesi0002")).toHaveLength(1);
-      const b = await minta(cookie, "POST", "/api/dosen/perangkat/lain0001/keluarkan");
-      expect(b.statusCode).toBe(409);
-      expect(b.json()).toEqual({ error: "sudah_dikeluarkan" });
+      expect(a.statusCode).toBe(409);
+      expect(a.json()).toEqual({ error: "sesi_sudah_selesai" });
+      expect(kejadian(repo, "sesi0002")).toHaveLength(0);
+      expect(repo.ambilPerangkat("lain0001")!.dicabut_pada).toBeNull();
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("perangkat virtual: 404 perangkat_tidak_ditemukan, tidak dicabut", async () => {
+      const { repo, cookie } = await siapkanMassal();
+      const res = await minta(cookie, "POST", "/api/dosen/perangkat/virt0001/keluarkan");
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "perangkat_tidak_ditemukan" });
+      expect(repo.ambilPerangkat("virt0001")!.dicabut_pada).toBeNull();
     });
   });
 });
@@ -2410,6 +2420,352 @@ describe("PATCH /api/dosen/perangkat/:id ganti nama (3.8d, K12/K13)", () => {
         expect(res.statusCode).toBeGreaterThanOrEqual(400);
         expect(res.body, n).not.toContain(spidol);
       }
+    });
+  });
+});
+
+describe("POST/DELETE /api/dosen/sesi/:id/virtual (3.9a)", () => {
+  const URL = (id = "sesi0001") => `/api/dosen/sesi/${id}/virtual`;
+
+  /** Sesi aktif sesi0001 dengan satu HP "hp000001"; sesi lama sesi0002 (selesai). */
+  async function siapkanVirtual(opsi: Opsi = {}) {
+    const s = siapkan(opsi);
+    const cookie = await loginBerhasil();
+    s.repo.buatSesi({ id: "sesi0002", kode: "XYZ789", judul: "Lama", dibuat_pada: AWAL - 10 });
+    s.repo.akhiriSesi("sesi0002", AWAL - 5);
+    s.repo.buatSesi({ id: "sesi0001", kode: "ABC234", judul: "Kelas", dibuat_pada: AWAL });
+    s.repo.tambahPerangkat({
+      id: "hp000001",
+      sesi_id: "sesi0001",
+      nama_panggilan: "Rina",
+      jenis: "hp",
+      platform: "android",
+      token_hash: "h",
+      bergabung_pada: AWAL,
+    });
+    return { ...s, cookie };
+  }
+  const buat = (cookie: string | null, count: unknown, url = URL(), origin?: string | null) =>
+    minta(cookie, "POST", url, { payload: { count }, ...(origin === undefined ? {} : { origin }) });
+  const hapus = (cookie: string | null, url = URL(), origin?: string | null) =>
+    minta(cookie, "DELETE", url, origin === undefined ? {} : { origin });
+  const virtualSesi = (repo: Repositori, sesi = "sesi0001") =>
+    repo.daftarPerangkatSesi(sesi).filter((p) => p.jenis === "virtual");
+
+  it("201: membuat perangkat virtual sim-0001… tanpa token sah, satu peristiwa gabung ringkas", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    const res = await buat(cookie, 3);
+    expect(res.statusCode).toBe(201);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(res.json()).toEqual({ created: 3, total: 3 });
+    const v = virtualSesi(repo);
+    expect(v.map((p) => p.nama_panggilan)).toEqual(["sim-0001", "sim-0002", "sim-0003"]);
+    for (const p of v) {
+      expect(p).toMatchObject({ jenis: "virtual", platform: "sim", status: "offline", dicabut_pada: null, bergabung_pada: AWAL });
+      expect(p.token_hash).not.toMatch(/^[0-9a-f]{64}$/);
+      expect(p.nama_kerangka).toBe(`virtual:${p.id}`);
+    }
+    const gabung = repo.peristiwaTerbaru("sesi0001", 100).filter((e) => e.jenis === "gabung");
+    expect(gabung).toHaveLength(1);
+    expect(gabung[0]!.perangkat_id).toBeNull();
+    expect(JSON.parse(gabung[0]!.detail!)).toEqual({ jenis: "virtual", jumlah: 3 });
+  });
+
+  it("nomor nama melanjutkan baris lama (juga yang sudah dihapus)", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    await buat(cookie, 2);
+    await hapus(cookie);
+    const res = await buat(cookie, 2);
+    expect(res.json()).toEqual({ created: 2, total: 2 });
+    const aktif = virtualSesi(repo).filter((p) => p.dicabut_pada === null);
+    expect(aktif.map((p) => p.nama_panggilan)).toEqual(["sim-0003", "sim-0004"]);
+  });
+
+  it("batas 1000 aktif: 409 batas_virtual dan tidak ada yang dibuat sebagian", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    expect((await buat(cookie, 1000)).json()).toEqual({ created: 1000, total: 1000 });
+    const res = await buat(cookie, 1);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "batas_virtual" });
+    expect(virtualSesi(repo)).toHaveLength(1000);
+  });
+
+  it("batas 3000 baris termasuk yang dihapus: 409 batas_virtual", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    for (let i = 0; i < 3; i++) {
+      expect((await buat(cookie, 1000)).statusCode).toBe(201);
+      expect((await hapus(cookie)).json()).toEqual({ removed: 1000 });
+    }
+    const res = await buat(cookie, 1);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "batas_virtual" });
+    expect(virtualSesi(repo)).toHaveLength(3000);
+  });
+
+  it("count tidak sah: 400 permintaan_tidak_valid", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    for (const count of [0, -1, 1001, 1.5, "3", null]) {
+      const res = await buat(cookie, count);
+      expect(res.statusCode, String(count)).toBe(400);
+      expect(res.json().error).toBe("permintaan_tidak_valid");
+    }
+    const ekstra = await minta(cookie, "POST", URL(), { payload: { count: 1, jenis: "hp" } });
+    expect(ekstra.statusCode).toBe(400);
+    expect(virtualSesi(repo)).toHaveLength(0);
+  });
+
+  it("sesi selesai 409, sesi tidak ada 404, ID tidak sah 400", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    expect((await buat(cookie, 1, URL("sesi0002"))).json()).toEqual({ error: "sesi_sudah_selesai" });
+    expect((await hapus(cookie, URL("sesi0002"))).json()).toEqual({ error: "sesi_sudah_selesai" });
+    expect((await buat(cookie, 1, URL("tidakada1"))).statusCode).toBe(404);
+    expect((await hapus(cookie, URL("tidakada1"))).statusCode).toBe(404);
+    expect((await buat(cookie, 1, URL("HURUF-BESAR"))).statusCode).toBe(400);
+    expect(virtualSesi(repo, "sesi0002")).toHaveLength(0);
+  });
+
+  it("tanpa cookie 401 dan tanpa Origin 403, untuk POST dan DELETE", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    expect((await buat(null, 1)).statusCode).toBe(401);
+    expect((await buat(cookie, 1, URL(), null)).statusCode).toBe(403);
+    expect((await hapus(null)).statusCode).toBe(401);
+    expect((await hapus(cookie, URL(), null)).statusCode).toBe(403);
+    expect(virtualSesi(repo)).toHaveLength(0);
+  });
+
+  it("DELETE: semua virtual aktif dicabut, HP tidak tersentuh, satu peristiwa ringkas, ingest diberi tahu", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    await buat(cookie, 3);
+    const ids = repo.idVirtualAktif("sesi0001");
+    const spy = vi.spyOn(app.mqtt, "lupakanVirtual");
+    const res = await hapus(cookie);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ removed: 3 });
+    expect(spy).toHaveBeenCalledWith(ids);
+    expect(virtualSesi(repo).every((p) => p.dicabut_pada === AWAL && p.status === "offline")).toBe(true);
+    expect(repo.ambilPerangkat("hp000001")!.dicabut_pada).toBeNull();
+    const ev = repo.peristiwaTerbaru("sesi0001", 100).filter((e) => e.jenis === "dikeluarkan");
+    expect(ev).toHaveLength(1);
+    expect(ev[0]!.perangkat_id).toBeNull();
+    expect(JSON.parse(ev[0]!.detail!)).toEqual({ jenis: "virtual", jumlah: 3 });
+    // Kedua kali: tidak ada yang dihapus, tidak ada peristiwa baru.
+    expect((await hapus(cookie)).json()).toEqual({ removed: 0 });
+    expect(repo.peristiwaTerbaru("sesi0001", 100).filter((e) => e.jenis === "dikeluarkan")).toHaveLength(1);
+  });
+
+  it("DELETE: galat lupakanVirtual hanya dicatat, jawaban tetap 200", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    await buat(cookie, 2);
+    vi.spyOn(app.mqtt, "lupakanVirtual").mockImplementation(() => {
+      throw new Error("ingest rusak (tiruan)");
+    });
+    const res = await hapus(cookie);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ removed: 2 });
+    expect(repo.idVirtualAktif("sesi0001")).toEqual([]);
+  });
+
+  it("nama HP 'sim-0001' tidak bentrok dengan perangkat virtual", async () => {
+    const { repo, cookie } = await siapkanVirtual();
+    repo.tambahPerangkat({
+      id: "hp000002",
+      sesi_id: "sesi0001",
+      nama_panggilan: "sim-0001",
+      jenis: "hp",
+      platform: "ios",
+      token_hash: "h",
+      bergabung_pada: AWAL,
+    });
+    expect((await buat(cookie, 1)).statusCode).toBe(201);
+  });
+
+  // ---- tambahan QA: batas, urutan cek, isolasi antarsesi ----
+  const idv = (awal: number, n: number) =>
+    Array.from({ length: n }, (_, i) => `v${String(awal + i).padStart(7, "0")}`);
+  /** Isi `baris` baris virtual langsung lewat repo; `hapusSemua` mencabut semuanya. */
+  const isiVirtual = (repo: Repositori, sesi: string, baris: number, hapusSemua: boolean) => {
+    repo.tambahVirtual(sesi, idv(1, baris), "virtual", AWAL);
+    if (hapusSemua) repo.hapusVirtual(sesi, AWAL);
+  };
+
+  describe("batas aktif 1000 dan batas baris 3000", () => {
+    it("999 aktif + 1 = tepat 1000: 201 dengan total 1000", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      isiVirtual(repo, "sesi0001", 999, false);
+      const res = await buat(cookie, 1);
+      expect(res.statusCode).toBe(201);
+      expect(res.json()).toEqual({ created: 1, total: 1000 });
+    });
+
+    it("999 aktif + 2 = 1001: 409 batas_virtual dan jumlah baris tidak berubah", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      isiVirtual(repo, "sesi0001", 999, false);
+      const res = await buat(cookie, 2);
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: "batas_virtual" });
+      expect(repo.hitungPerangkat("sesi0001", "virtual")).toBe(999);
+      expect(repo.peristiwaTerbaru("sesi0001", 100).filter((e) => e.jenis === "gabung")).toHaveLength(1);
+    });
+
+    it("batas karena jumlah baris walau yang aktif sedikit: 2001 baris lama + 1000 baru ditolak", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      isiVirtual(repo, "sesi0001", 2001, true);
+      expect(repo.hitungPerangkatAktif("sesi0001", "virtual")).toBe(0);
+      const res = await buat(cookie, 1000);
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: "batas_virtual" });
+      expect(repo.hitungPerangkat("sesi0001", "virtual")).toBe(2001);
+    });
+
+    it("tepat 3000 baris diizinkan (2000 lama + 1000 baru), baris ke-3001 ditolak", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      isiVirtual(repo, "sesi0001", 2000, true);
+      expect((await buat(cookie, 1000)).statusCode).toBe(201);
+      expect(repo.hitungPerangkat("sesi0001", "virtual")).toBe(3000);
+      await hapus(cookie);
+      const res = await buat(cookie, 1);
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: "batas_virtual" });
+      expect(repo.hitungPerangkat("sesi0001", "virtual")).toBe(3000);
+    });
+
+    it("batas baris hanya dihitung per sesi: baris sesi lama tidak ikut", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      isiVirtual(repo, "sesi0002", 3000, true);
+      expect((await buat(cookie, 1000)).statusCode).toBe(201);
+    });
+  });
+
+  describe("urutan pemeriksaan", () => {
+    it("body tidak sah di sesi yang sudah selesai: 400 (isi diperiksa sebelum status sesi)", async () => {
+      const { cookie } = await siapkanVirtual();
+      const res = await buat(cookie, 0, URL("sesi0002"));
+      expect(res.statusCode).toBe(400);
+    });
+
+    it("sesi selesai dengan count melewati batas: 409 sesi_sudah_selesai, bukan batas_virtual", async () => {
+      const { cookie } = await siapkanVirtual();
+      const res = await buat(cookie, 1000, URL("sesi0002"));
+      expect(res.json()).toEqual({ error: "sesi_sudah_selesai" });
+    });
+  });
+
+  describe("keluarkan tunggal: urutan cek terhadap perangkat virtual dan sesi selesai", () => {
+    const keluarkan = (cookie: string, id: string) =>
+      minta(cookie, "POST", `/api/dosen/perangkat/${id}/keluarkan`);
+
+    it("virtual dari sesi yang sudah selesai: 404 perangkat_tidak_ditemukan, bukan 409", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      repo.tambahVirtual("sesi0002", ["virt0002"], "virtual", AWAL);
+      const res = await keluarkan(cookie, "virt0002");
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "perangkat_tidak_ditemukan" });
+      expect(repo.ambilPerangkat("virt0002")!.dicabut_pada).toBeNull();
+    });
+
+    it("virtual aktif di sesi aktif: 404 dan tidak dicabut, tidak memutus MQTT", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      await buat(cookie, 1);
+      const id = repo.idVirtualAktif("sesi0001")[0]!;
+      const spy = vi.spyOn(app.mqtt, "keluarkanPerangkat");
+      const res = await keluarkan(cookie, id);
+      expect(res.statusCode).toBe(404);
+      expect(repo.ambilPerangkat(id)!.dicabut_pada).toBeNull();
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("virtual yang sudah dihapus: tetap 404 (bukan 409 sudah_dikeluarkan)", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      await buat(cookie, 1);
+      const id = repo.idVirtualAktif("sesi0001")[0]!;
+      await hapus(cookie);
+      const res = await keluarkan(cookie, id);
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "perangkat_tidak_ditemukan" });
+    });
+
+    it("HP sesi selesai yang sudah dicabut: 409 sesi_sudah_selesai (bukan sudah_dikeluarkan)", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      repo.tambahPerangkat({
+        id: "lain0001",
+        sesi_id: "sesi0002",
+        nama_panggilan: "Lama",
+        jenis: "hp",
+        platform: "android",
+        token_hash: "h",
+        bergabung_pada: AWAL - 8,
+      });
+      repo.cabutPerangkat("lain0001", AWAL - 7);
+      const res = await keluarkan(cookie, "lain0001");
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: "sesi_sudah_selesai" });
+    });
+
+    it("HP sesi aktif yang sudah dicabut: 409 sudah_dikeluarkan", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      repo.cabutPerangkat("hp000001", AWAL);
+      const res = await keluarkan(cookie, "hp000001");
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: "sudah_dikeluarkan" });
+    });
+  });
+
+  describe("perangkat virtual tidak mengganggu HP", () => {
+    it("1000 virtual aktif tidak menghabiskan kuota HP: HP masih bisa join", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      expect((await buat(cookie, 1000)).statusCode).toBe(201);
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/join",
+        remoteAddress: "127.0.0.1",
+        payload: { code: "ABC234", nickname: "Siti", platform: "android" },
+      });
+      expect(res.statusCode).toBe(201);
+      expect(repo.hitungPerangkatAktif("sesi0001", "hp")).toBe(2);
+      expect(repo.hitungPerangkat("sesi0001", "hp")).toBe(2);
+    });
+
+    it("POST dan DELETE virtual tidak menyentuh status atau pencabutan HP", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      repo.perbaruiStatusPerangkat("hp000001", "online", AWAL);
+      await buat(cookie, 2);
+      await hapus(cookie);
+      const hp = repo.ambilPerangkat("hp000001")!;
+      expect(hp.status).toBe("online");
+      expect(hp.dicabut_pada).toBeNull();
+    });
+  });
+
+  describe("isolasi antarsesi", () => {
+    it("DELETE sesi aktif tidak menyentuh virtual milik sesi lain, dan lupakanVirtual hanya menerima ID sendiri", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      repo.tambahVirtual("sesi0002", ["lama0001"], "virtual", AWAL - 6);
+      await buat(cookie, 2);
+      const milikSendiri = repo.idVirtualAktif("sesi0001");
+      const spy = vi.spyOn(app.mqtt, "lupakanVirtual");
+      const res = await hapus(cookie);
+      expect(res.json()).toEqual({ removed: 2 });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith(milikSendiri);
+      expect(repo.ambilPerangkat("lama0001")!.dicabut_pada).toBeNull();
+      expect(repo.peristiwaTerbaru("sesi0002", 100).filter((e) => e.jenis === "dikeluarkan")).toHaveLength(0);
+    });
+
+    it("DELETE pada sesi selesai ditolak 409 dan virtual sesi itu tetap utuh", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      repo.tambahVirtual("sesi0002", ["lama0001"], "virtual", AWAL - 6);
+      const spy = vi.spyOn(app.mqtt, "lupakanVirtual");
+      const res = await hapus(cookie, URL("sesi0002"));
+      expect(res.statusCode).toBe(409);
+      expect(repo.ambilPerangkat("lama0001")!.dicabut_pada).toBeNull();
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("jumlah 'total' hanya menghitung virtual aktif sesi ini, bukan HP atau sesi lain", async () => {
+      const { repo, cookie } = await siapkanVirtual();
+      repo.tambahVirtual("sesi0002", ["lama0001", "lama0002"], "virtual", AWAL - 6);
+      expect((await buat(cookie, 2)).json()).toEqual({ created: 2, total: 2 });
+      expect((await buat(cookie, 3)).json()).toEqual({ created: 3, total: 5 });
     });
   });
 });

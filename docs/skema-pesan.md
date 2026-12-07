@@ -222,7 +222,22 @@ di-restart atau sesi berakhir), berlaku 8 jam, maks 5 per sesi. Galat: `409 tida
 
 **`POST /api/dosen/perangkat/{id}/keluarkan`** → tanpa body. `204`: token dicabut, HP menerima
 perintah `dikeluarkan`, lalu koneksinya diputus. Galat: `400 id_tidak_valid`,
-`404 perangkat_tidak_ditemukan`, `409 sudah_dikeluarkan`. *(Tugas 3.5.)*
+`404 perangkat_tidak_ditemukan` (sejak 3.9 juga perangkat virtual), `409 sesi_sudah_selesai`
+(sejak 3.9), `409 sudah_dikeluarkan`. *(Tugas 3.5; disamakan dengan keluarkan massal di 3.9, P4.)*
+
+**`POST /api/dosen/sesi/{id}/virtual`**
+```json
+{ "count": 50 }
+```
+`count` 1–1000. `201 {"created": 50, "total": 50}`: `total` = perangkat virtual aktif di sesi itu.
+Nama otomatis `sim-0001`, `sim-0002`, … Perangkat virtual tidak punya token dan tidak bisa login
+MQTT; datanya dibangkitkan di dalam server. Galat: `400 id_tidak_valid`, `400 permintaan_tidak_valid`,
+`404 sesi_tidak_ditemukan`, `409 sesi_sudah_selesai`, `409 batas_virtual` (lebih dari 1000 aktif
+atau 3000 baris virtual per sesi; tidak ada yang dibuat sebagian). *(Tugas 3.9a.)*
+
+**`DELETE /api/dosen/sesi/{id}/virtual`** → tanpa body. `200 {"removed": 50}`: semua perangkat
+virtual aktif di sesi itu dihapus (dicabut). Galat: `400 id_tidak_valid`, `404 sesi_tidak_ditemukan`,
+`409 sesi_sudah_selesai`. *(Tugas 3.9a.)*
 
 **`PATCH /api/dosen/perangkat/{id}`**
 ```json

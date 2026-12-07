@@ -10,6 +10,10 @@ import {
   skemaKeluarkanMassal,
   skemaKeluarkanMassalJawaban,
   MAKS_KELUARKAN_MASSAL,
+  MAKS_VIRTUAL_AKTIF,
+  skemaBuatVirtual,
+  skemaBuatVirtualJawaban,
+  skemaHapusVirtualJawaban,
   skemaKunciJoin,
   skemaLoginDosen,
   skemaSesiDosen,
@@ -711,5 +715,64 @@ describe("skema ganti nama (3.8d, K12)", () => {
     expect(ok({ device_id: "perang01" })).toBe(false);
     expect(ok({ device_id: "perang01", nickname: "B" })).toBe(false);
     expect(ok({ device_id: "perang01", nickname: "Budi", x: 1 })).toBe(false);
+  });
+});
+
+describe("skema perangkat virtual (3.9a)", () => {
+  const lolosBuat = (x: unknown) => skemaBuatVirtual.safeParse(x).success;
+
+  it("batas aktif 1000 diekspor dari indeks paket", () => {
+    expect(MAKS_VIRTUAL_AKTIF).toBe(1000);
+    expect(indeks.MAKS_VIRTUAL_AKTIF).toBe(1000);
+  });
+
+  it("count 1 sampai 1000 diterima, termasuk kedua batasnya", () => {
+    expect(lolosBuat({ count: 1 })).toBe(true);
+    expect(lolosBuat({ count: 500 })).toBe(true);
+    expect(lolosBuat({ count: 1000 })).toBe(true);
+  });
+
+  it("count 0, negatif, dan 1001 ditolak", () => {
+    expect(lolosBuat({ count: 0 })).toBe(false);
+    expect(lolosBuat({ count: -1 })).toBe(false);
+    expect(lolosBuat({ count: 1001 })).toBe(false);
+  });
+
+  it("count pecahan, NaN, Infinity, string, null, dan boolean ditolak", () => {
+    for (const c of [1.5, NaN, Infinity, -Infinity, "5", null, true, undefined, [5], {}]) {
+      expect(lolosBuat({ count: c }), String(c)).toBe(false);
+    }
+  });
+
+  it("badan tanpa count, kosong, atau bukan objek ditolak", () => {
+    for (const b of [{}, null, undefined, 5, "5", [], [{ count: 5 }]]) {
+      expect(lolosBuat(b), String(b)).toBe(false);
+    }
+  });
+
+  it("field tambahan ditolak (strict)", () => {
+    expect(lolosBuat({ count: 5, extra: 1 })).toBe(false);
+    expect(lolosBuat({ count: 5, nickname: "x" })).toBe(false);
+  });
+
+  it("jawaban buat: created minimal 1, total minimal 0, bulat, tanpa field lain", () => {
+    const ok = (x: unknown) => skemaBuatVirtualJawaban.safeParse(x).success;
+    expect(ok({ created: 1, total: 1 })).toBe(true);
+    expect(ok({ created: 1000, total: 1000 })).toBe(true);
+    expect(ok({ created: 0, total: 0 })).toBe(false);
+    expect(ok({ created: 1, total: -1 })).toBe(false);
+    expect(ok({ created: 1.5, total: 2 })).toBe(false);
+    expect(ok({ created: 1 })).toBe(false);
+    expect(ok({ created: 1, total: 1, x: 1 })).toBe(false);
+  });
+
+  it("jawaban hapus: removed 0 atau lebih, bulat, tanpa field lain", () => {
+    const ok = (x: unknown) => skemaHapusVirtualJawaban.safeParse(x).success;
+    expect(ok({ removed: 0 })).toBe(true);
+    expect(ok({ removed: 1000 })).toBe(true);
+    expect(ok({ removed: -1 })).toBe(false);
+    expect(ok({ removed: 0.5 })).toBe(false);
+    expect(ok({})).toBe(false);
+    expect(ok({ removed: 1, x: 1 })).toBe(false);
   });
 });

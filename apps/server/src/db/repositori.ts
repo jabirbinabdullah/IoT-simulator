@@ -129,6 +129,24 @@ export interface BarisPeristiwa {
 }
 
 // ---------------------------------------------------------------------------
+// Perangkat virtual (tugas 3.9a)
+// ---------------------------------------------------------------------------
+
+/** Nama perangkat virtual ke-`nomor` di satu sesi: "sim-0001", "sim-0002", … */
+export function namaVirtual(nomor: number): string {
+  return `sim-${String(nomor).padStart(4, "0")}`;
+}
+
+/**
+ * Kerangka nama perangkat virtual. Nama HP hanya boleh berisi huruf, angka, spasi, dan - _ .
+ * (POLA_NAMA di shared), jadi kerangkanya tidak pernah memuat ":" dan "virtual:<id>" tidak pernah
+ * bentrok dengan nama HP di indeks unik kerangka.
+ */
+export function kerangkaVirtual(id: string): string {
+  return `virtual:${id}`;
+}
+
+// ---------------------------------------------------------------------------
 // Repositori
 // ---------------------------------------------------------------------------
 
@@ -202,6 +220,13 @@ export function buatRepositori(db: BasisData) {
     ),
     gantiNama: db.prepare<[string, string, string]>(
       "UPDATE perangkat SET nama_panggilan = ?, nama_kerangka = ? WHERE id = ? AND dicabut_pada IS NULL",
+    ),
+    // perangkat virtual (tugas 3.9a)
+    idVirtualAktif: db.prepare<[string], { id: string }>(
+      "SELECT id FROM perangkat WHERE sesi_id = ? AND jenis = 'virtual' AND dicabut_pada IS NULL ORDER BY rowid",
+    ),
+    cabutVirtualSesi: db.prepare<[number, string]>(
+      "UPDATE perangkat SET dicabut_pada = ?, status = 'offline' WHERE sesi_id = ? AND jenis = 'virtual' AND dicabut_pada IS NULL",
     ),
 
     // jendela_aktivitas
@@ -328,6 +353,43 @@ export function buatRepositori(db: BasisData) {
       dicabut.push(id);
     }
     return dicabut;
+  });
+
+  /**
+   * Perangkat virtual (tugas 3.9a): semua baris + SATU peristiwa "gabung" (perangkat_id null,
+   * detail {jenis, jumlah}) dalam satu transaksi, supaya log proyektor tidak dibanjiri 1000 baris.
+   * Nama "sim-0001" dst. melanjutkan nomor baris virtual sesi ini. Kerangka "virtual:<id>" tidak
+   * mungkin sama dengan kerangka nama HP (lihat kerangkaVirtual).
+   */
+  const tambahVirtual = db.transaction(
+    (sesiId: string, ids: readonly string[], tokenHash: string, waktu: number): void => {
+      const nomorAwal = (s.hitungPerangkat.get(sesiId, "virtual")?.jumlah ?? 0) + 1;
+      ids.forEach((id, i) => {
+        s.tambahPerangkat.run({
+          id,
+          sesi_id: sesiId,
+          nama_panggilan: namaVirtual(nomorAwal + i),
+          nama_kerangka: kerangkaVirtual(id),
+          jenis: "virtual",
+          platform: "sim",
+          token_hash: tokenHash,
+          bergabung_pada: waktu,
+        });
+      });
+      catat({ sesi_id: sesiId, perangkat_id: null, waktu, jenis: "gabung", detail: { jenis: "virtual", jumlah: ids.length } });
+    },
+  );
+
+  /**
+   * Hapus (cabut) semua perangkat virtual aktif sesi ini + SATU peristiwa "dikeluarkan"
+   * (perangkat_id null, detail {jenis, jumlah}) bila ada yang dicabut. Hasil: ID yang dicabut.
+   */
+  const hapusVirtual = db.transaction((sesiId: string, waktu: number): string[] => {
+    const ids = s.idVirtualAktif.all(sesiId).map((r) => r.id);
+    if (ids.length === 0) return ids;
+    s.cabutVirtualSesi.run(waktu, sesiId);
+    catat({ sesi_id: sesiId, perangkat_id: null, waktu, jenis: "dikeluarkan", detail: { jenis: "virtual", jumlah: ids.length } });
+    return ids;
   });
 
   /** Tantangan baru + peristiwa tantangan_mulai dalam satu transaksi. */
@@ -475,6 +537,19 @@ export function buatRepositori(db: BasisData) {
      */
     gantiNama: (id: string, nama: string): boolean =>
       s.gantiNama.run(nama, kerangkaNama(nama), id).changes === 1,
+
+    // --- perangkat virtual (tugas 3.9a) ---
+    /**
+     * Tambah perangkat virtual (jenis 'virtual', platform 'sim') + satu peristiwa ringkas, dalam
+     * satu transaksi. `tokenHash` sengaja bukan hash token mana pun: perangkat virtual tidak login.
+     */
+    tambahVirtual: (sesiId: string, ids: readonly string[], tokenHash: string, waktu: number): void => {
+      if (ids.length > 0) tambahVirtual(sesiId, ids, tokenHash, waktu);
+    },
+    /** ID perangkat virtual sesi ini yang belum dicabut, urut pembuatan. */
+    idVirtualAktif: (sesiId: string): string[] => s.idVirtualAktif.all(sesiId).map((r) => r.id),
+    /** Cabut semua perangkat virtual aktif sesi ini (+ satu peristiwa ringkas). Hasil: ID yang dicabut. */
+    hapusVirtual: (sesiId: string, waktu: number): string[] => hapusVirtual(sesiId, waktu),
 
     // --- jendela_aktivitas ---
     sisipkanBanyakJendela: (daftar: readonly BarisJendela[]): number =>
