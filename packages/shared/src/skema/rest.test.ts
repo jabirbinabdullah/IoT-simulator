@@ -5,6 +5,9 @@ import {
   skemaJoinJawaban,
   skemaBuatSesi,
   skemaJoinPermintaan,
+  skemaKeluarkanMassal,
+  skemaKeluarkanMassalJawaban,
+  MAKS_KELUARKAN_MASSAL,
   skemaKunciJoin,
   skemaLoginDosen,
   skemaSesiDosen,
@@ -617,5 +620,50 @@ describe("skema panel dosen (tugas 3.3)", () => {
     expect(ok(skemaSesiDosen, { ...SESI, rahasia: 1 })).toBe(false);
     const { join_locked: _hapus, ...tanpaKunci } = SESI;
     expect(ok(skemaSesiDosen, tanpaKunci)).toBe(false);
+  });
+});
+
+describe("skema keluarkan massal (3.8d)", () => {
+  const lolos = (x: unknown) => skemaKeluarkanMassal.safeParse(x).success;
+  const idKe = (n: number) => `perang${String(n).padStart(3, "0")}`;
+  const daftar = (n: number) => Array.from({ length: n }, (_, i) => idKe(i));
+
+  it("batas atas ialah 100 ID", () => {
+    expect(MAKS_KELUARKAN_MASSAL).toBe(100);
+  });
+
+  it("menerima 1 ID dan tepat 100 ID", () => {
+    expect(lolos({ device_ids: ["perang01"] })).toBe(true);
+    expect(lolos({ device_ids: daftar(100) })).toBe(true);
+  });
+
+  it("menolak daftar kosong dan 101 ID", () => {
+    expect(lolos({ device_ids: [] })).toBe(false);
+    expect(lolos({ device_ids: daftar(101) })).toBe(false);
+  });
+
+  it("menolak ID yang tidak sah: huruf besar, terlalu pendek/panjang, simbol, bukan teks", () => {
+    for (const id of ["PERANG01", "ab", "x".repeat(17), "perang-01", "perang 01", "", 123, null]) {
+      expect(lolos({ device_ids: [id] }), String(id)).toBe(false);
+    }
+    // satu ID rusak di antara ID sah menolak seluruh daftar
+    expect(lolos({ device_ids: ["perang01", "ab"] })).toBe(false);
+  });
+
+  it("menolak field tambahan, field hilang, dan masukan yang bukan objek", () => {
+    expect(lolos({ device_ids: ["perang01"], extra: 1 })).toBe(false);
+    expect(lolos({})).toBe(false);
+    expect(lolos({ device_ids: "perang01" })).toBe(false);
+    for (const x of [null, undefined, "x", 1, []]) expect(lolos(x)).toBe(false);
+  });
+
+  it("jawaban: removed dan skipped bilangan bulat >= 0, tanpa field lain", () => {
+    const ok = (x: unknown) => skemaKeluarkanMassalJawaban.safeParse(x).success;
+    expect(ok({ removed: 0, skipped: 0 })).toBe(true);
+    expect(ok({ removed: 3, skipped: 2 })).toBe(true);
+    expect(ok({ removed: -1, skipped: 0 })).toBe(false);
+    expect(ok({ removed: 1.5, skipped: 0 })).toBe(false);
+    expect(ok({ removed: 1 })).toBe(false);
+    expect(ok({ removed: 1, skipped: 0, x: 1 })).toBe(false);
   });
 });

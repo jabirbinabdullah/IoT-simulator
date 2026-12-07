@@ -1053,3 +1053,95 @@ describe("repositori: tantangan (3.8b)", () => {
     expect(repo.batalkanTantanganBerjalan(1)).toBe(0);
   });
 });
+
+describe("repositori: keluarkanPerangkat (3.8d, satu transaksi)", () => {
+  const hp = (id: string, o: Partial<PerangkatBaru> = {}) =>
+    repo.tambahPerangkat(perangkatBaru({ id, nama_panggilan: `Nama ${id}`, ...o }));
+  const dikeluarkan = (sesi = "sesi0001") =>
+    repo.peristiwaTerbaru(sesi, 100).filter((e) => e.jenis === "dikeluarkan");
+
+  beforeEach(() => {
+    repo.buatSesi(sesiBaru());
+  });
+
+  it("daftar kosong mengembalikan daftar kosong tanpa mengubah apa pun", () => {
+    hp("hp000001");
+    expect(repo.keluarkanPerangkat("sesi0001", [], 5000)).toEqual([]);
+    expect(repo.ambilPerangkat("hp000001")!.dicabut_pada).toBeNull();
+    expect(dikeluarkan()).toEqual([]);
+  });
+
+  it("mencabut tiap HP, membuatnya offline, dan mencatat tepat satu peristiwa dikeluarkan per HP", () => {
+    hp("hp000001");
+    hp("hp000002");
+    repo.perbaruiStatusPerangkat("hp000001", "online", 10);
+    expect(repo.keluarkanPerangkat("sesi0001", ["hp000002", "hp000001"], 5000)).toEqual(["hp000002", "hp000001"]);
+    for (const id of ["hp000001", "hp000002"]) {
+      const p = repo.ambilPerangkat(id)!;
+      expect(p.dicabut_pada).toBe(5000);
+      expect(p.status).toBe("offline");
+    }
+    const ev = dikeluarkan();
+    expect(ev).toHaveLength(2);
+    expect(ev.map((e) => e.perangkat_id).sort()).toEqual(["hp000001", "hp000002"]);
+    expect(ev.every((e) => e.waktu === 5000)).toBe(true);
+  });
+
+  it("HP yang sudah dicabut dilewati: tidak masuk hasil, waktu cabut lama tetap, tanpa peristiwa baru", () => {
+    hp("hp000001");
+    hp("hp000002");
+    repo.cabutPerangkat("hp000001", 3000);
+    expect(repo.keluarkanPerangkat("sesi0001", ["hp000001", "hp000002"], 5000)).toEqual(["hp000002"]);
+    expect(repo.ambilPerangkat("hp000001")!.dicabut_pada).toBe(3000);
+    expect(dikeluarkan().map((e) => e.perangkat_id)).toEqual(["hp000002"]);
+  });
+
+  it("dipanggil dua kali: kali kedua tidak mencabut apa pun dan tidak menambah peristiwa", () => {
+    hp("hp000001");
+    expect(repo.keluarkanPerangkat("sesi0001", ["hp000001"], 5000)).toEqual(["hp000001"]);
+    expect(repo.keluarkanPerangkat("sesi0001", ["hp000001"], 6000)).toEqual([]);
+    expect(dikeluarkan()).toHaveLength(1);
+    expect(repo.ambilPerangkat("hp000001")!.dicabut_pada).toBe(5000);
+  });
+
+  it("ID yang tidak ada dilewati tanpa galat", () => {
+    hp("hp000001");
+    expect(repo.keluarkanPerangkat("sesi0001", ["hantu0001", "hp000001"], 5000)).toEqual(["hp000001"]);
+    expect(dikeluarkan()).toHaveLength(1);
+  });
+
+  it("HP milik sesi lain TIDAK dicabut dan tidak dicatat, walau ID-nya ikut dalam daftar", () => {
+    buatSesiSelesai("sesi0002", "XYZ789", "Lain", 5);
+    hp("hp000001");
+    hp("hp000009", { sesi_id: "sesi0002" });
+    repo.perbaruiStatusPerangkat("hp000009", "online", 10);
+    expect(repo.keluarkanPerangkat("sesi0001", ["hp000009", "hp000001"], 5000)).toEqual(["hp000001"]);
+    expect(repo.ambilPerangkat("hp000009")!.dicabut_pada).toBeNull();
+    expect(repo.ambilPerangkat("hp000009")!.status).toBe("online");
+    expect(dikeluarkan("sesi0002")).toEqual([]);
+    expect(dikeluarkan("sesi0001").map((e) => e.perangkat_id)).toEqual(["hp000001"]);
+  });
+
+  it("galat di tengah (peristiwa gagal dicatat): semua dibatalkan, tidak ada yang dicabut dan tidak ada peristiwa", () => {
+    hp("hp000001");
+    hp("hp000002");
+    hp("hp000003");
+    // HP ketiga membuat pencatatan peristiwa gagal, setelah dua HP pertama berhasil dicabut.
+    db.exec(
+      `CREATE TRIGGER gagal_di_hp3 BEFORE INSERT ON peristiwa
+       WHEN NEW.perangkat_id = 'hp000003'
+       BEGIN SELECT RAISE(ABORT, 'gagal sengaja'); END`,
+    );
+    expect(() => repo.keluarkanPerangkat("sesi0001", ["hp000001", "hp000002", "hp000003"], 5000)).toThrow(
+      /gagal sengaja/,
+    );
+    for (const id of ["hp000001", "hp000002", "hp000003"]) {
+      expect(repo.ambilPerangkat(id)!.dicabut_pada, id).toBeNull();
+    }
+    expect(dikeluarkan()).toEqual([]);
+    // setelah pemicu dibuang, ulangi berhasil seperti biasa
+    db.exec("DROP TRIGGER gagal_di_hp3");
+    expect(repo.keluarkanPerangkat("sesi0001", ["hp000001", "hp000002", "hp000003"], 6000)).toHaveLength(3);
+    expect(dikeluarkan()).toHaveLength(3);
+  });
+});

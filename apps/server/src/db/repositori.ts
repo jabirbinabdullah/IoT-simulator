@@ -194,6 +194,9 @@ export function buatRepositori(db: BasisData) {
     cabutPerangkat: db.prepare<[number, string]>(
       "UPDATE perangkat SET dicabut_pada = ?, status = 'offline' WHERE id = ? AND dicabut_pada IS NULL",
     ),
+    cabutPerangkatSesi: db.prepare<[number, string, string]>(
+      "UPDATE perangkat SET dicabut_pada = ?, status = 'offline' WHERE id = ? AND sesi_id = ? AND dicabut_pada IS NULL",
+    ),
     gantiNama: db.prepare<[string, string, string]>(
       "UPDATE perangkat SET nama_panggilan = ?, nama_kerangka = ? WHERE id = ? AND dicabut_pada IS NULL",
     ),
@@ -308,6 +311,21 @@ export function buatRepositori(db: BasisData) {
       return jendela.length;
     },
   );
+
+  /**
+   * Keluarkan (tunggal dan massal, K11): cabut token + peristiwa "dikeluarkan" untuk tiap HP
+   * dalam SATU transaksi. Hanya perangkat milik `sesiId` yang belum dicabut yang berubah
+   * (lapis kedua di SQL). Hasil: ID yang benar-benar dicabut sekarang, urutan sesuai masukan.
+   */
+  const keluarkanPerangkat = db.transaction((sesiId: string, ids: readonly string[], waktu: number): string[] => {
+    const dicabut: string[] = [];
+    for (const id of ids) {
+      if (s.cabutPerangkatSesi.run(waktu, id, sesiId).changes !== 1) continue;
+      catat({ sesi_id: sesiId, perangkat_id: id, waktu, jenis: "dikeluarkan" });
+      dicabut.push(id);
+    }
+    return dicabut;
+  });
 
   /** Tantangan baru + peristiwa tantangan_mulai dalam satu transaksi. */
   const buatTantangan = db.transaction((t: Omit<BarisTantangan, "status" | "berhasil">) => {
@@ -436,6 +454,12 @@ export function buatRepositori(db: BasisData) {
     /** Cabut token (dikeluarkan dosen). true hanya pada pencabutan pertama. */
     cabutPerangkat: (id: string, waktu: number): boolean =>
       s.cabutPerangkat.run(waktu, id).changes === 1,
+    /**
+     * Keluarkan beberapa HP sesi ini: cabut + peristiwa "dikeluarkan" dalam satu transaksi (K11).
+     * ID yang sudah dicabut atau bukan milik sesi dilewati. Hasil: ID yang dicabut sekarang.
+     */
+    keluarkanPerangkat: (sesiId: string, ids: readonly string[], waktu: number): string[] =>
+      ids.length === 0 ? [] : keluarkanPerangkat(sesiId, ids, waktu),
     /**
      * Ganti nama (dosen). Kerangka ikut diperbarui; bentrok kerangka → SqliteError UNIQUE.
      * false bila perangkat tidak ada atau sudah dicabut (review 3.2, R2-b).

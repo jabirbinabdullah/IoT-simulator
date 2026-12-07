@@ -223,6 +223,16 @@ di-restart atau sesi berakhir), berlaku 8 jam, maks 5 per sesi. Galat: `409 tida
 perintah `dikeluarkan`, lalu koneksinya diputus. Galat: `400 id_tidak_valid`,
 `404 perangkat_tidak_ditemukan`, `409 sudah_dikeluarkan`. *(Tugas 3.5.)*
 
+**`POST /api/dosen/sesi/{id}/keluarkan-massal`**
+```json
+{ "device_ids": ["a8k2m9x0q1", "b7j3n8w2p4"] }
+```
+1–100 ID; ID ganda dihitung sekali. `200 {"removed": 1, "skipped": 1}`: `removed` = baru dicabut,
+`skipped` = sudah dikeluarkan sebelumnya. Semua ID wajib HP asli milik sesi `{id}`; satu ID yang
+tidak dikenal → `404 perangkat_tidak_ditemukan` dan tidak ada yang berubah. Galat lain:
+`400 id_tidak_valid` (ID sesi di path), `400 permintaan_tidak_valid`, `404 sesi_tidak_ditemukan`,
+`409 sesi_sudah_selesai`. *(Tugas 3.8d, K11.)*
+
 **`POST /api/dosen/sesi/{id}/tantangan`**
 ```json
 { "action": "mulai", "kind": "lompat_n", "target": 10, "duration_s": 60 }

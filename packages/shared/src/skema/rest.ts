@@ -136,6 +136,27 @@ export const skemaPerintahDosen = z.discriminatedUnion("type", [
 export const skemaPerintahJawaban = z.strictObject({ sent: z.int().min(0) });
 
 // ---------------------------------------------------------------------------
+// POST /api/dosen/sesi/{id}/keluarkan-massal (tugas 3.8d, K11)
+// ---------------------------------------------------------------------------
+
+/** Paling banyak 100 ID per permintaan (K11), sama dengan kuota HP aktif per sesi. */
+export const MAKS_KELUARKAN_MASSAL = 100;
+
+/**
+ * Daftar HP yang dikeluarkan sekaligus. Semua ID wajib HP asli milik sesi `{id}`; satu ID yang
+ * tidak dikenal membuat seluruh permintaan ditolak. ID ganda dihitung sekali.
+ */
+export const skemaKeluarkanMassal = z.strictObject({
+  device_ids: z.array(idEntitas).min(1).max(MAKS_KELUARKAN_MASSAL),
+});
+
+/** `removed` = baru dicabut sekarang; `skipped` = sudah dikeluarkan sebelumnya. */
+export const skemaKeluarkanMassalJawaban = z.strictObject({
+  removed: z.int().min(0),
+  skipped: z.int().min(0),
+});
+
+// ---------------------------------------------------------------------------
 // Panel dosen: login dan pengelolaan sesi (tugas 3.3)
 // ---------------------------------------------------------------------------
 
@@ -190,4 +211,6 @@ export type JoinJawaban = z.infer<typeof skemaJoinJawaban>;
 export type TantanganPermintaan = z.infer<typeof skemaTantanganPermintaan>;
 export type PerintahDosen = z.infer<typeof skemaPerintahDosen>;
 export type PerintahJawaban = z.infer<typeof skemaPerintahJawaban>;
+export type KeluarkanMassal = z.infer<typeof skemaKeluarkanMassal>;
+export type KeluarkanMassalJawaban = z.infer<typeof skemaKeluarkanMassalJawaban>;
 export type Platform = z.infer<typeof platform>;

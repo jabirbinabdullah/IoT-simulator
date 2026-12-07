@@ -17,10 +17,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   idEntitas,
   skemaBuatSesi,
+  skemaKeluarkanMassal,
   skemaKunciJoin,
   skemaLoginDosen,
   skemaPerintahDosen,
   skemaTantanganPermintaan,
+  type KeluarkanMassalJawaban,
   type MonitorTokenJawaban,
   type PerintahJawaban,
   type TantanganAktif,
@@ -221,6 +223,23 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
     const sesi = repo.ambilSesi(id.data);
     if (!sesi) void balas.status(404).send({ error: "sesi_tidak_ditemukan" });
     return sesi;
+  };
+
+  /**
+   * Keluarkan HP (tunggal dan massal, K11): cabut + peristiwa dalam satu transaksi, LALU kirim
+   * "dikeluarkan" dan putuskan tiap HP yang baru dicabut (kewajiban 4: setelah token dicabut).
+   * Galat MQTT satu HP hanya dicatat ke log, supaya HP lain tetap diputus. Hasil: jumlah dicabut.
+   */
+  const keluarkanDanPutus = (req: FastifyRequest, sesiId: string, ids: readonly string[]): number => {
+    const dicabut = repo.keluarkanPerangkat(sesiId, ids, opsi.jam());
+    for (const id of dicabut) {
+      try {
+        opsi.mqtt.keluarkanPerangkat(sesiId, id);
+      } catch (galat) {
+        req.log.error({ err: galat }, "putuskan perangkat yang dikeluarkan gagal");
+      }
+    }
+    return dicabut.length;
   };
 
   /** Kode join baru yang belum pernah dipakai sesi mana pun. */
@@ -451,18 +470,32 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
       if (!id.success) return balas.status(400).send({ error: "id_tidak_valid" });
       const perangkat = repo.ambilPerangkat(id.data);
       if (!perangkat) return balas.status(404).send({ error: "perangkat_tidak_ditemukan" });
-      const waktu = opsi.jam();
-      if (!repo.cabutPerangkat(perangkat.id, waktu)) {
+      // 3.8d (keputusan lead 9): memakai transaksi yang sama dengan keluarkan massal.
+      if (keluarkanDanPutus(req, perangkat.sesi_id, [perangkat.id]) === 0) {
         return balas.status(409).send({ error: "sudah_dikeluarkan" });
       }
-      repo.catatPeristiwa({
-        sesi_id: perangkat.sesi_id,
-        perangkat_id: perangkat.id,
-        waktu,
-        jenis: "dikeluarkan",
-      });
-      opsi.mqtt.keluarkanPerangkat(perangkat.sesi_id, perangkat.id);
       return balas.status(204).send();
+    });
+
+    // --- keluarkan massal (tugas 3.8d, K11) ---
+    dosen.post("/sesi/:id/keluarkan-massal", async (req, balas) => {
+      const sesi = sesiDariPath(req, balas);
+      if (!sesi) return balas;
+      const body = parse(skemaKeluarkanMassal, req.body, balas);
+      if (!body) return balas;
+      if (sesi.status !== "aktif") return balas.status(409).send({ error: "sesi_sudah_selesai" });
+      const ids = [...new Set(body.device_ids)];
+      // Keputusan lead 4: satu ID yang tidak ada, milik sesi lain, atau virtual → seluruh
+      // permintaan ditolak, tanpa ada yang berubah. Jawabannya sama untuk ketiganya (seperti P2).
+      for (const id of ids) {
+        const p = repo.ambilPerangkat(id);
+        if (!p || p.sesi_id !== sesi.id || p.jenis !== "hp") {
+          return balas.status(404).send({ error: "perangkat_tidak_ditemukan" });
+        }
+      }
+      const removed = keluarkanDanPutus(req, sesi.id, ids);
+      const jawaban: KeluarkanMassalJawaban = { removed, skipped: ids.length - removed };
+      return balas.status(200).send(jawaban);
     });
   };
 
