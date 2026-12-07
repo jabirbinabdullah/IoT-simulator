@@ -148,6 +148,35 @@ export interface BarisKotakRiwayat {
   latensi_rata: number | null;
 }
 
+/**
+ * Satu baris ekspor CSV (3.9d, P6–P8): hanya kolom yang boleh keluar, ditambah `id` dan
+ * `diterima_pada` untuk melanjutkan potongan. Tanpa baterai dan ts_perangkat.
+ */
+export interface BarisEkspor {
+  id: number;
+  perangkat_id: string;
+  diterima_pada: number;
+  seq: number;
+  aktivitas: Aktivitas;
+  keyakinan: number;
+  langkah: number;
+  lompatan: number;
+  mag_rata: number;
+  mag_std: number;
+  frek_dominan: number;
+  puncak_g: number;
+  min_g: number;
+  bytes_mentah: number;
+  bytes_terkirim: number;
+  latensi_ms: number | null;
+}
+
+/** Posisi lanjut potongan ekspor: baris terakhir yang sudah dikirim (urut waktu server, lalu id). */
+export interface PosisiEkspor {
+  t: number;
+  id: number;
+}
+
 export interface BarisPeristiwa {
   id: number;
   sesi_id: string;
@@ -318,6 +347,28 @@ export function buatRepositori(db: BasisData) {
          AND p.jenis = 'hp' AND p.dicabut_pada IS NULL
        GROUP BY kotak
        ORDER BY kotak`,
+    ),
+    // ekspor CSV (tugas 3.9d). Perangkat belum dicabut yang punya ≥ 1 jendela sampai batas id
+    // (memakai idx_jendela_perangkat_waktu lewat EXISTS).
+    perangkatEkspor: db.prepare<[{ sesi: string; maks: number }], { id: string; jenis: JenisPerangkat }>(
+      `SELECT p.id, p.jenis FROM perangkat p
+       WHERE p.sesi_id = @sesi AND p.dicabut_pada IS NULL
+         AND EXISTS (SELECT 1 FROM jendela_aktivitas j
+                     WHERE j.perangkat_id = p.id AND j.sesi_id = @sesi AND j.id <= @maks)
+       ORDER BY p.rowid`,
+    ),
+    idJendelaTerakhir: db.prepare<[], { maks: number | null }>("SELECT MAX(id) AS maks FROM jendela_aktivitas"),
+    // Satu potongan, urut (diterima_pada, id), lanjut sesudah posisi terakhir. Memakai
+    // idx_jendela_sesi_waktu (sesi_id, diterima_pada, rowid), jadi tanpa pengurutan tambahan.
+    potonganEkspor: db.prepare<[{ sesi: string; maks: number; t: number; id: number; batas: number }], BarisEkspor>(
+      `SELECT j.id, j.perangkat_id, j.diterima_pada, j.seq, j.aktivitas, j.keyakinan, j.langkah,
+         j.lompatan, j.mag_rata, j.mag_std, j.frek_dominan, j.puncak_g, j.min_g, j.bytes_mentah,
+         j.bytes_terkirim, j.latensi_ms
+       FROM jendela_aktivitas j
+       WHERE j.sesi_id = @sesi AND j.diterima_pada >= @t
+         AND (j.diterima_pada > @t OR j.id > @id) AND j.id <= @maks
+       ORDER BY j.diterima_pada, j.id
+       LIMIT @batas`,
     ),
     tantanganSesi: db.prepare<[string], BarisTantangan>(
       "SELECT * FROM tantangan WHERE sesi_id = ? ORDER BY mulai_pada, rowid",
@@ -640,6 +691,20 @@ export function buatRepositori(db: BasisData) {
       s.riwayatJendela.all({ sesi: sesiId, ...r, dari }),
     /** Semua tantangan sesi ini (termasuk batal), urut waktu mulai. */
     tantanganSesi: (sesiId: string): BarisTantangan[] => s.tantanganSesi.all(sesiId),
+
+    // --- ekspor CSV (tugas 3.9d) ---
+    /**
+     * Foto awal ekspor: batas id jendela (jendela yang masuk sesudahnya tidak ikut) dan perangkat
+     * belum dicabut yang punya data sampai batas itu, urut bergabung. Perangkat virtual hanya
+     * punya jendela bila SIMPAN_VIRTUAL=1.
+     */
+    fotoEkspor: (sesiId: string): { maks: number; perangkat: { id: string; jenis: JenisPerangkat }[] } => {
+      const maks = s.idJendelaTerakhir.get()?.maks ?? 0;
+      return { maks, perangkat: s.perangkatEkspor.all({ sesi: sesiId, maks }) };
+    },
+    /** Paling banyak `batas` jendela sesi ini sesudah `dari`, dengan id ≤ `maks`, urut waktu server. */
+    potonganEkspor: (sesiId: string, maks: number, dari: PosisiEkspor, batas: number): BarisEkspor[] =>
+      s.potonganEkspor.all({ sesi: sesiId, maks, t: dari.t, id: dari.id, batas }),
 
     // --- statistik (tugas 3.7b) ---
     daftarSesiAktif: (): BarisSesi[] => s.daftarSesiAktif.all(),

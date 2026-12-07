@@ -732,6 +732,30 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
   baterai (C13), `ts_perangkat`, dan jam absolut; HP yang dikeluarkan tidak ikut. Koma + titik
   desimal (RFC 4180, UTF-8), nama file `sesi-<id>.csv`, dikirim per potongan, satu ekspor sekaligus
   (`429` bila sedang berjalan).
+- **Rincian 3.9d (lead, 07-12-2026, Q1–Q5):** `t_detik` = detik sejak sesi dibuat dengan 3 desimal
+  (jam server `diterima_pada`, tidak pernah negatif) (Q1); lebar label mengikuti jumlah perangkat,
+  paling sedikit 2 digit (`p01`, atau `p001…p120`) (Q2); label hanya untuk perangkat yang punya
+  data di file, jadi nomornya tidak bolong (Q3); HP dan virtual satu deret label, dibedakan kolom
+  `jenis` (virtual hanya ada bila `SIMPAN_VIRTUAL=1`) (Q4); satu ekspor di seluruh server →
+  `429 ekspor_berjalan` + `Retry-After: 5`, untuk sesi aktif maupun selesai (Q5). Label diacak
+  dengan Fisher–Yates + `crypto.randomInt`.
+  **Cara kerja** (`rute/ekspor.ts`): foto awal sekali (batas id jendela + daftar perangkat →
+  label), lalu baris diambil 5000 per potongan, urut (`diterima_pada`, id), dilanjutkan dari baris
+  terakhir yang terkirim; di antara potongan `setImmediate` memberi giliran broker MQTT. Iterator
+  better-sqlite3 tidak dibiarkan terbuka di antara potongan karena koneksi DB menolak query lain
+  selama iterator terbuka. Isi file mengikuti foto awal: jendela yang masuk sesudahnya tidak ikut,
+  HP yang dikeluarkan di tengah ekspor tetap ikut sampai file selesai. Kunci dilepas saat aliran
+  ditutup (selesai, klien memutus, atau galat). `HEAD` dijawab header saja tanpa kunci dan query
+  (Fastify menguras aliran untuk HEAD). Tidak ada teks dari mahasiswa di file, jadi tidak ada
+  risiko formula Excel (CSV injection). Bila sesi dihapus di tengah ekspor, aliran diputus dengan
+  galat (sebelum tiap potongan sesi dicek), supaya file yang terpotong tidak tampak utuh.
+  **Review keamanan 3.9d (aman untuk merge, tanpa temuan tinggi/sedang):** **R1/R2** klien yang
+  berhenti membaca (tab macet, laptop tidur) bisa menahan kunci ekspor selamanya → diperbaiki:
+  `aliranDiawasi` memutus unduhan yang tidak meminta potongan baru selama 2 menit
+  (`BATAS_MACET_EKSPOR_MS`), sekaligus jaring pengaman bila Fastify tidak pernah membaca aliran.
+  **Info:** peserta bisa mengenali barisnya sendiri lewat `seq`/`t_detik`, dan dua ekspor sesi yang
+  sama bisa dicocokkan barisnya (label beda, isi sama); tidak ada identitas di file. Batas sisa: bila sesi lain yang memegang id jendela
+  terbesar dihapus selama ekspor, jendela baru bisa mendapat id ≤ batas dan ikut terekspor.
 - **P9:** `GET …/sesi/{id}/perangkat` untuk panel dosen (tanpa `token_hash`).
 - **P10:** tes soket yang kadang ETIMEDOUT diselidiki di 3.10.
 
@@ -760,7 +784,7 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `POST /api/dosen/sesi/{id}/keluarkan-massal` | dosen | `{device_ids}` 1–100 HP sesi ini → `200 {removed, skipped}`; satu ID asing → `404 perangkat_tidak_ditemukan` (tidak ada yang berubah); `409 sesi_sudah_selesai` (3.8d, K11) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan HP asli `{nickname}` → `200 {device_id, nickname}` + perintah `nama_diganti`; `400 nama_tidak_pantas`, `404 perangkat_tidak_ditemukan`, `409 nama_dipakai` / `sudah_dikeluarkan` / `sesi_sudah_selesai` (3.8d, K12) |
 | `GET /api/dosen/sesi/{id}/riwayat` | dosen | `?bucket_s=` 10/30/60/300 (bawaan 60) → `200` kotak waktu (jumlah jendela per aktivitas, HP, langkah, lompatan, pesan, byte, latensi) + penanda tantangan; hanya HP asli yang belum dikeluarkan; `400 bucket_tidak_valid` / `terlalu_banyak_kotak` (> 1000) (3.9c) |
-| `GET /api/dosen/sesi/{id}/ekspor.csv` | dosen | jendela aktivitas (tanpa nama, ID diacak) untuk analisis di kelas |
+| `GET /api/dosen/sesi/{id}/ekspor.csv` | dosen | `200 text/csv` unduhan `sesi-<id>.csv`: jendela aktivitas dengan label acak `p01…` (tanpa nama, ID, baterai, jam absolut), HP yang dikeluarkan tidak ikut, dikirim per potongan; `429 ekspor_berjalan` bila ekspor lain sedang berjalan (3.9d) |
 | `POST /api/dosen/monitor-token` | dosen | token MQTT hanya-baca untuk proyektor (sesi aktif; di memori, 8 jam, maks 5 per sesi) |
 
 ## 10. Keamanan dan privasi (ringkas)

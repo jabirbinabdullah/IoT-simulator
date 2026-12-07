@@ -1,3 +1,5 @@
+import { request, type IncomingMessage } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import { Writable } from "node:stream";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { kodeJoin, MAKS_KOTAK_RIWAYAT, skemaMonitorTokenJawaban, skemaRiwayatJawaban, skemaPerintahJawaban, skemaSesiDosen, skemaTantanganAktif } from "@iot/shared";
@@ -3149,5 +3151,304 @@ describe("GET /api/dosen/sesi/:id/riwayat (3.9c, P5)", () => {
     const res = await minta(cookie, "GET", urlRiwayat(sesi.id, "?bucket_s=15&x=1"));
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe("permintaan_tidak_valid");
+  });
+});
+
+describe("GET /api/dosen/sesi/:id/ekspor.csv (3.9d, P6–P8)", () => {
+  const urlEkspor = (id: string) => `/api/dosen/sesi/${id}/ekspor.csv`;
+  let nomorSeq = 0;
+  const jendelaUji = (sesiId: string, perangkatId: string, diterima: number, o: Record<string, unknown> = {}) => ({
+    sesi_id: sesiId, perangkat_id: perangkatId, seq: ++nomorSeq, ts_perangkat: 1_111_111, diterima_pada: diterima,
+    aktivitas: "jalan" as const, keyakinan: 0.9, langkah: 4, lompatan: 0, mag_rata: 10, mag_std: 1,
+    frek_dominan: 2, puncak_g: 1.5, min_g: 0.6, baterai: 0.77, bytes_mentah: 3000, bytes_terkirim: 300, latensi_ms: 50,
+    ...o,
+  });
+  const hp = (sesiId: string, id: string, nama: string) => ({
+    id, sesi_id: sesiId, nama_panggilan: nama, jenis: "hp" as const, platform: "android" as const,
+    token_hash: "x".repeat(64), bergabung_pada: AWAL,
+  });
+  const siapkanEkspor = async (o: Opsi = {}) => {
+    const s = siapkan(o);
+    const cookie = await loginBerhasil();
+    const sesi = (await buatSesi(cookie)).json() as { id: string };
+    s.repo.tambahPerangkat(hp(sesi.id, "hpbudi000001", "Budi"));
+    s.repo.tambahPerangkat(hp(sesi.id, "hprina000001", "Rina"));
+    return { ...s, cookie, sesi };
+  };
+  const barisData = (body: string) => body.trimEnd().split("\r\n").slice(1).map((l) => l.split(","));
+  const JUDUL =
+    "perangkat,jenis,t_detik,seq,aktivitas,keyakinan,langkah,lompatan,mag_rata,mag_std,frek_dominan,puncak_g,min_g,bytes_mentah,bytes_terkirim,latensi_ms";
+
+  it("belum login → 401; sesi tidak ada → 404; id rusak → 400", async () => {
+    const { cookie, sesi } = await siapkanEkspor();
+    expect((await minta(null, "GET", urlEkspor(sesi.id))).statusCode).toBe(401);
+    const tidakAda = await minta(cookie, "GET", urlEkspor("tidakada0001"));
+    expect(tidakAda.statusCode).toBe(404);
+    expect(tidakAda.json()).toEqual({ error: "sesi_tidak_ditemukan" });
+    expect((await minta(cookie, "GET", urlEkspor("A!"))).statusCode).toBe(400);
+  });
+
+  it("200: header unduhan, judul kolom, label acak, tanpa nama/ID/baterai/jam absolut", async () => {
+    const { cookie, sesi, repo } = await siapkanEkspor();
+    repo.sisipkanBanyakJendela([
+      jendelaUji(sesi.id, "hpbudi000001", AWAL + 1500),
+      jendelaUji(sesi.id, "hprina000001", AWAL + 2000, { aktivitas: "lompat", lompatan: 2, latensi_ms: null }),
+    ]);
+    const res = await minta(cookie, "GET", urlEkspor(sesi.id));
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toBe("text/csv; charset=utf-8");
+    expect(res.headers["content-disposition"]).toBe(`attachment; filename="sesi-${sesi.id}.csv"`);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(res.body.startsWith(JUDUL + "\r\n")).toBe(true);
+    const baris = barisData(res.body);
+    expect(baris).toHaveLength(2);
+    expect(baris.map((b) => b[0]).sort()).toEqual(["p01", "p02"]);
+    expect(baris[0]!.slice(1)).toEqual(["hp", "1.500", String(nomorSeq - 1), "jalan", "0.9", "4", "0", "10", "1", "2", "1.5", "0.6", "3000", "300", "50"]);
+    expect(baris[1]!.slice(1, 5)).toEqual(["hp", "2.000", String(nomorSeq), "lompat"]);
+    expect(baris[1]![15]).toBe("");
+    expect(res.body).not.toMatch(/Budi|Rina|hpbudi|hprina|android|0\.77|1111111|1764480/);
+    expect(res.body).not.toContain(sesi.id);
+  });
+
+  it("HP yang dikeluarkan tidak ikut; perangkat virtual (bila tersimpan) ikut dengan jenis virtual", async () => {
+    const { cookie, sesi, repo } = await siapkanEkspor();
+    repo.tambahVirtual(sesi.id, ["virt00000001"], "virtual", AWAL);
+    repo.sisipkanBanyakJendela([
+      jendelaUji(sesi.id, "hpbudi000001", AWAL + 1000),
+      jendelaUji(sesi.id, "hprina000001", AWAL + 1000),
+      jendelaUji(sesi.id, "virt00000001", AWAL + 1000),
+    ]);
+    repo.cabutPerangkat("hprina000001", AWAL + 5000);
+    const baris = barisData((await minta(cookie, "GET", urlEkspor(sesi.id))).body);
+    expect(baris).toHaveLength(2);
+    expect(baris.map((b) => b[1]).sort()).toEqual(["hp", "virtual"]);
+    expect(baris.map((b) => b[0]).sort()).toEqual(["p01", "p02"]);
+  });
+
+  it("label dibagikan acak baru setiap ekspor", async () => {
+    const { cookie, sesi, repo } = await siapkanEkspor();
+    const ids = Array.from({ length: 20 }, (_, i) => `hpacak${String(i).padStart(6, "0")}`);
+    ids.forEach((id, i) => repo.tambahPerangkat(hp(sesi.id, id, `Acak ${i + 10}`)));
+    repo.sisipkanBanyakJendela(ids.map((id, i) => jendelaUji(sesi.id, id, AWAL + i)));
+    const peta = async () =>
+      barisData((await minta(cookie, "GET", urlEkspor(sesi.id))).body).map((b) => `${b[3]}=${b[0]}`).join(";");
+    const a = await peta();
+    const b = await peta();
+    const c = await peta();
+    expect(new Set([a, b, c]).size).toBeGreaterThan(1);
+  });
+
+  it("sesi kosong: hanya judul; sesi selesai tetap bisa diekspor", async () => {
+    const { cookie, sesi } = await siapkanEkspor();
+    expect((await minta(cookie, "GET", urlEkspor(sesi.id))).body).toBe(JUDUL + "\r\n");
+    expect((await minta(cookie, "POST", `/api/dosen/sesi/${sesi.id}/akhiri`)).statusCode).toBe(200);
+    expect((await minta(cookie, "GET", urlEkspor(sesi.id))).statusCode).toBe(200);
+  });
+
+  it("banyak potongan: semua baris ikut sekali, urut waktu server", async () => {
+    const { cookie, sesi, repo } = await siapkanEkspor();
+    const n = 12_345;
+    repo.sisipkanBanyakJendela(
+      Array.from({ length: n }, (_, i) => jendelaUji(sesi.id, i % 2 ? "hpbudi000001" : "hprina000001", AWAL + Math.floor(i / 2) * 1000)),
+    );
+    const baris = barisData((await minta(cookie, "GET", urlEkspor(sesi.id))).body);
+    expect(baris).toHaveLength(n);
+    expect(new Set(baris.map((b) => b[3])).size).toBe(n);
+    const t = baris.map((b) => Number(b[2]));
+    expect(t.every((x, i) => i === 0 || x >= t[i - 1]!)).toBe(true);
+  });
+
+  it("HEAD tidak menahan kunci ekspor", async () => {
+    const { cookie, sesi } = await siapkanEkspor();
+    const head = await app.inject({ method: "HEAD", url: urlEkspor(sesi.id), headers: { cookie } });
+    expect(head.statusCode).toBe(200);
+    expect(head.headers["content-type"]).toBe("text/csv; charset=utf-8");
+    expect(head.body).toBe("");
+    expect((await app.inject({ method: "HEAD", url: urlEkspor(sesi.id) })).statusCode).toBe(401);
+    expect((await minta(cookie, "GET", urlEkspor(sesi.id))).statusCode).toBe(200);
+  });
+
+  it("galat database saat foto awal → 500 dan kunci dilepas", async () => {
+    let gagal = true;
+    const { cookie, sesi } = await siapkanEkspor({
+      logger: false,
+      ubahRepo: (r) => ({
+        ...r,
+        fotoEkspor: (id: string) => {
+          if (gagal) {
+            gagal = false;
+            throw new Error("disk penuh");
+          }
+          return r.fotoEkspor(id);
+        },
+      }),
+    });
+    expect((await minta(cookie, "GET", urlEkspor(sesi.id))).statusCode).toBe(500);
+    expect((await minta(cookie, "GET", urlEkspor(sesi.id))).statusCode).toBe(200);
+  });
+
+  describe("lewat HTTP sungguhan (aliran, tekanan balik)", () => {
+    const BANYAK = 40_000; // ±3 MB: lebih besar dari buffer soket, jadi aliran tertahan saat klien berhenti membaca
+    const mulaiUnduh = (port: number, path: string, cookie: string) =>
+      new Promise<IncomingMessage>((ok, gagal) => {
+        const r = request({ host: "127.0.0.1", port, path, headers: { cookie } }, ok);
+        r.on("error", gagal);
+        r.end();
+      });
+    const bacaSemua = (res: IncomingMessage) =>
+      new Promise<string>((ok, gagal) => {
+        const bagian: Buffer[] = [];
+        res.on("data", (b: Buffer) => bagian.push(b));
+        res.on("end", () => ok(Buffer.concat(bagian).toString("utf8")));
+        res.on("error", gagal);
+      });
+    const siapkanBesar = async () => {
+      const s = await siapkanEkspor({ logger: false });
+      s.repo.sisipkanBanyakJendela(
+        Array.from({ length: BANYAK }, (_, i) => jendelaUji(s.sesi.id, i % 2 ? "hpbudi000001" : "hprina000001", AWAL + i)),
+      );
+      await app.listen({ port: 0, host: "127.0.0.1" });
+      const port = (app.server.address() as AddressInfo).port;
+      return { ...s, port };
+    };
+    const tunggu = async (syarat: () => Promise<boolean>) => {
+      for (let i = 0; i < 200; i++) {
+        if (await syarat()) return;
+        await new Promise((ok) => setTimeout(ok, 20));
+      }
+      throw new Error("syarat tidak terpenuhi");
+    };
+
+    it("ekspor kedua saat ekspor pertama berjalan → 429; isi mengikuti foto awal; kunci lepas setelah selesai", async () => {
+      const { cookie, sesi, repo, port } = await siapkanBesar();
+      const pertama = await mulaiUnduh(port, urlEkspor(sesi.id), cookie);
+      pertama.pause();
+      expect(pertama.statusCode).toBe(200);
+
+      const kedua = await minta(cookie, "GET", urlEkspor(sesi.id));
+      expect(kedua.statusCode).toBe(429);
+      expect(kedua.headers["retry-after"]).toBe("5");
+      expect(kedua.json()).toEqual({ error: "ekspor_berjalan" });
+
+      // Sesudah foto awal: jendela baru tidak ikut, HP yang baru dikeluarkan tetap ikut.
+      repo.sisipkanBanyakJendela([jendelaUji(sesi.id, "hpbudi000001", AWAL + 1, { seq: 987_654 })]);
+      repo.cabutPerangkat("hpbudi000001", AWAL + 50_000);
+
+      const isi = await bacaSemua(pertama.resume());
+      const baris = barisData(isi);
+      expect(baris).toHaveLength(BANYAK);
+      expect(new Set(baris.map((b) => b[0])).size).toBe(2);
+      expect(isi).not.toContain("987654");
+
+      await tunggu(async () => (await minta(cookie, "GET", urlEkspor(sesi.id))).statusCode === 200);
+    });
+
+    it("klien memutus unduhan di tengah jalan → kunci dilepas", async () => {
+      const { cookie, sesi, port } = await siapkanBesar();
+      const pertama = await mulaiUnduh(port, urlEkspor(sesi.id), cookie);
+      pertama.pause();
+      expect((await minta(cookie, "GET", urlEkspor(sesi.id))).statusCode).toBe(429);
+      pertama.destroy();
+      await tunggu(async () => (await minta(cookie, "GET", urlEkspor(sesi.id))).statusCode === 200);
+    });
+
+    it("klien putus sebelum byte pertama (soket mentah, berulang) → kunci tidak macet", async () => {
+      const { cookie, sesi, port } = await siapkanBesar();
+      for (let i = 0; i < 5; i++) {
+        const soket = connect({ host: "127.0.0.1", port });
+        soket.on("error", () => {});
+        soket.write(`GET ${urlEkspor(sesi.id)} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: ${cookie}\r\n\r\n`);
+        soket.destroy();
+      }
+      await tunggu(async () => (await minta(cookie, "GET", urlEkspor(sesi.id))).statusCode === 200);
+    });
+
+    it("galat database di tengah potongan → unduhan terputus (tidak menggantung) dan kunci dilepas", async () => {
+      let panggilan = 0;
+      const s = await siapkanEkspor({
+        logger: false,
+        ubahRepo: (r) => ({
+          ...r,
+          potonganEkspor: (...a: Parameters<Repositori["potonganEkspor"]>) => {
+            if (++panggilan === 2) throw new Error("disk rusak");
+            return r.potonganEkspor(...a);
+          },
+        }),
+      });
+      s.repo.sisipkanBanyakJendela(
+        Array.from({ length: 12_000 }, (_, i) => jendelaUji(s.sesi.id, i % 2 ? "hpbudi000001" : "hprina000001", AWAL + i)),
+      );
+      await app.listen({ port: 0, host: "127.0.0.1" });
+      const port = (app.server.address() as AddressInfo).port;
+      const res = await mulaiUnduh(port, urlEkspor(s.sesi.id), s.cookie);
+      const hasil = await Promise.race([
+        bacaSemua(res).then(() => (res.complete ? "selesai-utuh" : "terputus"), () => "terputus"),
+        new Promise<string>((ok) => setTimeout(() => ok("menggantung"), 5000)),
+      ]);
+      expect(hasil).toBe("terputus");
+      await tunggu(async () => (await minta(s.cookie, "GET", urlEkspor(s.sesi.id))).statusCode === 200);
+    });
+
+    it("sesi dihapus di tengah ekspor → unduhan terputus (tidak tampak utuh), kunci lepas, lalu 404", async () => {
+      let panggilan = 0;
+      let idSesi = "";
+      const s = await siapkanEkspor({
+        logger: false,
+        ubahRepo: (r) => ({
+          ...r,
+          potonganEkspor: (...a: Parameters<Repositori["potonganEkspor"]>) => {
+            const hasil = r.potonganEkspor(...a);
+            if (++panggilan === 1) r.hapusSesi(idSesi); // sesudah potongan pertama
+            return hasil;
+          },
+        }),
+      });
+      idSesi = s.sesi.id;
+      s.repo.sisipkanBanyakJendela(
+        Array.from({ length: 12_000 }, (_, i) => jendelaUji(s.sesi.id, i % 2 ? "hpbudi000001" : "hprina000001", AWAL + i)),
+      );
+      await app.listen({ port: 0, host: "127.0.0.1" });
+      const port = (app.server.address() as AddressInfo).port;
+      const res = await mulaiUnduh(port, urlEkspor(s.sesi.id), s.cookie);
+      expect(res.statusCode).toBe(200);
+      const hasil = await Promise.race([
+        bacaSemua(res).then(() => (res.complete ? "selesai-utuh" : "terputus"), () => "terputus"),
+        new Promise<string>((ok) => setTimeout(() => ok("menggantung"), 5000)),
+      ]);
+      expect(hasil).toBe("terputus");
+      await tunggu(async () => (await minta(s.cookie, "GET", urlEkspor(s.sesi.id))).statusCode === 404);
+      // kunci sudah lepas: ekspor sesi lain (baru) langsung boleh
+      const baru = await minta(s.cookie, "POST", "/api/dosen/sesi", { payload: { title: "Baru" } });
+      expect(baru.statusCode).toBe(201);
+      expect((await minta(s.cookie, "GET", urlEkspor((baru.json() as { id: string }).id))).statusCode).toBe(200);
+    });
+  });
+
+  it("jumlah baris tepat kelipatan 5000 (10.000): semua ikut sekali", async () => {
+    const { cookie, sesi, repo } = await siapkanEkspor();
+    repo.sisipkanBanyakJendela(
+      Array.from({ length: 10_000 }, (_, i) => jendelaUji(sesi.id, i % 2 ? "hpbudi000001" : "hprina000001", AWAL + (i % 7))),
+    );
+    const res = await minta(cookie, "GET", urlEkspor(sesi.id));
+    const baris = barisData(res.body);
+    expect(baris).toHaveLength(10_000);
+    expect(new Set(baris.map((b) => b[3])).size).toBe(10_000);
+    expect(res.body.endsWith("\r\n")).toBe(true);
+  });
+
+  it("5000 baris berwaktu sama persis melewati batas potongan: tidak ada yang hilang", async () => {
+    const { cookie, sesi, repo } = await siapkanEkspor();
+    repo.sisipkanBanyakJendela(
+      Array.from({ length: 5_003 }, (_, i) => jendelaUji(sesi.id, i % 2 ? "hpbudi000001" : "hprina000001", AWAL + 2000)),
+    );
+    const baris = barisData((await minta(cookie, "GET", urlEkspor(sesi.id))).body);
+    expect(baris).toHaveLength(5_003);
+    expect(new Set(baris.map((b) => b[3])).size).toBe(5_003);
+  });
+
+  it("HEAD untuk sesi yang tidak ada → 404, dan tidak memakai kunci", async () => {
+    const { cookie } = await siapkanEkspor();
+    const head = await app.inject({ method: "HEAD", url: urlEkspor("tidakada0001"), headers: { cookie } });
+    expect(head.statusCode).toBe(404);
   });
 });
