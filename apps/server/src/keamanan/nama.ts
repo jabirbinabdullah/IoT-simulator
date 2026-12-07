@@ -165,13 +165,32 @@ export type HasilCekNama =
   | { ok: true; kerangka: string }
   | { ok: false; alasan: "nama_tidak_pantas" };
 
+/** Kerangka awalan nama perangkat virtual ("sim-0001", tugas 3.9a). */
+const KERANGKA_SIM = kerangkaNama("sim");
+/** Kerangka tiap angka 0–9 (mis. 0 → "o", 1 → "l"), supaya "S1m-OO07" tetap dikenali. */
+const KERANGKA_ANGKA = new Set([..."0123456789"].map((d) => kerangkaNama(d)));
+
 /**
- * Cek lengkap sebelum nama dipakai: tolak kata kasar, lalu kembalikan kerangkanya.
- * Pemanggil (join, ganti nama oleh dosen) membandingkan kerangka ini dengan kerangka nama
- * lain di sesi yang sama untuk menjamin keunikan.
+ * Nama yang tampak seperti nama perangkat virtual ("sim-0007", "Sim 7", "S1m-OO07") dicadangkan
+ * untuk simulator (review keamanan 3.9a, R1): HP dengan nama seperti itu bisa menyamar sebagai
+ * perangkat virtual di panel dosen dan proyektor. Syaratnya: nama mentah memuat angka atau pemisah
+ * (spasi - _ .), dan kerangkanya = kerangka "sim" diikuti hanya kerangka angka (O = 0, l/I = 1,
+ * rn = m), jadi "sim-OOOl" juga tertangkap (review ulang 3.9a). "Simon", "Simo", "SimOOOl" tetap boleh.
+ */
+export function namaTampakVirtual(nama: string): boolean {
+  if (!/[0-9\s._-]/.test(nama)) return false;
+  const k = kerangkaNama(nama);
+  if (!k.startsWith(KERANGKA_SIM) || k.length === KERANGKA_SIM.length) return false;
+  return [...k.slice(KERANGKA_SIM.length)].every((c) => KERANGKA_ANGKA.has(c));
+}
+
+/**
+ * Cek lengkap sebelum nama dipakai: tolak kata kasar dan nama yang tampak seperti perangkat
+ * virtual, lalu kembalikan kerangkanya. Pemanggil (join, ganti nama oleh dosen) membandingkan
+ * kerangka ini dengan kerangka nama lain di sesi yang sama untuk menjamin keunikan.
  */
 export function cekNama(nama: string): HasilCekNama {
-  if (mengandungKataKasar(nama)) return { ok: false, alasan: "nama_tidak_pantas" };
+  if (mengandungKataKasar(nama) || namaTampakVirtual(nama)) return { ok: false, alasan: "nama_tidak_pantas" };
   return { ok: true, kerangka: kerangkaNama(nama) };
 }
 

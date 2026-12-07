@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { cekNama, kerangkaNama, mengandungKataKasar, pilihNamaUnik } from "./nama.js";
+import { cekNama, kerangkaNama, mengandungKataKasar, namaTampakVirtual, pilihNamaUnik } from "./nama.js";
 import { KATA_KASAR_SUBSTRING, KATA_KASAR_UTUH } from "./kata-kasar.js";
 
 describe("kerangkaNama: nama yang tampak sama disatukan", () => {
@@ -100,6 +100,30 @@ describe("cekNama", () => {
   it("nama kasar: ditolak dengan alasan nama_tidak_pantas", () => {
     expect(cekNama("k0nt0l")).toEqual({ ok: false, alasan: "nama_tidak_pantas" });
     expect(cekNama("Budi Asu")).toEqual({ ok: false, alasan: "nama_tidak_pantas" });
+  });
+});
+
+// Review keamanan 3.9a, R1: nama yang tampak seperti perangkat virtual dicadangkan untuk simulator.
+describe("namaTampakVirtual / cekNama: nama sim-NNNN dicadangkan (3.9a, R1)", () => {
+  it.each(["sim-0001", "Sim-0007", "SIM 7", "sim_12", "sim.0001", "S1m-0007", "sim-OO07", "sirn-0001", "Sím-0001", "sim9", "sim-OOOl", "SIM-OOOI", "Sim OOI", "sim.oo1", "Simo 2", "Sirno 7"])(
+    "%j ditolak sebagai nama_tidak_pantas",
+    (n) => {
+      expect(namaTampakVirtual(n)).toBe(true);
+      expect(cekNama(n)).toEqual({ ok: false, alasan: "nama_tidak_pantas" });
+    },
+  );
+
+  it.each(["Simon", "Simo", "Simi", "Simoo", "SimOOOl", "Sim", "Simba", "Sim 7a", "Asim 7", "sim-007x", "Sim Budi 2", "Rina2"])("%j tetap boleh", (n) => {
+    expect(namaTampakVirtual(n)).toBe(false);
+    expect(cekNama(n).ok).toBe(true);
+  });
+
+  it("nama buatan server (namaVirtual) selalu dikenali sebagai nama virtual", () => {
+    for (const n of [1, 7, 10, 999, 3000]) expect(namaTampakVirtual(`sim-${String(n).padStart(4, "0")}`)).toBe(true);
+  });
+
+  it("join: 'Sim' yang sudah dipakai tidak diberi akhiran 'Sim2' (akhiran membuatnya tampak virtual)", () => {
+    expect(pilihNamaUnik("Sim", (k) => k === kerangkaNama("Sim"))).toEqual({ ok: false, alasan: "nama_dipakai" });
   });
 });
 

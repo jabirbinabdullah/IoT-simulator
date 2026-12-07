@@ -669,6 +669,16 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
   permintaan (`gabung` / `dikeluarkan`, `perangkat_id` null, detail `{jenis: "virtual", jumlah}`),
   tanpa migrasi. `token_hash` bukan hash sah, dan autentikasi broker menolak `jenis = 'virtual'`
   dengan alasan `virtual` sebelum token dibandingkan.
+- **Review keamanan 3.9a (lead, 07-12-2026):** **R1** nama HP yang tampak seperti nama perangkat
+  virtual ditolak `400 nama_tidak_pantas` saat join dan ganti nama (`namaTampakVirtual` di
+  `keamanan/nama.ts`). Syarat: nama memuat angka atau pemisah (spasi - _ .), dan kerangkanya =
+  "sim" + hanya bentuk kerangka angka. Angka dibandingkan dalam bentuk kerangka (O = 0, l/I = 1,
+  rn = m), jadi `sim-0007`, `Sim 7`, `S1m-OO07`, `sim-OOOl`, `Simo 2`, dan `Sirno 7` ditolak;
+  "Simon", "Simo", "SimOOOl" tetap boleh. Akibatnya HP kedua bernama Sim/Simo/Simi tidak diberi
+  akhiran ("Simo2" tampak virtual) dan dijawab `409 nama_dipakai`. Teks HP di Fase 7 untuk galat ini
+  sebaiknya netral ("Nama ini tidak bisa dipakai, pilih nama lain"). Panel 3.9e tetap menampilkan
+  kolom `jenis`. **R2** `POST`/`DELETE …/virtual` berbagi satu ember 1×/detik per sesi →
+  `429 terlalu_sering` + `Retry-After`; permintaan 400/404/409 tidak memakan jatah.
 - **3.9b telemetri virtual (T10):** lewat `ingest.terima` + `lolosIngest` + antrean terbit;
   diteruskan ke proyektor; tidak disimpan ke DB kecuali `SIMPAN_VIRTUAL=1`; tanpa peristiwa status
   per perangkat (penolakan `tolak_*` tetap dicatat dengan peredam). Setelah server restart
@@ -706,8 +716,8 @@ QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi lan
 | `POST /api/dosen/sesi/{id}/tantangan` | dosen | mulai (`201 {id, kind, target, ends_at}`) / batalkan (`204`) tantangan; `409 tantangan_berjalan`, `409 tidak_ada_tantangan`, `409 sesi_sudah_selesai` (3.8b); `429` bila lebih dari 1× per 2 dtk per sesi (R-2) |
 | `POST /api/dosen/sesi/{id}/perintah` | dosen | kirim getar/warna/pesan ke `semua` atau satu HP → `200 {sent}`; `404 perangkat_tidak_ditemukan`, `409 sudah_dikeluarkan`, `409 sesi_sudah_selesai`, `429` (1/dtk per tujuan, 30/menit per sesi) (3.8c) |
 | `POST /api/dosen/perangkat/{id}/keluarkan` | dosen | cabut token, kirim perintah `dikeluarkan`, putuskan koneksi (204; 409 bila sudah dikeluarkan); sejak 3.9: virtual → `404`, sesi selesai → `409 sesi_sudah_selesai` |
-| `POST /api/dosen/sesi/{id}/virtual` | dosen | `{count}` 1–1000 → `201 {created, total}`; `409 batas_virtual` (1000 aktif / 3000 baris), `409 sesi_sudah_selesai` (3.9a) |
-| `DELETE /api/dosen/sesi/{id}/virtual` | dosen | hapus semua perangkat virtual aktif → `200 {removed}`; `409 sesi_sudah_selesai` (3.9a) |
+| `POST /api/dosen/sesi/{id}/virtual` | dosen | `{count}` 1–1000 → `201 {created, total}`; `409 batas_virtual` (1000 aktif / 3000 baris), `409 sesi_sudah_selesai`, `429` (POST+DELETE 1×/dtk per sesi) (3.9a) |
+| `DELETE /api/dosen/sesi/{id}/virtual` | dosen | hapus semua perangkat virtual aktif → `200 {removed}`; `409 sesi_sudah_selesai`, `429` (3.9a) |
 | `POST /api/dosen/sesi/{id}/keluarkan-massal` | dosen | `{device_ids}` 1–100 HP sesi ini → `200 {removed, skipped}`; satu ID asing → `404 perangkat_tidak_ditemukan` (tidak ada yang berubah); `409 sesi_sudah_selesai` (3.8d, K11) |
 | `PATCH /api/dosen/perangkat/{id}` | dosen | ganti nama panggilan HP asli `{nickname}` → `200 {device_id, nickname}` + perintah `nama_diganti`; `400 nama_tidak_pantas`, `404 perangkat_tidak_ditemukan`, `409 nama_dipakai` / `sudah_dikeluarkan` / `sesi_sudah_selesai` (3.8d, K12) |
 | `GET /api/dosen/sesi/{id}/riwayat` | dosen | data agregat untuk grafik |
@@ -820,6 +830,7 @@ flowchart LR
   Catatan untuk panduan dosen (review 3.4, temuan 6): mahasiswa yang tahu kode bisa "memesan"
   nama teman lebih dulu, sehingga teman itu mendapat "Rina2". Dosen cukup mengeluarkan
   perangkat pemesan; nama milik perangkat yang dikeluarkan langsung bebas dipakai lagi (migrasi 003).
+  Sejak 3.9a (R1), nama yang tampak seperti perangkat virtual (`sim-0007`) juga ditolak `nama_tidak_pantas`.
 - [ ] **B5 Aktuator:** jumlah perintah dibatasi, mis. 1 per detik per tujuan dan 30 per menit.
   HP memberi jeda minimal 1 detik antar perintah warna, warna tidak berkedip lebih dari
   3×/detik (risiko kejang fotosensitif), dan ada tombol "matikan aktuator".
