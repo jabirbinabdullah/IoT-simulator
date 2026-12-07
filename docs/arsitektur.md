@@ -582,6 +582,37 @@ Keputusan review keamanan 3.8c (lead, 07-12-2026, "setuju semua"):
   memuat minimal satu huruf/angka/tanda baca/simbol yang terlihat dan tidak boleh diawali tanda
   kombinasi, jadi teks seperti `͏` tidak tampil sebagai pengumuman kosong.
 
+Keputusan temuan review R-A/R-B (lead, 07-12-2026, "setuju semua"), dikerjakan sebelum 3.8d:
+
+```mermaid
+sequenceDiagram
+  participant S as Server (antrean terbit)
+  participant B as Aedes
+  participant K as HP / proyektor
+  S->>B: siaran tantangan_selesai (no. 10, QoS 1)
+  Note over S: publish berikutnya menunggu callback<br/>atau setImmediate (mana yang lebih dulu)
+  B->>K: siaran (10)
+  S->>B: statistik (no. 11, QoS 0)
+  B->>K: statistik (11)
+```
+
+- **Temuan 1 (antrean terbit):** semua publish server lewat satu antrean di `terbitkan()`. Aedes
+  memberi nomor urut saat publish dipanggil, tetapi paket QoS 1 baru diteruskan setelah satu langkah
+  async; tanpa antrean, statistik QoS 0 pada tick yang sama sampai lebih dulu dan *dedupe* Aedes
+  membuang siaran `tantangan_selesai` (waktu habis / `semua_diam`) untuk klien yang berlangganan
+  keduanya. Publish berikutnya dimulai setelah callback Aedes **atau** `setImmediate`, mana yang lebih
+  dulu, jadi antrean tidak pernah menunggu soket HP yang lambat (`drainTimeout` Aedes 60 dtk).
+  Galat publish selalu lewat callback (bawaan: dicatat ke log), tidak pernah dilempar dari antrean.
+  Catatan review: publish yang dipicu dari dalam `authorizePublish` (telemetri → `hp_selesai`) tetap
+  bisa kalah urut dari telemetri HP itu untuk monitor; aman karena perintah tidak diteruskan ke
+  monitor (R-A). Bila kelak telemetri memicu **siaran** langsung, siaran itu harus ditunda dulu
+  (mis. `setImmediate`). `dikeluarkan`/`sesi_berakhir` bisa terlambat sedikit bila antrean panjang
+  (mis. getar ke 300 HP); keamanan tetap terjaga karena token/sesi sudah dicabut lebih dulu.
+- **Temuan 2:** `authorizeForward` meneruskan perintah hanya bila peran klien `perangkat` **dan** ID
+  perangkat serta sesinya sama dengan topik (lapis kedua di belakang ACL subscribe).
+- **Temuan 3 (diterima, B6):** U+1D159 (not musik kosong) dan U+FDFD (ligatur Arab sangat lebar) masih
+  lolos `teksTampil`. Hanya dosen yang bisa menulis teks ini, jadi risikonya diterima.
+
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.
