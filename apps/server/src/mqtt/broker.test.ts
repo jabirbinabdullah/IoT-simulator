@@ -3732,3 +3732,30 @@ describe("QA 3.10: server sendiri menutup soket untuk CONNECT yang ditolak", () 
   });
 });
 
+describe("QA 3.10: perangkat virtual sesudah server restart (SIMPAN_VIRTUAL=1, temuan T2)", () => {
+  const V1 = "virt0001";
+
+  it("virtual yang dipulihkan dari DB tetap diperlakukan sebagai virtual: sesi berakhir tidak menulis baris peristiwa per perangkat", async () => {
+    const env = await siapkan({
+      simpanVirtual: true,
+      sebelumListen: (repo) => {
+        // Keadaan "sebelum restart": satu virtual yang sudah punya jendela tersimpan di DB.
+        repo.tambahVirtual(SESI, [V1], "virtual", AWAL);
+        repo.sisipkanBanyakJendela([
+          {
+            sesi_id: SESI, perangkat_id: V1, seq: 0, ts_perangkat: AWAL, diterima_pada: AWAL,
+            aktivitas: "jalan", keyakinan: 0.9, langkah: 5, lompatan: 0, mag_rata: 9.8, mag_std: 1,
+            frek_dominan: 1.8, puncak_g: 1.5, min_g: 0.5, baterai: 0.8, bytes_mentah: 4800,
+            bytes_terkirim: 300, latensi_ms: 10,
+          },
+        ]);
+      },
+    });
+    expect(env.app.mqtt.virtualOnline(SESI, [V1])).toBe(1);
+    expect(env.repo.hitungOnline(SESI, "virtual")).toBe(1);
+    const call = await dosen(env);
+    expect((await call("POST", `/api/dosen/sesi/${SESI}/akhiri`)).statusCode).toBe(200);
+    const baris = env.repo.peristiwaTerbaru(SESI, 100).filter((e) => e.perangkat_id === V1);
+    expect(baris).toEqual([]); // harapan: tanpa baris peristiwa per perangkat virtual (review 3.9b, temuan 1)
+  });
+});
