@@ -55,8 +55,11 @@
 
 **Privasi baterai** (review 2.9, C13): level baterai yang presisi bisa dipakai sebagai "sidik
 jari" untuk mengenali HP yang sama antar sesi. Karena itu nilainya dibulatkan ke 0,1 di HP,
-**tidak ditampilkan di proyektor**, dan **tidak ikut ekspor CSV**. Dashboard cukup menampilkan
-ringkasan kelas (mis. jumlah HP dengan baterai ≤ 0,2).
+**tidak ditampilkan di proyektor**, dan **tidak ikut ekspor CSV**. Sejak tugas 3.10 (temuan S-2)
+server juga yang menegakkannya: telemetri yang diteruskan ke pelanggan (proyektor) selalu memuat
+`"battery": null` (kolom tetap ada supaya pesan lolos skema), dan nilai yang disimpan di DB
+dibulatkan lagi ke 0,1 oleh server. Ringkasan kelas (mis. jumlah HP dengan baterai ≤ 0,2), bila
+kelak dibutuhkan, harus dihitung server, bukan oleh proyektor.
 
 **Aturan kewajaran** (review keamanan 2.9). HP yang curang lewat klien MQTT buatan sendiri tidak
 bisa mengklaim angka yang mustahil. Aturan ini sama dengan perilaku pipeline edge:

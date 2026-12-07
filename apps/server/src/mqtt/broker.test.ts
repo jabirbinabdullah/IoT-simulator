@@ -6,7 +6,7 @@ import type { EventEmitter } from "node:events";
 import { connect as connectNet } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { connect, type IClientOptions, type MqttClient } from "mqtt";
-import { skemaMetrik, skemaMonitorTokenJawaban, skemaPerintah, skemaSiaran, skemaStatistik, topikPerangkat, topikSesi } from "@iot/shared";
+import { skemaMetrik, skemaMonitorTokenJawaban, skemaPerintah, skemaSiaran, skemaStatistik, skemaTelemetri, topikPerangkat, topikSesi } from "@iot/shared";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OPSI_LOGGER, bangunAplikasi } from "../aplikasi.js";
@@ -15,7 +15,7 @@ import { bukaBasisData } from "../db/basisdata.js";
 import { buatRepositori, type Repositori } from "../db/repositori.js";
 import { buatToken, hashToken } from "../keamanan/token.js";
 import { bacaKonfigurasi } from "../konfigurasi.js";
-import { MAKS_KONEKSI } from "./broker.js";
+import { MAKS_KONEKSI, telemetriUntukPelanggan } from "./broker.js";
 
 const SANDI = "kata-sandi-dosen-kuat";
 const AWAL = 1_764_480_000_000;
@@ -206,6 +206,8 @@ const objekTelemetri = (seq = 0, o: Record<string, unknown> = {}) => ({
   ...o,
 });
 const telemetriSah = (seq = 0, o: Record<string, unknown> = {}) => JSON.stringify(objekTelemetri(seq, o));
+/** Bentuk telemetri yang sampai di monitor sejak 3.10 S-2 (C13): sama, hanya battery = null. */
+const diMonitor = (json: string) => JSON.stringify({ ...(JSON.parse(json) as object), battery: null });
 /**
  * Telemetri sah yang dipadatkan tepat `panjang` byte: angka mag_mean diberi nol di belakang koma
  * (tetap JSON sah dan nilainya tetap 9,81), jadi bukan sekadar teks sampah.
@@ -441,7 +443,7 @@ describe("broker: ACL publish dan subscribe", () => {
     const isi = telemetriSah(0);
     k.c.publish(topikTelemetri(A), isi, { qos: 0 });
     await vi_waitFor(() => mon.pesan.length === 1);
-    expect(mon.pesan[0]).toEqual({ topic: topikTelemetri(A), isi });
+    expect(mon.pesan[0]).toEqual({ topic: topikTelemetri(A), isi: diMonitor(isi) });
     expect(k.c.connected).toBe(true);
   });
 
@@ -746,8 +748,8 @@ describe("broker: penjaga ukuran paket (T1)", () => {
     const isi = telemetriSahPanjang(1024); // telemetri sah, tepat 1024 byte
     k.c.publish(topikTelemetri(A), isi, { qos: 0 });
     await vi_waitFor(() => mon.pesan.length === 1);
-    expect(mon.pesan[0]!.isi).toHaveLength(1024);
-    expect(mon.pesan[0]!.isi).toBe(isi);
+    expect(isi).toHaveLength(1024); // yang dikirim HP tepat 1 KB dan tidak diputus penjaga
+    expect(mon.pesan[0]!.isi).toBe(diMonitor(isi));
     expect(k.c.connected).toBe(true);
   });
 });
@@ -1729,7 +1731,7 @@ describe("broker: penghitung metrik (3.7a)", () => {
     k.c.publish(topikTelemetri(A), "{}", { qos: 0 });
     k.c.publish(topikTelemetri(A), telemetriSah(1), { qos: 0 }); // penanda: pesan rusak sudah diproses
     await vi_waitFor(() => mon.pesan.length === 1);
-    expect(mon.pesan[0]!.isi).toBe(telemetriSah(1));
+    expect(mon.pesan[0]!.isi).toBe(diMonitor(telemetriSah(1)));
     const a = env.app.mqtt.penghitung.ambil(SESI);
     expect(a.pesanMasuk).toBe(2);
     expect(a.ditolak.schema).toBe(1);
@@ -3195,14 +3197,15 @@ describe("perangkat virtual: jalur telemetri (3.9b, T10)", () => {
     await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikSesi(SESI, "siaran") && p.isi.includes('"uji"')));
   };
 
-  it("telemetri sah diteruskan ke monitor apa adanya, dan masuk keadaan ingest", async () => {
+  it("telemetri sah diteruskan ke monitor (baterai jadi null, S-2), dan masuk keadaan ingest", async () => {
     const env = await siapkan();
     tambahVirtual(env);
     const mon = await monitorSiap(env);
     const isi = objekTelemetri(0, { activity: "jalan", steps: 3, mag_std: 1.5, dom_freq_hz: 1.8 });
     expect(env.app.mqtt.terbitkanVirtual(SESI, V1, isi)).toEqual({ ok: true });
     await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikTelemetri(V1)));
-    expect(JSON.parse(mon.pesan.find((p) => p.topic === topikTelemetri(V1))!.isi)).toEqual(isi);
+    // 3.10 S-2 (C13): semua kolom sama persis kecuali battery, yang tidak pernah sampai ke proyektor.
+    expect(JSON.parse(mon.pesan.find((p) => p.topic === topikTelemetri(V1))!.isi)).toEqual({ ...isi, battery: null });
     const k = env.app.mqtt.ingest.ambilKeadaan(V1)!;
     expect(k.langkahTotal).toBe(3);
     expect(k.aktivitasTerakhir).toBe("jalan");
@@ -3348,14 +3351,14 @@ describe("perangkat virtual: jalur telemetri (3.9b, T10)", () => {
     expect(a.pesan.filter((p) => p.topic === topikTelemetri(V1))).toHaveLength(0);
   });
 
-  it("payload yang diteruskan sama persis (byte demi byte) dengan JSON telemetri yang dikirim", async () => {
+  it("payload yang diteruskan sama dengan JSON telemetri yang dikirim, kecuali battery null (S-2)", async () => {
     const env = await siapkan();
     tambahVirtual(env);
     const mon = await monitorSiap(env);
     const isi = objekTelemetri(0, { activity: "jalan", steps: 3, mag_std: 1.5, dom_freq_hz: 1.8, mag_mean: 9.8123456 });
     expect(env.app.mqtt.terbitkanVirtual(SESI, V1, isi).ok).toBe(true);
     await vi_waitFor(() => telDiMonitor(mon, V1).length === 1);
-    expect(telDiMonitor(mon, V1)[0]!.isi).toBe(JSON.stringify(isi));
+    expect(telDiMonitor(mon, V1)[0]!.isi).toBe(JSON.stringify({ ...isi, battery: null }));
   });
 
   it("authorizeForward: payload yang lolos ingest diteruskan, yang ditolak ingest tidak (dicek langsung)", async () => {
@@ -3363,6 +3366,7 @@ describe("perangkat virtual: jalur telemetri (3.9b, T10)", () => {
     tambahVirtual(env);
     await monitorSiap(env);
     const spy = vi.spyOn(env.app.mqtt.ingest, "terima");
+    const terbit = vi.spyOn(env.app.mqtt.aedes, "publish");
     const ok = env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(0));
     const buruk = env.app.mqtt.terbitkanVirtual(SESI, V1, objekTelemetri(1, { steps: 3, activity: "lompat" }));
     expect(ok.ok).toBe(true);
@@ -3374,10 +3378,17 @@ describe("perangkat virtual: jalur telemetri (3.9b, T10)", () => {
     await sambungSah(env, t.monitor_id, { password: t.token });
     const { aedes, c } = mintaKlienAedes(env, t.monitor_id);
     const teruskan = aedes.authorizeForward!.bind(aedes);
-    expect(teruskan(c, paketTel(topikTelemetri(V1), payloadOk))).not.toBeNull();
+    // 3.10 S-2: yang didaftarkan lolos adalah SALINAN tanpa baterai yang benar-benar diterbitkan.
+    await vi_waitFor(() => terbit.mock.calls.some(([p]) => p.topic === topikTelemetri(V1)));
+    const terusan = terbit.mock.calls.find(([p]) => p.topic === topikTelemetri(V1))![0].payload as Buffer;
+    expect(JSON.parse(terusan.toString()).battery).toBeNull();
+    expect(teruskan(c, paketTel(topikTelemetri(V1), terusan))).not.toBeNull();
+    // payload ASLI (masih berisi baterai) tidak pernah diteruskan, walau lolos ingest
+    expect(JSON.parse(payloadOk.toString()).battery).toBe(0.8);
+    expect(teruskan(c, paketTel(topikTelemetri(V1), payloadOk))).toBeNull();
     expect(teruskan(c, paketTel(topikTelemetri(V1), payloadBuruk))).toBeNull();
-    // salinan isi yang sama tetapi Buffer lain tidak dikenali (hanya Buffer yang lolos ingest)
-    expect(teruskan(c, paketTel(topikTelemetri(V1), Buffer.from(payloadOk)))).toBeNull();
+    // salinan isi yang sama tetapi Buffer lain tidak dikenali (hanya Buffer yang didaftarkan server)
+    expect(teruskan(c, paketTel(topikTelemetri(V1), Buffer.from(terusan)))).toBeNull();
   });
 
   it("ditolak skema atau ember: tidak ada yang terbit ke monitor (dengan penanda urutan)", async () => {
@@ -3757,5 +3768,162 @@ describe("QA 3.10: perangkat virtual sesudah server restart (SIMPAN_VIRTUAL=1, t
     expect((await call("POST", `/api/dosen/sesi/${SESI}/akhiri`)).statusCode).toBe(200);
     const baris = env.repo.peristiwaTerbaru(SESI, 100).filter((e) => e.perangkat_id === V1);
     expect(baris).toEqual([]); // harapan: tanpa baris peristiwa per perangkat virtual (review 3.9b, temuan 1)
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3.10 temuan S-2 (C13): level baterai tidak pernah sampai ke proyektor; DB menyimpan 0,1.
+
+describe("3.10 S-2: baterai tidak diteruskan ke proyektor", () => {
+  const monitorSesi = async (env: Lingkungan) => {
+    const t = await tokenMonitor(env);
+    const mon = await sambungSah(env, t.monitor_id, { password: t.token });
+    expect(await langganan(mon, `kelas/${SESI}/#`, 0)).toBe(0);
+    return mon;
+  };
+
+  it("telemetri HP sampai di monitor dengan battery null, kolom lain utuh, tetap lolos skemaTelemetri", async () => {
+    const env = await siapkan();
+    const mon = await monitorSesi(env);
+    const hp = await sambungSah(env, A);
+    const isi = objekTelemetri(0, { activity: "jalan", steps: 3, battery: 0.37 });
+    hp.c.publish(topikTelemetri(A), JSON.stringify(isi), { qos: 0 });
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikTelemetri(A)));
+    const teks = mon.pesan.find((p) => p.topic === topikTelemetri(A))!.isi;
+    expect(JSON.parse(teks)).toEqual({ ...isi, battery: null });
+    expect(teks).not.toContain("0.37");
+    expect(skemaTelemetri.safeParse(JSON.parse(teks)).success).toBe(true);
+  });
+
+  it("telemetri tanpa dukungan baterai (null) tetap diteruskan apa adanya", async () => {
+    const env = await siapkan();
+    const mon = await monitorSesi(env);
+    const hp = await sambungSah(env, A);
+    const isi = objekTelemetri(0, { battery: null });
+    hp.c.publish(topikTelemetri(A), JSON.stringify(isi), { qos: 0 });
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikTelemetri(A)));
+    expect(JSON.parse(mon.pesan.find((p) => p.topic === topikTelemetri(A))!.isi)).toEqual(isi);
+  });
+
+  it("status HP (bukan telemetri) diteruskan tanpa diubah", async () => {
+    const env = await siapkan();
+    const mon = await monitorSesi(env);
+    const hp = await sambungSah(env, A);
+    const st = JSON.stringify({ v: 1, state: "latar", ts: AWAL });
+    hp.c.publish(topikStatus(A), st, { qos: 1 });
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikStatus(A) && p.isi.includes("latar")));
+    expect(mon.pesan.find((p) => p.topic === topikStatus(A) && p.isi.includes("latar"))!.isi).toBe(st);
+  });
+
+  it("DB menyimpan baterai dibulatkan ke 0,1 walau klien mengirim nilai presisi", async () => {
+    const env = await siapkan();
+    const hp = await sambungSah(env, A);
+    hp.c.publish(topikTelemetri(A), telemetriSah(0, { battery: 0.37 }), { qos: 0 });
+    hp.c.publish(topikTelemetri(A), telemetriSah(1, { battery: null }), { qos: 0 });
+    await vi_waitFor(() => env.app.mqtt.ingest.ambilKeadaan(A)?.seqMaks === 1);
+    env.app.mqtt.ingest.flush();
+    const b = env.db.prepare("SELECT seq, baterai FROM jendela_aktivitas WHERE perangkat_id = ? ORDER BY seq").all(A);
+    expect(b).toEqual([
+      { seq: 0, baterai: 0.4 },
+      { seq: 1, baterai: null },
+    ]);
+  });
+
+  it("hitungan byte masuk dan bytes_terkirim di DB memakai ukuran ASLI dari HP, bukan salinan", async () => {
+    const env = await siapkan();
+    const hp = await sambungSah(env, A);
+    const isi = telemetriSah(0, { battery: 0.3712345678 });
+    hp.c.publish(topikTelemetri(A), isi, { qos: 0 });
+    await vi_waitFor(() => env.app.mqtt.ingest.ambilKeadaan(A)?.seqMaks === 0);
+    env.app.mqtt.ingest.flush();
+    expect(env.app.mqtt.penghitung.ambil(SESI).byteMasuk).toBe(Buffer.byteLength(isi));
+    const b = env.db.prepare("SELECT bytes_terkirim FROM jendela_aktivitas WHERE perangkat_id = ?").get(A);
+    expect(b).toEqual({ bytes_terkirim: Buffer.byteLength(isi) });
+  });
+
+  it("authorizeForward (jalur HP): Buffer ASLI dari HP tidak pernah diteruskan, hanya salinan tanpa baterai", async () => {
+    const env = await siapkan();
+    const mon = await monitorSesi(env);
+    const hp = await sambungSah(env, A);
+    const spy = vi.spyOn(env.app.mqtt.ingest, "terima");
+    const terbit = vi.spyOn(env.app.mqtt.aedes, "publish");
+    hp.c.publish(topikTelemetri(A), telemetriSah(0, { battery: 0.6 }), { qos: 0 });
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikTelemetri(A)));
+    const asli = spy.mock.calls[0]![2] as Buffer; // Buffer persis seperti yang diterima broker dari HP
+    expect(JSON.parse(asli.toString()).battery).toBe(0.6);
+    const aedes = env.app.mqtt.aedes;
+    const klien = (aedes as unknown as { clients: Record<string, Parameters<NonNullable<typeof aedes.authorizeForward>>[0]> }).clients;
+    const teruskan = aedes.authorizeForward!.bind(aedes);
+    const paket = (payload: Buffer) =>
+      ({ cmd: "publish", topic: topikTelemetri(A), payload, qos: 0, retain: false, dup: false }) as Parameters<
+        NonNullable<typeof aedes.authorizeForward>
+      >[1];
+    const mId = Object.keys(klien).find((id) => id !== A)!;
+    expect(teruskan(klien[mId]!, paket(asli))).toBeNull();
+    const diterbitkan = terbit.mock.calls.map(([p]) => p).filter((p) => p.topic === topikTelemetri(A));
+    for (const p of diterbitkan) expect(JSON.parse((p.payload as Buffer).toString()).battery).toBeNull();
+  });
+
+  it("kunci battery ganda di JSON: monitor hanya menerima satu battery null", async () => {
+    const env = await siapkan();
+    const mon = await monitorSesi(env);
+    const hp = await sambungSah(env, A);
+    const isi = telemetriSah(0, { battery: 0.777 }).replace('"battery":0.777', '"battery":0.777,"battery":0.888');
+    expect(isi.match(/battery/g)).toHaveLength(2);
+    hp.c.publish(topikTelemetri(A), isi, { qos: 0 });
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikTelemetri(A)));
+    const teks = mon.pesan.find((p) => p.topic === topikTelemetri(A))!.isi;
+    expect(teks.match(/battery/g)).toHaveLength(1);
+    expect(teks).toContain('"battery":null');
+    expect(teks).not.toMatch(/0[.](777|888)/);
+  });
+
+  it("kunci __proto__ atau kunci asing di telemetri ditolak skema, tidak sampai ke monitor", async () => {
+    const env = await siapkan();
+    const mon = await monitorSesi(env);
+    const hp = await sambungSah(env, A);
+    hp.c.publish(topikTelemetri(A), telemetriSah(0).replace("{", '{"__proto__":{"battery":0.5},'), { qos: 0 });
+    hp.c.publish(topikTelemetri(A), telemetriSah(1, { bat: 0.5 }), { qos: 0 });
+    hp.c.publish(topikTelemetri(A), telemetriSah(2), { qos: 0 }); // penanda
+    await vi_waitFor(() => mon.pesan.some((p) => p.topic === topikTelemetri(A)));
+    const tel = mon.pesan.filter((p) => p.topic === topikTelemetri(A));
+    expect(tel).toHaveLength(1);
+    expect(JSON.parse(tel[0]!.isi).seq).toBe(2);
+  });
+
+  it("Last Will ke topik telemetri sendiri ditolak saat connect (Will hanya boleh ke status)", async () => {
+    const env = await siapkan();
+    const k = await sambung(env, {
+      clientId: A,
+      will: { topic: topikTelemetri(A), payload: telemetriSah(0, { battery: 0.5 }), qos: 0, retain: false },
+    });
+    expect(k.berhasil).toBe(false);
+  });
+
+  it("monitor yang bergabung belakangan tidak menerima telemetri lama (tidak ada retained)", async () => {
+    const env = await siapkan();
+    const hp = await sambungSah(env, A);
+    const mon1 = await monitorSesi(env);
+    hp.c.publish(topikTelemetri(A), telemetriSah(0, { battery: 0.55 }), { qos: 0 });
+    await vi_waitFor(() => mon1.pesan.some((p) => p.topic === topikTelemetri(A)));
+    const mon2 = await monitorSesi(env);
+    hp.c.publish(topikStatus(A), JSON.stringify({ v: 1, state: "latar", ts: AWAL }), { qos: 1 }); // penanda
+    await vi_waitFor(() => mon2.pesan.some((p) => p.topic === topikStatus(A)));
+    expect(mon2.pesan.filter((p) => p.topic === topikTelemetri(A))).toHaveLength(0);
+    expect(mon2.pesan.some((p) => p.isi.includes("0.55"))).toBe(false);
+  });
+
+  it("telemetriUntukPelanggan: hanya objek JSON; selain itu null (tidak diteruskan)", () => {
+    expect(JSON.parse(telemetriUntukPelanggan(Buffer.from('{"a":1,"battery":0.5}'))!.toString())).toEqual({ a: 1, battery: null });
+    expect(telemetriUntukPelanggan(Buffer.from("[1]"))).toBeNull();
+    expect(telemetriUntukPelanggan(Buffer.from("null"))).toBeNull();
+    expect(telemetriUntukPelanggan(Buffer.from("{rusak"))).toBeNull();
+  });
+});
+
+describe("3.10 S-3: batas waktu permintaan HTTP", () => {
+  it("server HTTP memakai requestTimeout 30 dtk", async () => {
+    const env = await siapkan();
+    expect(env.app.server.requestTimeout).toBe(30_000);
   });
 });

@@ -700,6 +700,9 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
   dicek ke DB: hanya perangkat virtual yang belum dihapus milik sesi aktif itu. Identitas ingest
   diberi tanda `virtual` oleh server; kait tantangan tidak dipanggil (K8). Payload yang lolos
   diterbitkan dengan Buffer yang sama yang didaftarkan di `lolosIngest` (lewat antrean terbit, QoS 0).
+  Sejak 3.10 (S-2) Buffer itu adalah salinan dengan `battery: null`, untuk HP maupun virtual: hanya
+  salinan yang didaftarkan lolos, jadi payload asli (berisi baterai) tidak pernah diteruskan.
+  Ukuran byte di metrik tetap ukuran kiriman asli HP.
   **Syarat penggerak Fase 4 (review 3.9b, temuan 3–5):** panggil `virtualOnline` dulu sebelum
   `terbitkanVirtual`; selalu di bawah batas K3 dan ember 2 pesan/detik per perangkat (penolakan
   `tolak_*` diredam per perangkat, jadi 1000 virtual yang salah bisa menulis ±1000 baris/menit);
@@ -781,7 +784,14 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
   daftar paling cepat tiap 2–3 detik (atau memakai data MQTT), bukan terus-menerus. **Info** panel
   merender nama dengan `{{ }}` (bukan `v-html`) dan memeriksa jawaban dengan
   `skemaDaftarPerangkatJawaban`; `status` HP aktif diambil dari kolom DB.
-- **P10:** tes soket yang kadang ETIMEDOUT diselidiki di 3.10.
+- **P10:** tes soket yang kadang ETIMEDOUT diselidiki di 3.10. Hasil: kedua gejala ("klien harus
+  tersambung" dan `connect ETIMEDOUT`) adalah satu gangguan, yaitu koneksi TCP loopback dari klien
+  ke server tes di proses yang sama kadang tidak dijawab sistem operasi (Windows menyerah setelah
+  ±21 dtk). Muncul sesekali, lebih sering saat run lambat; tidak bisa dipancing dengan beban CPU,
+  `npm ci`, atau proses tes paralel. Keputusan lead (Q3): tanpa retry; bila gate merah hanya karena
+  gejala ini, jalankan ulang file itu sendiri lalu gate.
+- **Batas waktu HTTP (3.10, S-3):** `requestTimeout` 30 dtk (bawaan Fastify 0 = tanpa batas), supaya
+  klien yang mengirim body sangat lambat tidak menahan soket. Upgrade WebSocket MQTT tidak terkena.
 
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang

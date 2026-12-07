@@ -93,6 +93,22 @@ interface DataTolakAuth {
 }
 
 
+/**
+ * Salinan telemetri untuk diteruskan ke pelanggan (proyektor) dengan `battery: null` (3.10, temuan
+ * S-2, aturan C13): level baterai tidak pernah sampai ke proyektor. `null` (bukan dihapus) supaya
+ * pesan tetap lolos skemaTelemetri di sisi proyektor. Dipanggil hanya untuk payload yang sudah
+ * lolos ingest (JSON sah). Bila gagal diurai, null → pemanggil tidak meneruskan apa pun.
+ */
+export function telemetriUntukPelanggan(payload: Buffer): Buffer | null {
+  try {
+    const isi: unknown = JSON.parse(payload.toString("utf8"));
+    if (typeof isi !== "object" || isi === null || Array.isArray(isi)) return null;
+    return Buffer.from(JSON.stringify({ ...isi, battery: null }));
+  } catch {
+    return null;
+  }
+}
+
 const galatAuth = (): Error & { returnCode: 5 } =>
   Object.assign(new Error("tidak berwenang"), { returnCode: 5 as const });
 
@@ -255,7 +271,15 @@ export class LayananMqtt {
             const mulai = performance.now();
             try {
               const h = this.ingest.terima({ sesiId, perangkatId: ktx.perangkatId }, t.jenis, payload);
-              if (h.ok) this.lolosIngest.add(payload);
+              if (h.ok) {
+                // S-2 (C13): yang diteruskan ke proyektor adalah salinan tanpa baterai. Hanya
+                // salinan itu yang didaftarkan lolos, jadi payload asli tidak pernah diteruskan.
+                const terusan = t.jenis === "telemetri" ? telemetriUntukPelanggan(payload) : payload;
+                if (terusan) {
+                  paket.payload = terusan;
+                  this.lolosIngest.add(terusan);
+                }
+              }
               // T2: ember keras habis → putus (galat di hook ini membuat Aedes menutup klien).
               else if (h.putus) putus = true;
               hitungAman(() => this.penghitung.waktuProses(sesiId, performance.now() - mulai));
@@ -536,8 +560,11 @@ export class LayananMqtt {
     }
     hitungAman(() => this.penghitung.waktuProses(sesiId, performance.now() - mulai));
     if (!h.ok) return { ok: false, alasan: h.alasan };
-    this.lolosIngest.add(payload);
-    this.terbitkanPaket(topikPerangkat(sesiId, perangkatId, "telemetri"), payload, 0, false);
+    // S-2 (C13): sama dengan jalur HP, proyektor menerima salinan dengan battery: null.
+    const terusan = telemetriUntukPelanggan(payload);
+    if (!terusan) return { ok: false, alasan: "galat" };
+    this.lolosIngest.add(terusan);
+    this.terbitkanPaket(topikPerangkat(sesiId, perangkatId, "telemetri"), terusan, 0, false);
     return { ok: true };
   }
 

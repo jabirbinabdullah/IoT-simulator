@@ -400,7 +400,8 @@ export class LayananIngest {
         frek_dominan: t.dom_freq_hz,
         puncak_g: t.peak_g,
         min_g: t.min_g,
-        baterai: t.battery,
+        // S-2 (C13): dibulatkan ke 0,1 di server juga; klien buatan sendiri bisa mengirim nilai presisi.
+        baterai: t.battery === null ? null : Math.round(t.battery * 10) / 10,
         bytes_mentah: t.bytes_raw,
         bytes_terkirim: payload.length,
         latensi_ms: latensi,
