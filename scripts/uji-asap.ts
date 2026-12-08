@@ -355,7 +355,9 @@ async function utama(): Promise<void> {
   await tunggu(1100); // batas laju buat/hapus: 1 per detik per sesi
   const s3 = await skrip("tambah", "5");
   cek(s3.kode === 0 && s3.teks.includes("5 perangkat virtual dibuat"), "skrip tambah 5", s3);
-  cek(![s1, s2, s3].some((s) => s.teks.includes(SANDI)), "skrip tidak mencetak kata sandi");
+  const s4 = await skrip("sesi", "Kelas kedua");
+  cek(s4.kode === 1 && s4.teks.includes("Masih ada sesi aktif"), "skrip sesi ditolak saat ada sesi aktif", s4);
+  cek(![s1, s2, s3, s4].some((s) => s.teks.includes(SANDI)), "skrip tidak mencetak kata sandi");
 
   langkah("8. Dosen mengeluarkan HP");
   const keluar = await api("POST", `/api/dosen/perangkat/${hpId}/keluarkan`);
@@ -368,6 +370,9 @@ async function utama(): Promise<void> {
   cek((await api("POST", `/api/dosen/sesi/${sesiId}/akhiri`)).status === 200, "akhiri sesi → 200");
   cek((await api("DELETE", `/api/dosen/sesi/${sesiId}`)).status === 204, "hapus sesi → 204");
   cek((await api("GET", `/api/dosen/sesi/${sesiId}/perangkat`)).status === 404, "data sesi hilang → 404");
+  const s5 = await skrip("sesi", "Kelas baru A");
+  cek(s5.kode === 0 && /Sesi "Kelas baru A" dibuat\. Kode gabung: \w{6}/.test(s5.teks), "skrip sesi membuat sesi", s5);
+  cek(!s5.teks.includes(SANDI), "skrip sesi tidak mencetak kata sandi");
 
   for (const k of [hp, hp2, proyektor]) k.c.end(true);
 }

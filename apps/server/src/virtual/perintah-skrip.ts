@@ -2,7 +2,8 @@
  * Isi perintah `npm run virtual` (tugas 4.3): kendali perangkat virtual sebelum ada panel dosen.
  * Dipakai scripts/virtual.ts.
  *
- *   pastikan server kelas ──► login ──► cari sesi aktif ──► tambah / hapus / status ──► logout
+ *   pastikan server kelas ──► login ─┬─► sesi: buat sesi baru ──────────────────┬─► logout
+ *                                    └─► cari sesi aktif ─► tambah/hapus/status ┘
  *
  * Alamatnya selalu 127.0.0.1 (tidak bisa diatur), pengalihan ditolak, dan scripts/virtual.ts
  * menolak berjalan bila Node memakai proxy, supaya kata sandi dosen tidak terkirim ke luar laptop.
@@ -10,9 +11,10 @@
  * ke aplikasi lain di port yang sama, bukan program yang sengaja meniru. Kata sandi dan cookie
  * tidak pernah dicetak.
  */
-import { skemaInfoJawaban } from "@iot/shared";
+import { skemaBuatSesi, skemaInfoJawaban } from "@iot/shared";
 
 export const CARA_PAKAI = `Cara pakai:
+  npm run virtual -- sesi "<judul>"           buat sesi kelas baru (cetak kode gabung)
   npm run virtual -- tambah <jumlah 1–1000>   buat perangkat virtual di sesi aktif
   npm run virtual -- hapus                    hapus semua perangkat virtual
   npm run virtual -- status                   tampilkan jumlah perangkat`;
@@ -26,11 +28,16 @@ export interface OpsiPerintahVirtual {
   tulis: (baris: string) => void;
 }
 
-type Perintah = { jenis: "tambah"; jumlah: number } | { jenis: "hapus" } | { jenis: "status" };
+type Perintah =
+  | { jenis: "sesi"; judul: string }
+  | { jenis: "tambah"; jumlah: number }
+  | { jenis: "hapus" }
+  | { jenis: "status" };
 
 function uraiArgumen(argumen: readonly string[]): Perintah | null {
   const [nama, nilai, ...lebih] = argumen;
   if (lebih.length > 0) return null;
+  if (nama === "sesi") return nilai === undefined ? null : { jenis: nama, judul: nilai };
   if (nama === "tambah") {
     const jumlah = /^\d{1,4}$/.test(nilai ?? "") ? Number(nilai) : 0;
     return jumlah >= 1 && jumlah <= 1000 ? { jenis: "tambah", jumlah } : null;
@@ -65,6 +72,11 @@ export async function jalankanPerintahVirtual(
   const perintah = uraiArgumen(argumen);
   if (!perintah) {
     opsi.tulis(CARA_PAKAI);
+    return 2;
+  }
+  // Aturan judul sama dengan server; diperiksa di sini supaya salah ketik tidak perlu login dulu.
+  if (perintah.jenis === "sesi" && !skemaBuatSesi.safeParse({ title: perintah.judul }).success) {
+    opsi.tulis("Judul sesi harus 1–80 karakter teks biasa, satu baris.");
     return 2;
   }
 
@@ -102,6 +114,9 @@ export async function jalankanPerintahVirtual(
   const wajib = (j: Awaited<ReturnType<typeof minta>>, status: number): any => {
     if (j.status === status) return j.json;
     const kode = (j.json as { error?: unknown } | null)?.error;
+    if (kode === "sesi_aktif_masih_ada") {
+      throw new GalatPakai("Masih ada sesi aktif, jadi sesi baru tidak dibuat. Lihat dengan: npm run virtual -- status");
+    }
     if (kode === "batas_virtual") {
       throw new GalatPakai("Batas perangkat virtual tercapai (1000 aktif atau 3000 per sesi).");
     }
@@ -124,23 +139,33 @@ export async function jalankanPerintahVirtual(
     wajib(masuk, 204);
     cookie = masuk.headers.getSetCookie()[0]?.split(";")[0] ?? "";
 
-    try {
+    /** Perintah selain `sesi` bekerja pada sesi yang sedang aktif. */
+    const pakaiSesiAktif = async (p: Exclude<Perintah, { jenis: "sesi" }>) => {
       const daftar = wajib(await minta("GET", "/dosen/sesi"), 200) as { id: string; title: string; code: string; status: string }[];
       const sesi = daftar.find((s) => s.status === "aktif");
-      if (!sesi) throw new GalatPakai("Belum ada sesi aktif. Buat sesi dulu.");
+      if (!sesi) throw new GalatPakai('Belum ada sesi aktif. Buat dulu: npm run virtual -- sesi "Judul"');
       const dasar = `/dosen/sesi/${encodeURIComponent(sesi.id)}`;
       opsi.tulis(`Sesi "${bersih(sesi.title)}" (kode ${bersih(sesi.code)})`);
 
-      if (perintah.jenis === "tambah") {
-        const j = wajib(await minta("POST", `${dasar}/virtual`, { count: perintah.jumlah }), 201);
+      if (p.jenis === "tambah") {
+        const j = wajib(await minta("POST", `${dasar}/virtual`, { count: p.jumlah }), 201);
         opsi.tulis(`${bersih(j.created)} perangkat virtual dibuat (total ${bersih(j.total)}).`);
-      } else if (perintah.jenis === "hapus") {
+      } else if (p.jenis === "hapus") {
         const j = wajib(await minta("DELETE", `${dasar}/virtual`), 200);
         opsi.tulis(`${bersih(j.removed)} perangkat virtual dihapus.`);
       } else {
         const { counts: c } = wajib(await minta("GET", `${dasar}/perangkat`), 200);
         opsi.tulis(`Perangkat virtual: ${bersih(c.virtual)} (online ${bersih(c.virtual_online)})`);
         opsi.tulis(`HP: ${bersih(c.hp)} (online ${bersih(c.hp_online)})`);
+      }
+    };
+
+    try {
+      if (perintah.jenis === "sesi") {
+        const j = wajib(await minta("POST", "/dosen/sesi", { title: perintah.judul }), 201);
+        opsi.tulis(`Sesi "${bersih(j.title)}" dibuat. Kode gabung: ${bersih(j.code)}`);
+      } else {
+        await pakaiSesiAktif(perintah);
       }
     } finally {
       // Login di server dibatalkan; gagal logout tidak mengubah hasil perintah.

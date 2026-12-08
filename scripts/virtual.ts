@@ -1,7 +1,7 @@
 /**
  * Kendali perangkat virtual dari terminal (tugas 4.3). Server harus sudah menyala.
  *
- *   npm run virtual -- tambah 500 | hapus | status
+ *   npm run virtual -- sesi "Judul" | tambah 500 | hapus | status
  *
  * Kata sandi dan port dibaca dari .env; isi lengkapnya di apps/server/src/virtual/perintah-skrip.ts.
  */

@@ -820,7 +820,8 @@ perangkat). Aktif hanya bila server dijalankan lewat `main.ts`.
   atau jam diubah, giliran yang terlewat dilewati, tidak dikejar.
 - Perangkat yang pesannya ditolak ingest dihentikan sampai server dinyalakan ulang.
 - Aktivitas: diam 40 %, jalan 35 %, lari 15 %, lompat 8 %, dikocok 2 %; berganti tiap 10–40 detik.
-- **Skrip dosen (4.3):** `npm run virtual -- tambah <n> | hapus | status` bekerja pada sesi aktif.
+- **Skrip dosen (4.3):** `npm run virtual -- tambah <n> | hapus | status` bekerja pada sesi aktif;
+  `sesi "<judul>"` membuat sesi baru (ditolak bila masih ada yang aktif) dan mencetak kode gabung.
   Kata sandi dan port dari `.env`; alamat selalu `127.0.0.1` (tidak bisa diatur), pengalihan ditolak,
   logout setelah selesai. Server yang `HOST`-nya alamat lain tidak bisa dijangkau skrip ini.
   Dari review keamanan 4.3 (tiga temuan rendah, diperbaiki): skrip menolak berjalan bila Node memakai

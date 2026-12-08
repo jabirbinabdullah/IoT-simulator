@@ -94,13 +94,14 @@ Menjalankan server: salin `.env.example` menjadi `.env`, isi `TEACHER_PASSWORD`,
 
 ```bash
 npm run start -w @iot/server             # server di http://127.0.0.1:3000
-npm run virtual -- tambah 500            # perangkat virtual di sesi aktif (server harus menyala)
+npm run virtual -- sesi "Pertemuan 5"    # buat sesi kelas, cetak kode gabung (server harus menyala)
+npm run virtual -- tambah 500            # perangkat virtual di sesi aktif
 npm run virtual -- status                # jumlah perangkat
 npm run virtual -- hapus                 # hapus semua perangkat virtual
 ```
 
-Sesi kelas dibuat lewat REST API ([arsitektur](docs/arsitektur.md) §9). Panel dosen dan web app
-menyusul di Fase 5–6.
+Mengakhiri atau menghapus sesi masih lewat REST API ([arsitektur](docs/arsitektur.md) §9). Panel
+dosen dan web app menyusul di Fase 5–6.
 
 ## Peta jalan
 
