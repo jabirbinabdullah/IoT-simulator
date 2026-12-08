@@ -541,6 +541,8 @@ export function buatRepositori(db: BasisData) {
   );
 
   return {
+    /** Jalankan beberapa penulisan dalam satu transaksi; galat membatalkan semuanya. */
+    dalamTransaksi: (kerja: () => void): void => db.transaction(kerja)(),
     // --- tantangan (tugas 3.8b) ---
     buatTantangan(t: Omit<BarisTantangan, "status" | "berhasil">): void {
       buatTantangan(t);

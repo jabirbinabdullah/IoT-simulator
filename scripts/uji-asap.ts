@@ -272,6 +272,20 @@ async function utama(): Promise<void> {
   cek(!daftar1.teks.includes("token"), "daftar perangkat tanpa token");
   const langkahSebelum: number = rina1?.steps ?? -1;
 
+  const buatVirtual = await api("POST", `/api/dosen/sesi/${sesiId}/virtual`, { count: 20 });
+  cek(buatVirtual.status === 201, "20 perangkat virtual dibuat", buatVirtual.json);
+  const idVirtual = () =>
+    new Set(
+      proyektor.pesan
+        .filter((p) => p.topic.endsWith("/telemetri") && !p.topic.includes(hpId))
+        .map((p) => p.topic.split("/")[3]),
+    );
+  cek(await tungguSampai(() => idVirtual().size === 20, 15_000), "telemetri 20 perangkat virtual sampai ke proyektor", idVirtual().size);
+  const statVirtual = () => proyektor.pesan.filter((p) => p.topic.endsWith("/statistik")).at(-1)?.isi?.online?.virtual;
+  cek(await tungguSampai(() => statVirtual() === 20), "statistik: 20 perangkat virtual online", statVirtual());
+  const virtualOnline = async (): Promise<number> =>
+    (await api("GET", `/api/dosen/sesi/${sesiId}/perangkat`)).json?.counts?.virtual_online ?? -1;
+
   langkah("6. Server mati mendadak lalu menyala lagi");
   await tunggu(1500); // beri waktu antrean jendela ditulis ke DB (flush berkala)
   await matikanPaksa();
@@ -290,6 +304,13 @@ async function utama(): Promise<void> {
   const rina2 = daftar2.json?.devices?.[0];
   cek(rina2?.status === "offline", "HP tampil offline setelah restart", rina2?.status);
   cek(rina2?.steps === langkahSebelum, "total langkah dipulihkan dari DB", { sebelum: langkahSebelum, sesudah: rina2?.steps });
+
+  let bergerak = await virtualOnline();
+  for (let i = 0; i < 50 && bergerak !== 20; i++) {
+    await tunggu(100);
+    bergerak = await virtualOnline();
+  }
+  cek(bergerak === 20, "perangkat virtual online lagi dengan sendirinya setelah restart", bergerak);
 
   const hp2 = await sambung(hpId, token);
   cek(hp2 !== null, "HP tersambung lagi dengan token yang sama");

@@ -24,6 +24,7 @@ import { pagarRuteDosen, ruteDosen } from "./rute/dosen.js";
 import { ruteInfo } from "./rute/info.js";
 import { ruteJoin } from "./rute/join.js";
 import { StatusJoin } from "./status-join.js";
+import { PenggerakVirtual } from "./virtual/penggerak.js";
 
 /** Batas ukuran body HTTP (B9). Body REST terbesar (perintah/tantangan) jauh di bawah ini. */
 export const BATAS_BODY = 4 * 1024;
@@ -66,6 +67,11 @@ export interface OpsiAplikasi {
   batasWaktuConnectMs?: number;
   /** batas koneksi WebSocket MQTT sekaligus (bawaan MAKS_KONEKSI 300); tes memakai nilai kecil */
   maksKoneksiMqtt?: number;
+  /**
+   * true = perangkat virtual digerakkan oleh server (Fase 4). Bawaan false, supaya tes bisa
+   * mengirim telemetri virtual sendiri; main.ts menyalakannya.
+   */
+  penggerakVirtual?: boolean;
   /** false = tanpa log (bawaan untuk tes) */
   logger?: FastifyServerOptions["logger"];
 }
@@ -136,7 +142,19 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
     ...(opsi.batasWaktuConnectMs !== undefined ? { batasWaktuConnectMs: opsi.batasWaktuConnectMs } : {}),
     ...(opsi.maksKoneksiMqtt !== undefined ? { maksKoneksi: opsi.maksKoneksiMqtt } : {}),
   });
+  const penggerak = opsi.penggerakVirtual
+    ? new PenggerakVirtual({
+        jam,
+        repo: opsi.repo,
+        mqtt,
+        padaGalat: (galat, pesan) => app.log.error({ err: galat }, pesan),
+      })
+    : null;
+  // Urutan hook penting: penggerak berhenti SEBELUM broker ditutup, dan mulai SESUDAH broker
+  // menyala (yang meng-offline-kan sisa status lama).
+  if (penggerak) app.addHook("preClose", async () => penggerak.berhenti());
   mqtt.pasang(app);
+  if (penggerak) app.addHook("onReady", async () => penggerak.mulai());
   app.decorate("mqtt", mqtt);
 
   // Satu StatusJoin dipakai bersama: dosen mengunci, rute join menolak (tugas 3.4).
