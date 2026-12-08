@@ -1,0 +1,86 @@
+# Rencana Fase 4: perangkat virtual
+
+**Status: DISETUJUI lead pada 08-12-2026** (keputusan 1–6 di bawah diterima semua).
+
+## Tujuan
+
+Perangkat virtual yang sudah bisa dibuat di server (tugas 3.9) mulai "hidup". Tiap perangkat
+membangkitkan sinyal sintetis, mengolahnya dengan pipeline edge yang sama dengan HP, lalu mengirim
+ringkasannya. Hasil akhir: demo 500 perangkat virtual.
+
+## Alur
+
+```mermaid
+flowchart LR
+  S["Skrip dosen<br/>(npm run virtual)"] -->|"POST / DELETE …/sesi/{id}/virtual"| DB[("Database")]
+  DB -->|"dicek tiap 1 dtk"| P["Penggerak virtual (baru)<br/>perilaku → buatSinyal 50 Hz → PipelineEdge"]
+  P -->|"virtualOnline → terbitkanVirtual"| I["ingest<br/>(batas laju, zod, seq)"]
+  I --> A["statistik dan proyektor"]
+```
+
+Waktu kirim disebar: tiap 100 ms hanya sekitar 1/20 perangkat yang diproses, bukan semua serentak.
+
+## Tahapan (satu PR per tahap, berurutan)
+
+| Tahap | Isi | Selesai bila | Ukuran |
+|---|---|---|---|
+| 4.0 Ukur dulu | Percobaan sekali pakai: beban CPU sinyal + pipeline untuk 1000 perangkat | Angka dilaporkan; bila terlalu berat, kembali ke lead dulu | XS |
+| 4.1 Perilaku | Fungsi murni: jadwal aktivitas dan ciri tiap perangkat, bisa diulang dari benih | Tes: klasifikasi sesuai aktivitas yang dibangkitkan, tidak ada langkah yang dipotong server | S |
+| 4.2 Penggerak | Jalan, berhenti, sebar waktu kirim, berhenti saat dihapus atau sesi selesai, tahan galat | Tes dengan jam tiruan: tanpa penolakan, tanpa baris peristiwa per perangkat | M |
+| 4.3 Skrip dosen | `npm run virtual -- tambah 500 \| hapus \| status` | Jalan terhadap server sungguhan | S |
+| 4.4 Uji beban | 500 lalu 1000 perangkat plus beberapa HP tiruan | Target di bawah tercapai | S |
+| 4.5 Review | Agen tester, review keamanan, review kode, ringkasan Fase 4 | Temuan diputuskan lead, `ci-local` hijau | M |
+
+File baru: `apps/server/src/virtual/` dan `scripts/`. File lama yang disentuh: `aplikasi.ts`,
+`main.ts`, `package.json`, dokumen, dan bila perlu `mqtt/broker.ts` (menyalakan banyak perangkat
+dalam satu transaksi).
+
+Syarat penggerak dari review 3.9b tetap berlaku (`arsitektur.md` §8): `virtualOnline` dulu, selalu
+di bawah batas K3 dan ember 2 pesan/detik, hentikan perangkat yang mendapat `pesan`/`putus`, sebar
+waktu kirim, `PipelineEdge.tambah()` di dalam `try/catch`.
+
+## Target uji beban (500 perangkat)
+
+- 500 perangkat online, sekitar 250 pesan per detik, tidak ada yang ditolak.
+- Siaran tantangan sampai ke HP tiruan dalam waktu kurang dari 1 detik.
+- API tetap menjawab dalam waktu kurang dari 200 ms (p95).
+- Angka untuk 1000 perangkat dilaporkan apa adanya. Uji beban penuh tetap di Fase 7.
+
+## Keputusan lead (08-12-2026)
+
+1. Perangkat virtual bergerak otomatis begitu dibuat, berhenti saat dihapus atau sesi selesai.
+   Tanpa endpoint baru.
+2. Setelah server restart, perangkat virtual sesi aktif bergerak lagi otomatis (mengubah catatan
+   3.9b "tetap tercatat tetapi offline").
+3. Campuran aktivitas: diam 40 %, jalan 35 %, lari 15 %, lompat 8 %, dikocok 2 % (menjadi
+   `tidak_diketahui`). Tiap perangkat berganti aktivitas tiap 10–40 detik.
+4. Sebelum ada panel (Fase 6), dosen memakai skrip 4.3: kata sandi dari `.env`, hanya ke
+   `localhost`, tanpa dependensi baru.
+5. Statistik kelas tidak diubah: aktivitas, total langkah, leaderboard, dan latensi hanya dari HP
+   asli. Dashboard Fase 6 bisa menghitung distribusi virtual dari telemetri yang diteruskan.
+6. `broker.ts` dan `dosen.ts` tidak dipecah sekarang.
+
+## Asumsi
+
+- Penggerak berjalan di dalam proses server; folder `apps/simulator` tidak dibuat (dokumen
+  arsitektur diperbarui).
+- Laju sampel tetap 50 Hz tanpa pengaturan.
+- `SIMPAN_VIRTUAL` tetap mati secara bawaan.
+- Perangkat virtual tetap tidak ikut tantangan dan leaderboard.
+- Penggerak dimatikan di tes lama supaya tidak mengganggu.
+
+## Di luar cakupan
+
+Tampilan apa pun (HP, proyektor, panel dosen), skenario yang diatur dosen, endpoint baru, perubahan
+skema database, dependensi baru.
+
+## Kemajuan
+
+| Tahap | Status |
+|---|---|
+| 4.0 | belum |
+| 4.1 | belum |
+| 4.2 | belum |
+| 4.3 | belum |
+| 4.4 | belum |
+| 4.5 | belum |
