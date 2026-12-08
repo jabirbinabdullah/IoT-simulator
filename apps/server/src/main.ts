@@ -33,7 +33,7 @@ try {
 
 const db = bukaBasisData(resolve(AKAR, konfigurasi.lokasiDb));
 const repo = buatRepositori(db);
-const app = bangunAplikasi({ konfigurasi, repo, logger: OPSI_LOGGER });
+const app = bangunAplikasi({ konfigurasi, repo, logger: OPSI_LOGGER, penggerakVirtual: true });
 
 const dihapus = hapusSesiKedaluwarsa(db, Date.now(), konfigurasi.hariRetensi);
 app.log.info(

@@ -44,7 +44,7 @@ flowchart TB
   end
   subgraph L1["L1 · Lapisan Persepsi + Edge"]
     HPS["HP — tab Sensor<br/>accelerometer → edge"]
-    SIM["Perangkat virtual<br/>(simulator CLI)"]
+    SIM["Perangkat virtual<br/>(penggerak di dalam server)"]
   end
 
   HPS -- "telemetri (ringkasan)" --> NET --> TUN --> BRK
@@ -73,7 +73,7 @@ dua lapisan. Inilah poin pedagogis utamanya.
 | `apps/web` → `/proyektor` | browser laptop | dashboard hanya-baca, visualisasi aliran 4 lapisan |
 | `apps/web` → `/dosen` | browser laptop | login, kelola sesi, tantangan, perintah, daftar perangkat, ekspor CSV |
 | `apps/server` | laptop dosen | Fastify (HTTP + file statis), Aedes (MQTT over WS di `/mqtt`), auth/ACL, ingest, agregasi, aturan, SQLite |
-| `apps/simulator` | laptop dosen | N perangkat virtual: sinyal sintetis → pipeline edge → server. Berjalan **di dalam proses server** (Fase 4), bukan klien MQTT terpisah, karena broker hanya menerima 300 koneksi (keputusan lead 3.9) |
+| `apps/server/src/virtual` | laptop dosen | N perangkat virtual: sinyal sintetis → pipeline edge → ingest. Berjalan **di dalam proses server**, bukan klien MQTT terpisah, karena broker hanya menerima 300 koneksi (keputusan lead 3.9) |
 | `scripts/start-kelas` | laptop dosen | jalankan server + `cloudflared` + tampilkan URL & QR |
 
 Satu proses server, satu port (3000), satu URL publik: halaman web, REST API, dan MQTT berbagi
@@ -691,7 +691,7 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
 - **3.9b telemetri virtual (T10):** lewat `ingest.terima` + `lolosIngest` + antrean terbit;
   diteruskan ke proyektor; tidak disimpan ke DB kecuali `SIMPAN_VIRTUAL=1`; tanpa peristiwa status
   per perangkat (penolakan `tolak_*` tetap dicatat dengan peredam). Setelah server restart
-  perangkat virtual tetap tercatat tetapi offline. Antarmuka untuk penggerak Fase 4 di
+  perangkat virtual tetap tercatat tetapi offline (sejak 4.2: penggerak meng-online-kan lagi). Antarmuka untuk penggerak Fase 4 di
   `LayananMqtt`: `virtualOnline(sesi, ids)` / `virtualOffline(sesi, ids)` (status DB, tanpa
   peristiwa) dan `terbitkanVirtual(sesi, id, telemetri)` → `{ok}` atau `{ok: false, alasan}`
   (`bukan_virtual`, `json`, `ukuran` > 1 KB, `galat` bila DB/ingest gagal, atau alasan ingest);
@@ -806,6 +806,20 @@ Pembagian kerja: **3.9a** buat/hapus virtual · **3.9b** jalur telemetri virtual
 - **Struktur kode (3.10, K-4, hanya dicatat):** `mqtt/broker.ts` (±1050 baris) bisa dipecah per
   bagian (virtual, tantangan, perintah, autentikasi/upgrade) dan `rute/dosen.ts` (±720 baris)
   menjadi pagar/login + kelola sesi/perangkat. Dipertimbangkan sebelum Fase 4 menambah kode.
+
+### Penggerak perangkat virtual (tugas 4.2, rencana Fase 4 disetujui lead 08-12-2026)
+
+Kode di `apps/server/src/virtual/`: `perilaku.ts` (satu perangkat) dan `penggerak.ts` (semua
+perangkat). Aktif hanya bila server dijalankan lewat `main.ts`.
+
+- Tiap 1 detik daftar perangkat virtual sesi aktif dicocokkan dengan DB: yang baru di-online-kan
+  (satu transaksi per sesi), yang dihapus atau sesinya berakhir berhenti.
+- **Mengubah catatan 3.9b:** setelah server restart, perangkat virtual sesi aktif online dan
+  bergerak lagi dengan sendirinya.
+- Satu jendela 2 detik per perangkat; kiriman disebar ke 20 giliran @100 ms. Bila server tersendat
+  atau jam diubah, giliran yang terlewat dilewati, tidak dikejar.
+- Perangkat yang pesannya ditolak ingest dihentikan sampai server dinyalakan ulang.
+- Aktivitas: diam 40 %, jalan 35 %, lari 15 %, lompat 8 %, dikocok 2 %; berganti tiap 10–40 detik.
 
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
