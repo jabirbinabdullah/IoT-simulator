@@ -1,5 +1,7 @@
 # Ringkasan Fase 3 — Server kelas (L2 jaringan + L3 pemrosesan)
 
+**Status: DITUTUP oleh lead pada 08-12-2026.** Berikutnya: rencana Fase 4 (disajikan dulu untuk disetujui).
+
 Fase 3 berjalan 01–07 Desember 2026, dari tugas 3.0 sampai 3.10. Tugas awal dikerjakan dengan
 commit langsung; sejak 03-12-2026 setiap perubahan lewat branch dan PR (#1–#29). Keputusan rinci
 setiap tugas ada di [arsitektur.md](arsitektur.md) §8 dan tabel REST §9. Dokumen ini hanya
