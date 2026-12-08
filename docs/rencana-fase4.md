@@ -78,8 +78,8 @@ skema database, dependensi baru.
 
 | Tahap | Status |
 |---|---|
-| 4.0 | belum |
-| 4.1 | belum |
+| 4.0 | selesai: 1000 perangkat ±20 % satu inti (i5-10210U), memori ±55 MB, putaran 100 ms p50 17 ms / p99 30 ms; biaya ingest belum termasuk (diukur di 4.4) |
+| 4.1 | selesai: `apps/server/src/virtual/perilaku.ts` |
 | 4.2 | belum |
 | 4.3 | belum |
 | 4.4 | belum |
