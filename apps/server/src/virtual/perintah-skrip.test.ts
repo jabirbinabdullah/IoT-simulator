@@ -96,6 +96,8 @@ describe("npm run virtual", () => {
     [["tambah", "10x"]],
     [["tambah", "10", "lagi"]],
     [["hapus", "semua"]],
+    [["sesi"]],
+    [["sesi", "Pertemuan", "6"]],
     [["lain"]],
   ])("argumen salah %j → cara pakai, tanpa permintaan apa pun", async (argumen) => {
     const env = await siapkan();
@@ -104,11 +106,42 @@ describe("npm run virtual", () => {
     expect(env.permintaan).toHaveLength(0);
   });
 
-  it("tanpa sesi aktif → pesan jelas", async () => {
+  it("tanpa sesi aktif → pesan jelas, beserta cara membuat sesi", async () => {
     const env = await siapkan({ tanpaSesi: true });
     expect(await env.jalankan(["tambah", "5"])).toBe(1);
     expect(env.teks()).toContain("Belum ada sesi aktif");
+    expect(env.teks()).toContain("npm run virtual -- sesi");
   });
+
+  it("sesi → membuat sesi aktif, mencetak judul dan kode gabung, lalu logout", async () => {
+    const env = await siapkan({ tanpaSesi: true });
+    expect(await env.jalankan(["sesi", "Pertemuan 6"])).toBe(0);
+    const [sesi] = env.repo.daftarSesiAktif();
+    expect(sesi!.judul).toBe("Pertemuan 6");
+    expect(env.teks()).toContain(`Sesi "Pertemuan 6" dibuat. Kode gabung: ${sesi!.kode}`);
+    expect(env.permintaan.at(-1)!.url).toBe("http://127.0.0.1:3000/api/dosen/logout");
+
+    // Sesi baru langsung bisa dipakai perintah lain.
+    expect(await env.jalankan(["tambah", "3"])).toBe(0);
+    expect(env.repo.idVirtualAktif(sesi!.id)).toHaveLength(3);
+  });
+
+  it("sesi saat masih ada sesi aktif → ditolak, tidak ada sesi tambahan", async () => {
+    const env = await siapkan();
+    expect(await env.jalankan(["sesi", "Lagi"])).toBe(1);
+    expect(env.teks()).toContain("Masih ada sesi aktif");
+    expect(env.repo.daftarSesi()).toHaveLength(1);
+  });
+
+  it.each([[""], ["   "], ["x".repeat(81)], ["a\nb"]])(
+    "sesi dengan judul tidak sah %j → pesan jelas, tanpa permintaan apa pun",
+    async (judul) => {
+      const env = await siapkan({ tanpaSesi: true });
+      expect(await env.jalankan(["sesi", judul])).toBe(2);
+      expect(env.teks()).toContain("Judul sesi");
+      expect(env.permintaan).toHaveLength(0);
+    },
+  );
 
   it("kata sandi salah → pesan jelas, kata sandi tidak tercetak", async () => {
     const env = await siapkan();
