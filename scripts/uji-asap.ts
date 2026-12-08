@@ -335,6 +335,28 @@ async function utama(): Promise<void> {
   cek(baris.length >= 4, "CSV memuat baris data", baris.length - 1);
   cek(!csv.teks.includes("Rina") && !csv.teks.includes(hpId), "CSV tanpa nama dan ID asli");
 
+  langkah("7b. Skrip dosen (npm run virtual)");
+  const skrip = (...argumen: string[]) =>
+    new Promise<{ kode: number | null; teks: string }>((selesai) => {
+      const anak = spawn(process.execPath, ["--import", "tsx", resolve(AKAR, "scripts/virtual.ts"), ...argumen], {
+        cwd: AKAR,
+        env: { ...process.env, TEACHER_PASSWORD: SANDI, PORT: String(PORT) },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let teks = "";
+      anak.stdout.on("data", (b: Buffer) => (teks += b.toString()));
+      anak.stderr.on("data", (b: Buffer) => (teks += b.toString()));
+      anak.once("close", (kode) => selesai({ kode, teks })); // "close": keluaran sudah habis terbaca
+    });
+  const s1 = await skrip("status");
+  cek(s1.kode === 0 && s1.teks.includes("Perangkat virtual: 20 (online 20)"), "skrip status: 20 virtual online", s1);
+  const s2 = await skrip("hapus");
+  cek(s2.kode === 0 && s2.teks.includes("20 perangkat virtual dihapus"), "skrip hapus", s2);
+  await tunggu(1100); // batas laju buat/hapus: 1 per detik per sesi
+  const s3 = await skrip("tambah", "5");
+  cek(s3.kode === 0 && s3.teks.includes("5 perangkat virtual dibuat"), "skrip tambah 5", s3);
+  cek(![s1, s2, s3].some((s) => s.teks.includes(SANDI)), "skrip tidak mencetak kata sandi");
+
   langkah("8. Dosen mengeluarkan HP");
   const keluar = await api("POST", `/api/dosen/perangkat/${hpId}/keluarkan`);
   cek(keluar.status === 204, "keluarkan → 204");

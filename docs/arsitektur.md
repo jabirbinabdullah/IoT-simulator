@@ -820,6 +820,12 @@ perangkat). Aktif hanya bila server dijalankan lewat `main.ts`.
   atau jam diubah, giliran yang terlewat dilewati, tidak dikejar.
 - Perangkat yang pesannya ditolak ingest dihentikan sampai server dinyalakan ulang.
 - Aktivitas: diam 40 %, jalan 35 %, lari 15 %, lompat 8 %, dikocok 2 %; berganti tiap 10–40 detik.
+- **Skrip dosen (4.3):** `npm run virtual -- tambah <n> | hapus | status` bekerja pada sesi aktif.
+  Kata sandi dan port dari `.env`; alamat selalu `127.0.0.1` (tidak bisa diatur), pengalihan ditolak,
+  logout setelah selesai. Server yang `HOST`-nya alamat lain tidak bisa dijangkau skrip ini.
+  Dari review keamanan 4.3 (tiga temuan rendah, diperbaiki): skrip menolak berjalan bila Node memakai
+  proxy; kata sandi baru dikirim setelah `/api/info` dijawab seperti server kelas (tidak melindungi
+  dari program yang sengaja meniru); jawaban rusak dan karakter kendali tidak diteruskan ke terminal.
 
 Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik lagi), jadi
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
