@@ -16,7 +16,8 @@
     "test:watch": "vitest",
     "test:cakupan": "vitest run --coverage",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/shared/tsconfig.json --noEmit && tsc -p apps/server/tsconfig.json --noEmit",
-    "uji:asap": "tsx scripts/uji-asap.ts"
+    "uji:asap": "tsx scripts/uji-asap.ts",
+    "virtual": "tsx scripts/virtual.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

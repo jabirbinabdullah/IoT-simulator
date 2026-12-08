@@ -76,7 +76,8 @@ packages/shared/      kode bersama untuk server, HP, dan simulator
   src/edge/           algoritma edge (sinyal sintetis, fitur, langkah, klasifikasi)
   src/topik.ts        pembentuk dan pengurai topik MQTT
   src/konstanta.ts    ambang dan angka penting, dikumpulkan agar mudah didiskusikan di kelas
-apps/                 server, web app, dan simulator (menyusul di Fase 3–6)
+apps/server/          server: broker MQTT, pemrosesan, REST API, perangkat virtual
+scripts/              gate lokal, uji asap, kendali perangkat virtual
 ```
 
 ## Menjalankan
@@ -89,7 +90,17 @@ npm test             # jalankan semua tes
 npm run typecheck    # periksa tipe TypeScript
 ```
 
-Server, web app, dan simulator akan ditambahkan di Fase 3–7.
+Menjalankan server: salin `.env.example` menjadi `.env`, isi `TEACHER_PASSWORD`, lalu:
+
+```bash
+npm run start -w @iot/server             # server di http://127.0.0.1:3000
+npm run virtual -- tambah 500            # perangkat virtual di sesi aktif (server harus menyala)
+npm run virtual -- status                # jumlah perangkat
+npm run virtual -- hapus                 # hapus semua perangkat virtual
+```
+
+Sesi kelas dibuat lewat REST API ([arsitektur](docs/arsitektur.md) §9). Panel dosen dan web app
+menyusul di Fase 5–6.
 
 ## Peta jalan
 
@@ -97,9 +108,9 @@ Server, web app, dan simulator akan ditambahkan di Fase 3–7.
 |---|---|---|
 | 0 | Kerangka proyek | ✅ selesai |
 | 1 | Desain detail dan diagram | ✅ selesai |
-| 2 | Kode bersama: skema pesan, topik, algoritma edge | 🔄 berjalan |
-| 3 | Server (L2 + L3): broker, join/token, ACL, agregasi, SQLite, REST | ⏳ |
-| 4 | Simulator perangkat virtual | ⏳ |
+| 2 | Kode bersama: skema pesan, topik, algoritma edge | ✅ selesai |
+| 3 | Server (L2 + L3): broker, join/token, ACL, agregasi, SQLite, REST | ✅ selesai |
+| 4 | Simulator perangkat virtual | 🔄 berjalan |
 | 5 | Aplikasi HP (PWA): sensor, edge, aktuator | ⏳ |
 | 6 | Dashboard proyektor dan panel dosen | ⏳ |
 | 7 | Uji coba kelas, uji beban, panduan demo | ⏳ |
