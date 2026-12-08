@@ -421,11 +421,12 @@ describe("aliranDiawasi (review keamanan 3.9d, temuan 1–2)", () => {
   });
 
   it("pembaca lambat tetapi maju (jeda < batas) → selesai utuh tanpa galat", async () => {
-    const aliran = aliranDiawasi(tiga(), 150);
+    // Jarak batas dan jeda dibuat lebar supaya tidak gagal hanya karena komputer sedang sibuk.
+    const aliran = aliranDiawasi(tiga(), 1000);
     const isi: string[] = [];
     for await (const b of aliran) {
       isi.push(String(b));
-      await tidur(60); // total > 150 ms, tiap jeda < 150 ms
+      await tidur(400); // total > 1000 ms, tiap jeda < 1000 ms
     }
     expect(isi.join("")).toBe("abc");
     expect(aliran.errored).toBeNull();
