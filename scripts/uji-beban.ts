@@ -77,7 +77,9 @@ async function utama(): Promise<void> {
   console.log(`Uji beban: ${cpus()[0]?.model.trim()} (${cpus().length} inti), RAM ${Math.round(totalmem() / 2 ** 30)} GB, Node ${process.version}`);
   let galatServer = 0;
   let dihentikan = 0;
+  let logTerbaca = false;
   await u.nyalakan((baris) => {
+    if (baris.includes("retensi: sesi lama dibersihkan")) logTerbaca = true;
     if (baris.includes('"level":50')) galatServer++;
     if (baris.includes("perangkat dihentikan")) dihentikan++;
   });
@@ -227,6 +229,7 @@ async function utama(): Promise<void> {
   db.close();
   cek(gabung === JUMLAH_HP, `peristiwa gabung terbaca: ${gabung}/${JUMLAH_HP}`);
   cek(tolak.length === 0, `peristiwa tolak_*: ${tolak.length === 0 ? "tidak ada" : JSON.stringify(tolak)}`);
+  cek(logTerbaca, `log server terbaca (baris awal "retensi"): ${logTerbaca ? "ya" : "tidak"}`);
   cek(dihentikan === 0, `peringatan "perangkat dihentikan": ${dihentikan}`);
   cek(galatServer === 0, `baris galat di log server: ${galatServer}`);
 }
