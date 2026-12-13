@@ -17,6 +17,7 @@
     "test:cakupan": "vitest run --coverage",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/shared/tsconfig.json --noEmit && tsc -p apps/server/tsconfig.json --noEmit",
     "uji:asap": "tsx scripts/uji-asap.ts",
+    "uji:beban": "tsx scripts/uji-beban.ts",
     "virtual": "tsx scripts/virtual.ts"
   },
   "devDependencies": {
