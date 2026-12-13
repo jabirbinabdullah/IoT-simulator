@@ -10,22 +10,14 @@
  *             │                  └─ SQLite di folder sementara (dihapus di akhir)
  *             └─ matikan paksa → nyalakan lagi → periksa data dan status pulih
  *
- * Kata sandi dosen dibuat acak setiap kali dan tidak pernah dicetak. .env tidak dibaca karena
- * semua variabel yang dipakai server diisi di sini (main.ts tidak menimpa variabel yang sudah ada).
+ * Server, HTTP, dan klien MQTT tiruan ada di bantu-uji.ts.
  */
-import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import mqtt, { type MqttClient } from "mqtt";
+import { spawn } from "node:child_process";
+import { resolve } from "node:path";
+import { AKAR, buatLingkungan, langganan, terbit, tunggu, tungguSampai } from "./bantu-uji.js";
 
-const AKAR = fileURLToPath(new URL("../", import.meta.url));
-const MAIN = resolve(AKAR, "apps/server/src/main.ts");
-const folder = mkdtempSync(join(tmpdir(), "iot-uji-asap-"));
-const SANDI = randomBytes(24).toString("hex");
+const u = await buatLingkungan("iot-uji-asap-");
+const { api, sambung, nyalakan, matikanPaksa, port: PORT, asal: ASAL, folder, sandi: SANDI } = u;
 
 let lulus = 0;
 let gagal = 0;
@@ -39,152 +31,6 @@ function cek(syarat: boolean, pesan: string, detail?: unknown): void {
   }
 }
 const langkah = (judul: string) => console.log(`\n▶ ${judul}`);
-const tunggu = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function portBebas(): Promise<number> {
-  return new Promise((selesai, gagalkan) => {
-    const s = createServer();
-    s.once("error", gagalkan);
-    s.listen(0, "127.0.0.1", () => {
-      const a = s.address();
-      const port = typeof a === "object" && a ? a.port : 0;
-      s.close(() => selesai(port));
-    });
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Proses server
-// ---------------------------------------------------------------------------
-
-let server: ChildProcess | null = null;
-let PORT = 0;
-let ASAL = "";
-
-async function nyalakan(): Promise<void> {
-  const anak = spawn(process.execPath, ["--import", "tsx", MAIN], {
-    cwd: AKAR,
-    env: {
-      ...process.env,
-      TEACHER_PASSWORD: SANDI,
-      PORT: String(PORT),
-      HOST: "127.0.0.1",
-      DB_PATH: join(folder, "kelas.sqlite"),
-      PUBLIC_URL: "",
-      SIMPAN_VIRTUAL: "0",
-      RETENTION_DAYS: "7",
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  server = anak;
-  let log = "";
-  anak.stdout?.on("data", (b: Buffer) => (log += b.toString()));
-  anak.stderr?.on("data", (b: Buffer) => (log += b.toString()));
-  const batas = Date.now() + 30_000;
-  while (Date.now() < batas) {
-    if (anak.exitCode !== null) throw new Error(`server berhenti saat menyala:\n${log.slice(-2000)}`);
-    try {
-      const r = await fetch(`${ASAL}/api/info`);
-      if (r.ok) return;
-    } catch {
-      // belum siap
-    }
-    await tunggu(200);
-  }
-  throw new Error(`server tidak siap dalam 30 dtk:\n${log.slice(-2000)}`);
-}
-
-/** Matikan paksa (seperti laptop mati/aplikasi ditutup paksa), tanpa sempat membereskan apa pun. */
-async function matikanPaksa(): Promise<void> {
-  const anak = server;
-  if (!anak || anak.exitCode !== null) return;
-  await new Promise<void>((selesai) => {
-    anak.once("exit", () => selesai());
-    anak.kill("SIGKILL");
-  });
-  server = null;
-}
-
-// ---------------------------------------------------------------------------
-// HTTP
-// ---------------------------------------------------------------------------
-
-let cookie = "";
-async function api(method: string, path: string, body?: unknown): Promise<{ status: number; json: any; teks: string }> {
-  const headers: Record<string, string> = { origin: ASAL };
-  if (cookie) headers.cookie = cookie;
-  if (body !== undefined) headers["content-type"] = "application/json";
-  const r = await fetch(`${ASAL}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  const teks = await r.text();
-  let json: any = null;
-  try {
-    json = teks ? JSON.parse(teks) : null;
-  } catch {
-    // bukan JSON (mis. CSV)
-  }
-  const set = r.headers.getSetCookie().find((c) => c.startsWith("dosen="));
-  if (set) cookie = set.split(";")[0]!;
-  return { status: r.status, json, teks };
-}
-
-// ---------------------------------------------------------------------------
-// MQTT
-// ---------------------------------------------------------------------------
-
-let galatTerakhir = "";
-
-interface Klien {
-  c: MqttClient;
-  pesan: Array<{ topic: string; isi: any }>;
-  putus: () => boolean;
-}
-
-function sambung(username: string, password: string): Promise<Klien | null> {
-  return new Promise((selesai) => {
-    const c = mqtt.connect(`ws://127.0.0.1:${PORT}/mqtt`, {
-      clientId: username,
-      username,
-      password,
-      clean: true,
-      keepalive: 30,
-      reconnectPeriod: 0,
-      connectTimeout: 5000,
-    });
-    let tutup = false;
-    const k: Klien = { c, pesan: [], putus: () => tutup };
-    c.on("message", (topic, b) => {
-      let isi: unknown = b.toString();
-      try {
-        isi = JSON.parse(b.toString());
-      } catch {
-        // biarkan teks
-      }
-      k.pesan.push({ topic, isi });
-    });
-    c.on("close", () => (tutup = true));
-    c.on("error", (e) => (galatTerakhir = e.message));
-    c.once("connect", () => selesai(k));
-    c.once("close", () => selesai(null));
-  });
-}
-
-const terbit = (k: Klien, topik: string, isi: unknown, qos: 0 | 1 = 0) =>
-  new Promise<void>((selesai) => k.c.publish(topik, JSON.stringify(isi), { qos }, () => selesai()));
-
-const langganan = (k: Klien, topik: string, qos: 0 | 1 = 0) =>
-  new Promise<number>((selesai) =>
-    k.c.subscribe(topik, { qos }, (_e, _s, paket) => selesai((paket as { granted?: number[] })?.granted?.[0] ?? -1)),
-  );
-
-async function tungguSampai(cek: () => boolean, ms = 5000): Promise<boolean> {
-  const batas = Date.now() + ms;
-  while (Date.now() < batas) {
-    if (cek()) return true;
-    await tunggu(100);
-  }
-  return cek();
-}
-
 let seq = 0;
 const telemetri = (o: Record<string, unknown> = {}) => ({
   v: 1,
@@ -211,8 +57,6 @@ const telemetri = (o: Record<string, unknown> = {}) => ({
 // ---------------------------------------------------------------------------
 
 async function utama(): Promise<void> {
-  PORT = await portBebas();
-  ASAL = `http://localhost:${PORT}`;
   console.log(`Uji asap: server di ${ASAL}, DB sementara di ${folder}`);
 
   langkah("1. Server menyala");
@@ -222,7 +66,7 @@ async function utama(): Promise<void> {
 
   langkah("2. Dosen login dan membuat sesi");
   cek((await api("POST", "/api/dosen/login", { password: "salah-" + SANDI })).status === 401, "sandi salah → 401");
-  cek((await api("POST", "/api/dosen/login", { password: SANDI })).status === 204 && cookie !== "", "sandi benar → 204 + cookie");
+  cek((await api("POST", "/api/dosen/login", { password: SANDI })).status === 204 && u.adaCookie(), "sandi benar → 204 + cookie");
   const sesi = await api("POST", "/api/dosen/sesi", { title: "Uji asap" });
   cek(sesi.status === 201, "sesi dibuat", sesi.json);
   const sesiId: string = sesi.json.id;
@@ -245,7 +89,7 @@ async function utama(): Promise<void> {
   const mon = await api("POST", "/api/dosen/monitor-token");
   cek(mon.status === 201, "token monitor dibuat");
   const proyektor = await sambung(mon.json.monitor_id, mon.json.token);
-  cek(proyektor !== null, "proyektor tersambung", { galat: galatTerakhir, kunci: Object.keys(mon.json ?? {}) });
+  cek(proyektor !== null, "proyektor tersambung", { galat: u.galatMqtt(), kunci: Object.keys(mon.json ?? {}) });
   if (!proyektor) throw new Error("proyektor tidak tersambung");
   await langganan(proyektor, `kelas/${sesiId}/#`);
 
@@ -294,7 +138,7 @@ async function utama(): Promise<void> {
   cek(sadar, "HP melihat koneksi putus", { detik: (Date.now() - mulaiPutus) / 1000 });
   console.log(`    (HP sadar server mati setelah ${((Date.now() - mulaiPutus) / 1000).toFixed(1)} dtk)`);
   await nyalakan();
-  cookie = "";
+  u.lupakanCookie();
   const lama = await api("GET", "/api/dosen/sesi");
   cek(lama.status === 401, "login dosen hilang setelah restart (di memori) → 401");
   cek((await api("POST", "/api/dosen/login", { password: SANDI })).status === 204, "login ulang berhasil");
@@ -383,8 +227,7 @@ try {
   gagal++;
   console.log(`\n✘ alur berhenti: ${galat instanceof Error ? galat.message : String(galat)}`);
 } finally {
-  await matikanPaksa();
-  rmSync(folder, { recursive: true, force: true });
+  await u.bersihkan();
 }
 console.log(`\nHasil uji asap: ${lulus} lulus, ${gagal} gagal`);
 process.exit(gagal === 0 ? 0 : 1);

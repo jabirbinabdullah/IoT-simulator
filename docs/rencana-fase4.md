@@ -82,5 +82,23 @@ skema database, dependensi baru.
 | 4.1 | selesai: `apps/server/src/virtual/perilaku.ts` |
 | 4.2 | selesai: `apps/server/src/virtual/penggerak.ts`, menyala lewat `main.ts` |
 | 4.3 | selesai: `scripts/virtual.ts`, isi di `apps/server/src/virtual/perintah-skrip.ts`; perintah `sesi "<judul>"` ditambahkan (disetujui 2026-12-08) |
-| 4.4 | belum |
+| 4.4 | selesai: `scripts/uji-beban.ts` (`npm run uji:beban`), target 500 tercapai; angka di bawah |
 | 4.5 | belum |
+
+### Hasil uji beban 4.4 (14-12-2026)
+
+i3-9100T (4 inti), RAM 16 GB, Node 24, 60 detik per tingkat, 10 HP tiruan, `SIMPAN_VIRTUAL=0`.
+
+| Ukuran | 500 perangkat | 1000 perangkat |
+|---|---|---|
+| Perangkat online terendah | 500 | 1000 |
+| Telemetri virtual di proyektor (pesan/dtk) | ±250 | ±500 |
+| Ditolak (`tolak_*`) / galat server | 0 / 0 | 0 / 0 |
+| `GET …/perangkat` p95 | 13 ms | 32 ms |
+| Siaran tantangan ke HP tiruan (terlama) | 25 ms | 26 ms |
+| CPU server (satu inti) | ±13 % | ±24 % |
+| Memori puncak server | ±250 MB | ±380 MB |
+
+Batasan: semua lewat `localhost` (tanpa Cloudflare Tunnel dan Wi-Fi), skrip penguji di laptop
+yang sama, dan proyektor tiruan hanya menghitung pesan (tidak menggambar). Angka berubah sedikit
+antarjalan (memori 1000 perangkat 304–380 MB). Uji beban penuh tetap di Fase 7.
