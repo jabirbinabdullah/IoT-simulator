@@ -111,21 +111,46 @@ export class PenggerakVirtual {
     this.anggota.delete(id);
     if (h.alasan === "bukan_virtual") return; // baru dihapus atau sesinya berakhir
     this.dihentikan.add(id);
-    this.lapor("ditolak", new Error(`alasan: ${h.alasan}`), "penggerak virtual: perangkat dihentikan, pesannya ditolak");
+    // Status di database ikut diturunkan, supaya angka "online" tidak menyesatkan (review 4.5, P1).
+    try {
+      this.opsi.mqtt.virtualOffline(a.sesiId, [id]);
+    } catch (galat) {
+      this.lapor("offline", galat, "penggerak virtual: menurunkan status perangkat yang dihentikan gagal");
+    }
+    // Satu baris per menit, memuat jumlah perangkat yang sedang dihentikan (review 4.5, P3).
+    this.lapor(
+      "ditolak",
+      new Error(`alasan: ${h.alasan}`),
+      `penggerak virtual: perangkat dihentikan, pesannya ditolak (${this.dihentikan.size} perangkat dihentikan)`,
+    );
   }
 
   private cocokkan(kini: number): void {
     const ada = new Set<string>();
+    let gagal: unknown = null;
+    let adaGagal = false;
     for (const sesi of this.opsi.repo.daftarSesiAktif()) {
-      const baru: string[] = [];
-      for (const id of this.opsi.repo.idVirtualAktif(sesi.id)) {
-        ada.add(id);
-        if (!this.anggota.has(id) && !this.dihentikan.has(id)) baru.push(id);
+      // Galat di satu sesi tidak boleh menghentikan sesi lain (review 4.5, P2).
+      try {
+        const baru: string[] = [];
+        for (const id of this.opsi.repo.idVirtualAktif(sesi.id)) {
+          ada.add(id);
+          if (!this.anggota.has(id) && !this.dihentikan.has(id)) baru.push(id);
+        }
+        if (baru.length > 0) this.tambah(sesi.id, baru, kini);
+      } catch (galat) {
+        if (!adaGagal) gagal = galat;
+        adaGagal = true;
       }
-      if (baru.length > 0) this.tambah(sesi.id, baru, kini);
     }
-    for (const id of this.anggota.keys()) if (!ada.has(id)) this.anggota.delete(id);
-    for (const id of this.dihentikan) if (!ada.has(id)) this.dihentikan.delete(id);
+    // Bila ada sesi yang gagal dibaca, daftar `ada` belum lengkap: jangan melupakan siapa pun
+    // pada putaran ini, supaya perangkat sesi itu tidak hilang karena galat sementara.
+    if (!adaGagal) {
+      for (const id of this.anggota.keys()) if (!ada.has(id)) this.anggota.delete(id);
+      for (const id of this.dihentikan) if (!ada.has(id)) this.dihentikan.delete(id);
+    } else {
+      this.lapor("cocokkan", gagal, "penggerak virtual: baca daftar perangkat gagal");
+    }
   }
 
   /** Online-kan dalam satu transaksi; yang gagal dicoba lagi pada pencocokan berikutnya. */
