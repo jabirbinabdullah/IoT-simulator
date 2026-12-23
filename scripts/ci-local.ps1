@@ -24,6 +24,10 @@ foreach ($s in $steps) {
 $gitleaksImage = 'ghcr.io/gitleaks/gitleaks:v8.30.1'
 
 function Invoke-SecretScan {
+    # Docker dan gitleaks menulis peringatan/log ke stderr. Di Windows PowerShell 5.1, bersama
+    # 'Stop' itu dianggap galat dan skrip berhenti walau tidak ada masalah. Di fungsi ini hasil
+    # ditentukan oleh kode keluar ($LASTEXITCODE), bukan oleh stderr.
+    $ErrorActionPreference = 'Continue'
     docker info *> $null
     if ($LASTEXITCODE -ne 0) {
         Write-Host 'Docker tidak berjalan. Nyalakan Docker Desktop lalu ulangi.' -ForegroundColor Red
