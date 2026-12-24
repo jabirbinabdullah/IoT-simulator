@@ -54,7 +54,7 @@ async function siapkan(opsi: { tanpaSesi?: boolean } = {}) {
     });
   };
   const teks = () => keluaran.join("\n");
-  return { jam, repo, permintaan, jalankan, teks };
+  return { jam, repo, permintaan, jalankan, teks, ambilAsli: ambil };
 }
 
 describe("npm run virtual", () => {
@@ -75,6 +75,32 @@ describe("npm run virtual", () => {
     expect(await env.jalankan(["hapus"])).toBe(0);
     expect(env.teks()).toContain("25 perangkat virtual dihapus");
     expect(env.repo.idVirtualAktif(SESI)).toHaveLength(0);
+  });
+
+  it("K1: cookie dosen diambil menurut namanya, walau ada cookie lain di depannya", async () => {
+    const env = await siapkan();
+    const asli = env.ambilAsli;
+    const ambil = (async (url: string, init?: RequestInit) => {
+      const r = await asli(url, init);
+      if (!url.endsWith("/api/dosen/login")) return r;
+      const h = new Headers();
+      h.append("set-cookie", "lain=1; Path=/");
+      for (const c of r.headers.getSetCookie()) h.append("set-cookie", c);
+      return new Response(null, { status: r.status, headers: h });
+    }) as typeof fetch;
+    expect(await env.jalankan(["status"], { ambil })).toBe(0);
+    expect(env.teks()).toContain("Pertemuan 5");
+  });
+
+  it("K1: login berhasil tanpa cookie dosen → pesan jelas, kode keluar 1", async () => {
+    const env = await siapkan();
+    const asli = env.ambilAsli;
+    const ambil = (async (url: string, init?: RequestInit) => {
+      const r = await asli(url, init);
+      return url.endsWith("/api/dosen/login") ? new Response(null, { status: r.status }) : r;
+    }) as typeof fetch;
+    expect(await env.jalankan(["status"], { ambil })).toBe(1);
+    expect(env.teks()).toContain("cookie dosen tidak diterima");
   });
 
   it("hanya berbicara ke 127.0.0.1 dan tidak mengikuti pengalihan", async () => {
@@ -193,7 +219,9 @@ describe("npm run virtual", () => {
       if (url.endsWith("/api/info")) {
         return new Response(JSON.stringify({ session_title: null, public_url: null, server_time: 1_800_000_000_000 }));
       }
-      if (url.endsWith("/login")) return new Response(null, { status: 204 });
+      if (url.endsWith("/login")) {
+        return new Response(null, { status: 204, headers: { "set-cookie": "dosen=tiruan; Path=/; HttpOnly" } });
+      }
       if (url.endsWith("/logout")) return new Response(null, { status: 204 });
       return sesi();
     }) as typeof fetch;
@@ -232,8 +260,14 @@ describe("memakaiProxy", () => {
     [{ NODE_USE_ENV_PROXY: "1" }, []],
     [{ NODE_OPTIONS: "--max-old-space-size=256 --use-env-proxy" }, []],
     [{}, ["--use-env-proxy"]],
+    [{ NODE_USE_ENV_PROXY: "true" }, []],
   ])("%j %j → ya", (env, argumenNode) => {
     expect(memakaiProxy(env, argumenNode)).toBe(true);
+  });
+
+  it("NODE_USE_ENV_PROXY=0 atau kosong berarti proxy mati (K2)", () => {
+    expect(memakaiProxy({ NODE_USE_ENV_PROXY: "0" }, [])).toBe(false);
+    expect(memakaiProxy({ NODE_USE_ENV_PROXY: "" }, [])).toBe(false);
   });
 
   it("tanpa pengaturan itu → tidak (variabel HTTP_PROXY saja tidak dipakai fetch)", () => {

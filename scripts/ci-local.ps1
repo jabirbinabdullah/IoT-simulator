@@ -53,9 +53,14 @@ function Invoke-SecretScan {
             $gitleaksImage git . --redact --no-banner @scanArgs | Out-Host
         if ($LASTEXITCODE -ne 0) { return $LASTEXITCODE }
 
-        # Perubahan yang belum di-commit (berkas baru yang belum di-add tidak ikut).
-        Write-Host '--- perubahan belum di-commit'
-        git diff HEAD | docker run --rm -i $gitleaksImage stdin --redact --no-banner | Out-Host
+        # Perubahan yang belum di-commit, termasuk berkas baru yang belum di-add (yang di-ignore
+        # git tidak ikut). Berkas baru diubah jadi diff terhadap /dev/null agar ikut terbaca.
+        Write-Host '--- perubahan belum di-commit (termasuk berkas baru)'
+        $diff = @(git diff HEAD)
+        foreach ($f in @(git -c core.quotepath=off ls-files --others --exclude-standard)) {
+            $diff += @(git diff --no-index -- /dev/null $f)
+        }
+        $diff | docker run --rm -i $gitleaksImage stdin --redact --no-banner | Out-Host
         return $LASTEXITCODE
     }
     finally {

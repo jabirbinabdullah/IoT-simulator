@@ -14,7 +14,7 @@
  */
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
-import { AKAR, buatLingkungan, langganan, terbit, tunggu, tungguSampai } from "./bantu-uji.js";
+import { AKAR, buatLingkungan, langganan, lingkunganTanpaProxy, terbit, tunggu, tungguSampai } from "./bantu-uji.js";
 
 const u = await buatLingkungan("iot-uji-asap-");
 const { api, sambung, nyalakan, matikanPaksa, port: PORT, asal: ASAL, folder, sandi: SANDI } = u;
@@ -184,13 +184,21 @@ async function utama(): Promise<void> {
     new Promise<{ kode: number | null; teks: string }>((selesai) => {
       const anak = spawn(process.execPath, ["--import", "tsx", resolve(AKAR, "scripts/virtual.ts"), ...argumen], {
         cwd: AKAR,
-        env: { ...process.env, TEACHER_PASSWORD: SANDI, PORT: String(PORT) },
+        env: lingkunganTanpaProxy({ TEACHER_PASSWORD: SANDI, PORT: String(PORT) }),
         stdio: ["ignore", "pipe", "pipe"],
       });
+      // Batas waktu: skrip yang macet dimatikan, supaya uji asap tidak menggantung (review 4.5, S2).
+      const pewaktu = setTimeout(() => anak.kill("SIGKILL"), 30_000);
+      const matikanAnak = () => anak.kill("SIGKILL"); // bila uji dihentikan di tengah jalan
+      process.once("exit", matikanAnak);
       let teks = "";
       anak.stdout.on("data", (b: Buffer) => (teks += b.toString()));
       anak.stderr.on("data", (b: Buffer) => (teks += b.toString()));
-      anak.once("close", (kode) => selesai({ kode, teks })); // "close": keluaran sudah habis terbaca
+      anak.once("close", (kode) => {
+        clearTimeout(pewaktu);
+        process.off("exit", matikanAnak);
+        selesai({ kode, teks }); // "close": keluaran sudah habis terbaca
+      });
     });
   const s1 = await skrip("status");
   cek(s1.kode === 0 && s1.teks.includes("Perangkat virtual: 20 (online 20)"), "skrip status: 20 virtual online", s1);

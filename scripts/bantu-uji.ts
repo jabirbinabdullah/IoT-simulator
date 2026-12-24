@@ -2,8 +2,10 @@
  * Fungsi bantu bersama untuk uji asap (uji-asap.ts) dan uji beban (uji-beban.ts): server
  * SUNGGUHAN sebagai proses terpisah dengan database sementara, HTTP dosen, dan klien MQTT tiruan.
  *
- * Kata sandi dosen dibuat acak setiap kali dan tidak pernah dicetak. .env tidak dibaca karena
- * semua variabel yang dipakai server diisi di sini (main.ts tidak menimpa variabel yang sudah ada).
+ * Kata sandi dosen dibuat acak setiap kali dan tidak pernah dicetak. main.ts tetap memuat .env
+ * (dari folder proyek), tetapi tidak menimpa variabel yang sudah ada. Karena itu SEMUA variabel di
+ * .env.example diisi eksplisit di bawah; bila server menambah variabel baru, tambahkan di sini juga,
+ * kalau tidak, nilai dari .env dosen akan terpakai diam-diam.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -26,6 +28,18 @@ export async function tungguSampai(cek: () => boolean, ms = 5000): Promise<boole
     await tunggu(100);
   }
   return cek();
+}
+
+/**
+ * Lingkungan untuk menjalankan skrip dosen (scripts/virtual.ts): variabel proxy Node dibuang,
+ * karena skrip itu menolak berjalan bila fetch memakai proxy (kata sandi tidak boleh keluar
+ * laptop). Tanpa ini uji gagal di mesin yang memakai proxy (review 4.5, S4).
+ */
+export function lingkunganTanpaProxy(tambahan: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...tambahan };
+  delete env["NODE_USE_ENV_PROXY"];
+  if (env["NODE_OPTIONS"]) env["NODE_OPTIONS"] = env["NODE_OPTIONS"].replaceAll("--use-env-proxy", "").trim();
+  return env;
 }
 
 export interface Klien {
@@ -64,6 +78,16 @@ export async function buatLingkungan(awalan: string) {
   let cookie = "";
   let galatTerakhir = "";
 
+  // Bila uji dihentikan (Ctrl+C, galat tak tertangkap, keluar mendadak), server anak ikut dimatikan
+  // supaya tidak tertinggal memakai port dan database sementara (review 4.5, S2).
+  const matikanAnak = () => {
+    if (server && server.exitCode === null) server.kill("SIGKILL");
+  };
+  const padaSinyal = () => process.exit(130);
+  process.once("exit", matikanAnak);
+  process.once("SIGINT", padaSinyal);
+  process.once("SIGTERM", padaSinyal);
+
   /** `padaBaris` menerima tiap baris log server (bila diperlukan). */
   async function nyalakan(padaBaris?: (baris: string) => void): Promise<void> {
     const anak = spawn(process.execPath, ["--import", "tsx", MAIN], {
@@ -97,9 +121,16 @@ export async function buatLingkungan(awalan: string) {
     while (Date.now() < batas) {
       if (anak.exitCode !== null) throw new Error(`server berhenti saat menyala:\n${ekor}`);
       try {
-        const r = await fetch(`${asal}/api/info`);
-        if (r.ok) return;
-      } catch {
+        // 127.0.0.1 (bukan "localhost") dan bentuk jawaban diperiksa, supaya program lain di port
+        // yang sama tidak dikira server kita (review 4.5, S3).
+        const r = await fetch(`http://127.0.0.1:${port}/api/info`);
+        const j = r.ok ? ((await r.json()) as Record<string, unknown> | null) : null;
+        if (j && "server_time" in j && "session_title" in j) {
+          if (anak.exitCode !== null) throw new Error(`server berhenti saat menyala (port dipakai program lain?):\n${ekor}`);
+          return;
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message.startsWith("server berhenti")) throw e;
         // belum siap
       }
       await tunggu(200);
@@ -183,6 +214,9 @@ export async function buatLingkungan(awalan: string) {
     adaCookie: () => cookie !== "",
     galatMqtt: () => galatTerakhir,
     bersihkan: async () => {
+      process.off("exit", matikanAnak);
+      process.off("SIGINT", padaSinyal);
+      process.off("SIGTERM", padaSinyal);
       await matikanPaksa();
       rmSync(folder, { recursive: true, force: true });
     },

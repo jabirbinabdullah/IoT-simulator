@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { bukaBasisData } from "./db/basisdata.js";
 import { buatRepositori } from "./db/repositori.js";
-import { BATAS_BODY, OPSI_LOGGER, bangunAplikasi } from "./aplikasi.js";
+import { BATAS_BODY, OPSI_LOGGER, bangunAplikasi, kodeGalatKlien } from "./aplikasi.js";
 import { bacaKonfigurasi } from "./konfigurasi.js";
 
 /** Database kosong di memori untuk tiap aplikasi uji (ditambahkan di tugas 3.1). */
@@ -403,5 +403,16 @@ describe("QA 3.10: kode galat Fastify lain tidak bocor (jalur dosen dan router)"
     expect(kodeError(await app.inject({ method: "GET", url: "/uji-proyek" }))).toBe("bentrok_proyek");
     expect(kodeError(await app.inject({ method: "GET", url: "/uji-fst" }))).toBe("permintaan_tidak_valid");
     expect(kodeError(await app.inject({ method: "GET", url: "/uji-tanpa-kode" }))).toBe("permintaan_tidak_valid");
+  });
+
+  it("K3: kode galat klien membedakan 404, 405, 408, 413, 415, 429 dari 400", () => {
+    expect(kodeGalatKlien(400)).toBe("permintaan_tidak_valid");
+    expect(kodeGalatKlien(404)).toBe("tidak_ditemukan");
+    expect(kodeGalatKlien(405)).toBe("metode_tidak_didukung");
+    expect(kodeGalatKlien(408)).toBe("waktu_habis");
+    expect(kodeGalatKlien(413)).toBe("payload_terlalu_besar");
+    expect(kodeGalatKlien(415)).toBe("tipe_tidak_didukung");
+    expect(kodeGalatKlien(429)).toBe("terlalu_sering");
+    expect(kodeGalatKlien(418)).toBe("permintaan_tidak_valid");
   });
 });
