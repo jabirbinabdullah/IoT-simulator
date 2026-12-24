@@ -12,5 +12,6 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["packages/*/src", "apps/*/src", "scripts"]
+  "include": ["packages/*/src", "apps/*/src", "scripts"],
+  "exclude": ["apps/web"]
 }

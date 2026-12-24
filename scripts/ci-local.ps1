@@ -7,7 +7,8 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 $steps = @(
     @{ Name = 'npm ci'; Dir = '.'; Cmd = 'npm ci' },
     @{ Name = 'Typecheck'; Dir = '.'; Cmd = 'npm run typecheck' },
-    @{ Name = 'Unit test'; Dir = '.'; Cmd = 'npm test' }
+    @{ Name = 'Unit test'; Dir = '.'; Cmd = 'npm test' },
+    @{ Name = 'Build web'; Dir = '.'; Cmd = 'npm run build' }
 )
 
 foreach ($s in $steps) {
