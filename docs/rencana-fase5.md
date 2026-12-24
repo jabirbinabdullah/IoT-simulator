@@ -1,7 +1,6 @@
 # Rencana Fase 5: aplikasi HP (PWA)
 
-**Status: DRAF, menunggu persetujuan lead** (disusun 24-12-2026). Belum ada kode, paket, atau
-folder `apps/web` yang dibuat.
+**Status: DISETUJUI lead pada 24-12-2026**, termasuk saran untuk keputusan 1–6 di bawah.
 
 Acuan: [arsitektur.md](arsitektur.md) (§4, §6–§8, §10), [wireframe.md](wireframe.md) (bagian A),
 [skema-pesan.md](skema-pesan.md), [ringkasan-fase3.md](ringkasan-fase3.md) §5,
@@ -125,7 +124,7 @@ Usulan: paket lama tetap TypeScript 7; `apps/web` memakai TypeScript 6 khusus un
 `tsconfig.json` akar mengecualikan `apps/web`. Bila 5.0 gagal membuktikannya, kembali ke lead
 (cadangan: komponen `.vue` sangat tipis dan tidak dicek tipenya, logika `.ts` tetap dicek).
 
-## Keputusan yang diminta dari lead
+## Keputusan lead (24-12-2026: semua saran disetujui)
 
 1. **Dependensi baru.** `apps/web`: `vue`, `mqtt`; dev: `vite`, `@vitejs/plugin-vue`, `vue-tsc`,
    `typescript` 6. `apps/server`: `@fastify/static`. Tanpa `vue-router`, tanpa pustaka UI, tanpa
