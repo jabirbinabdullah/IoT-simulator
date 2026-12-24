@@ -52,7 +52,8 @@ function uraiArgumen(argumen: readonly string[]): Perintah | null {
  */
 export function memakaiProxy(env: Record<string, string | undefined>, argumenNode: readonly string[]): boolean {
   return (
-    Boolean(env["NODE_USE_ENV_PROXY"]) ||
+    // Hanya "0" atau kosong yang berarti mati; nilai lain dianggap menyala (gagal ke sisi aman).
+    !["", "0", undefined].includes(env["NODE_USE_ENV_PROXY"]) ||
     argumenNode.includes("--use-env-proxy") ||
     (env["NODE_OPTIONS"] ?? "").includes("--use-env-proxy")
   );
@@ -137,7 +138,9 @@ export async function jalankanPerintahVirtual(
       throw new GalatPakai("Login ditolak: TEACHER_PASSWORD di .env tidak sama dengan yang dipakai server.");
     }
     wajib(masuk, 204);
-    cookie = masuk.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+    // Ambil cookie dosen menurut namanya, bukan sekadar yang pertama (review 4.5, K1).
+    cookie = masuk.headers.getSetCookie().find((c) => c.startsWith("dosen="))?.split(";")[0] ?? "";
+    if (cookie === "") throw new GalatPakai("Login berhasil tetapi cookie dosen tidak diterima dari server.");
 
     /** Perintah selain `sesi` bekerja pada sesi yang sedang aktif. */
     const pakaiSesiAktif = async (p: Exclude<Perintah, { jenis: "sesi" }>) => {

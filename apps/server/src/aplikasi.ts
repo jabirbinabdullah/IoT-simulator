@@ -80,6 +80,10 @@ export interface OpsiAplikasi {
 export function kodeGalatKlien(status: number): string {
   if (status === 413) return "payload_terlalu_besar";
   if (status === 415) return "tipe_tidak_didukung";
+  if (status === 404) return "tidak_ditemukan";
+  if (status === 405) return "metode_tidak_didukung";
+  if (status === 408) return "waktu_habis";
+  if (status === 429) return "terlalu_sering";
   return "permintaan_tidak_valid";
 }
 
