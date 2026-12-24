@@ -6,7 +6,7 @@ Smartphone mahasiswa menjadi bagian dari sistem IoT sungguhan. Setiap HP berpera
 Satu kelas berisi 40 mahasiswa menjadi jaringan 40 node sensor yang terlihat bekerja secara
 langsung di layar proyektor.
 
-> **Status:** sedang dikembangkan (Fase 4 dari 7 selesai dikerjakan, menunggu penutupan oleh lead).
+> **Status:** sedang dikembangkan (Fase 4 dari 7 selesai dan ditutup).
 > Server kelas dan simulator perangkat virtual sudah berjalan lewat terminal; aplikasi HP dan
 > tampilan proyektor/panel dosen menyusul di Fase 5–6.
 
@@ -114,7 +114,7 @@ dosen dan web app menyusul di Fase 5–6.
 | 1 | Desain detail dan diagram | ✅ selesai |
 | 2 | Kode bersama: skema pesan, topik, algoritma edge | ✅ selesai |
 | 3 | Server (L2 + L3): broker, join/token, ACL, agregasi, SQLite, REST | ✅ selesai |
-| 4 | Simulator perangkat virtual | ✅ selesai dikerjakan, menunggu penutupan lead |
+| 4 | Simulator perangkat virtual | ✅ selesai |
 | 5 | Aplikasi HP (PWA): sensor, edge, aktuator | ⏳ |
 | 6 | Dashboard proyektor dan panel dosen | ⏳ |
 | 7 | Uji coba kelas, uji beban, panduan demo | ⏳ |

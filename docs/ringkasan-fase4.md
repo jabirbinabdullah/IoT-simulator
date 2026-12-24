@@ -1,7 +1,7 @@
 # Ringkasan Fase 4 — Perangkat virtual (simulator)
 
-**Status: SELESAI DIKERJAKAN, menunggu penutupan oleh lead.** Berikutnya: rencana Fase 5 (aplikasi
-HP/PWA), disajikan dulu untuk disetujui.
+**Status: DITUTUP oleh lead pada 24-12-2026.** Berikutnya: rencana Fase 5 (aplikasi HP/PWA),
+disajikan dulu untuk disetujui; dikerjakan di sesi baru.
 
 Fase 4 berjalan 08–24 Desember 2026, dari tahap 4.0 sampai 4.5. Setiap perubahan lewat branch dan
 PR; PR terakhir fase ini #38–#42. Rencana dan keputusan awal ada di [rencana-fase4.md](rencana-fase4.md),

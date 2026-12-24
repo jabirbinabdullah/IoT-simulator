@@ -1,7 +1,7 @@
 # Rencana Fase 4: perangkat virtual
 
 **Status: DISETUJUI lead pada 08-12-2026** (keputusan 1–6 di bawah diterima semua). Semua tahap
-selesai (24-12-2026); ringkasan di [ringkasan-fase4.md](ringkasan-fase4.md), menunggu penutupan oleh lead.
+selesai dan fase **DITUTUP oleh lead pada 24-12-2026**; ringkasan di [ringkasan-fase4.md](ringkasan-fase4.md).
 
 ## Tujuan
 
