@@ -214,6 +214,18 @@ describe("ingest K3: pemotongan langkah dan lompatan menurut jam server", () => 
     expect(ingest.ambilKeadaan(A.perangkatId)!.langkahTotal).toBe(244);
   });
 
+  it("T1: jam mundur 1 jam tidak menambah izin, dan izin terisi lagi dari jam baru (tidak membeku)", () => {
+    for (let i = 0; i < 12; i++) ingest.terima(A, "telemetri", tel({ activity: "jalan", steps: 20 }));
+    jam.t -= 3_600_000;
+    ingest.terima(A, "telemetri", tel({ activity: "jalan", steps: 20 })); // izin habis: dipotong jadi 0
+    jam.t += 1000;
+    ingest.terima(A, "telemetri", tel({ activity: "jalan", steps: 20 })); // 1 detik dari jam baru = 4 langkah
+    ingest.flush();
+    const baris = jendelaDb(A.perangkatId);
+    expect(baris[12]!.langkah).toBe(0);
+    expect(baris[13]!.langkah).toBe(4);
+  });
+
   it("izin tidak melebihi kapasitas walau jeda sangat lama", () => {
     ingest.terima(A, "telemetri", tel({ activity: "jalan", steps: 20 }));
     jam.t += 3_600_000;

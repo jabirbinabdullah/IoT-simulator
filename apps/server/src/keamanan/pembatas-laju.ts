@@ -121,7 +121,9 @@ export class EmberToken {
     let e = this.ember.get(kunci);
     if (e) {
       e.token = this.tokenSaatIni(e, kini);
-      e.terakhir = Math.max(e.terakhir, kini);
+      // Jam mundur: titik isi ulang ikut dipindah ke jam baru (token tidak berubah), supaya isi
+      // ulang jalan lagi dan tidak membeku sampai jam menyusul (review 4.5, T1).
+      e.terakhir = kini;
       return e;
     }
     if (this.ember.size >= this.maksKunci) {
