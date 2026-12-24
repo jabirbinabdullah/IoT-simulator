@@ -340,7 +340,7 @@ export class LayananIngest {
     const selang = Math.max(0, kini - k.izinWaktu) / 1000;
     k.izinLangkah = Math.min(BATAS_LANGKAH.kapasitas, k.izinLangkah + selang * BATAS_LANGKAH.isiPerDetik);
     k.izinLompatan = Math.min(BATAS_LOMPATAN.kapasitas, k.izinLompatan + selang * BATAS_LOMPATAN.isiPerDetik);
-    k.izinWaktu = Math.max(k.izinWaktu, kini);
+    k.izinWaktu = kini; // jam mundur: titik isi ulang ikut pindah, tanpa menambah izin (review 4.5, T1)
     const langkah = Math.min(t.steps, Math.floor(k.izinLangkah));
     const lompatan = Math.min(t.jumps, Math.floor(k.izinLompatan));
     k.izinLangkah -= langkah;

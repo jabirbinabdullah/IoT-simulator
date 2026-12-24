@@ -231,4 +231,18 @@ describe("penjaga paket MQTT: ember paket per koneksi (U3)", () => {
     await kirim(PING);
     expect(hasil.galat).toBeInstanceOf(GalatBanjirPaket);
   });
+
+  it("T1: setelah jam mundur jauh, ember terisi lagi dari jam baru (koneksi lama tidak membeku)", async () => {
+    const { jam, hasil, kirim } = buat({ kapasitas: 3, isiPerDetik: 1 });
+    await kirim(PING);
+    await kirim(PING);
+    jam.t -= 3_600_000; // mundur 1 jam
+    await kirim(PING); // izin habis (0), titik isi ulang pindah ke jam baru
+    expect(hasil.galat).toBeNull();
+    jam.t += 1000; // 1 detik dari jam baru = 1 izin
+    await kirim(PING);
+    expect(hasil.galat).toBeNull();
+    await kirim(PING); // izin habis lagi
+    expect(hasil.galat).toBeInstanceOf(GalatBanjirPaket);
+  });
 });

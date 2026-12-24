@@ -76,11 +76,9 @@ describe("PenggerakVirtual: waktu dan keadaan berubah mendadak", () => {
     expect(env.hitung("SELECT COUNT(*) AS n FROM peristiwa WHERE jenis LIKE 'tolak%'")).toBe(0);
   });
 
-  // BUG TERTEMUKAN (review 4.5, temuan 1): setelah jam server mundur jauh, ember laju ingest tidak
-  // terisi lagi sampai jam menyusul, jadi semua perangkat virtual ditolak ("pesan") dan dihentikan
-  // penggerak sekitar 80 detik kemudian, sampai server dinyalakan ulang. `it.fails` menjaga `npm test`
-  // tetap hijau; hapus `.fails` setelah bug diperbaiki.
-  it.fails("jam mundur 1 jam: perangkat virtual tetap bergerak 3 menit kemudian (tidak ditolak ingest)", async () => {
+  // Temuan review 4.5 (T1), sudah diperbaiki: dulu ember laju ingest tidak terisi lagi sampai jam
+  // menyusul, sehingga semua perangkat virtual ditolak dan dihentikan sampai server restart.
+  it("jam mundur 1 jam: perangkat virtual tetap bergerak 3 menit kemudian (tidak ditolak ingest)", async () => {
     const env = await siapkan(5);
     const p = env.buat();
     env.jalan(p, 10_000);

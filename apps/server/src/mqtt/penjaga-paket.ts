@@ -82,7 +82,7 @@ export class PenjagaPaketMqtt extends Transform {
     const kini = this.jam();
     const selang = Math.max(0, kini - this.izinWaktu) / 1000;
     this.izin = Math.min(this.kapasitas, this.izin + selang * this.isiPerDetik);
-    this.izinWaktu = Math.max(this.izinWaktu, kini);
+    this.izinWaktu = kini; // jam mundur: titik isi ulang ikut pindah, tanpa menambah izin (review 4.5, T1)
     if (this.izin < 1) return false;
     this.izin -= 1;
     return true;

@@ -83,8 +83,16 @@ describe("EmberToken: isi ulang", () => {
     ember.ambil("a");
     jam.t -= 10_000;
     expect(ember.ambil("a").boleh).toBe(false);
-    // Setelah jam mundur lalu maju lagi, isi ulang dihitung dari titik terakhir (tidak curang).
-    jam.t += 10_000;
+  });
+
+  it("setelah jam mundur jauh, isi ulang berjalan lagi dari jam baru (tidak membeku sampai jam menyusul)", () => {
+    const { ember, jam } = buat({ kapasitas: 2, isiPerDetik: 1 });
+    ember.ambil("a");
+    ember.ambil("a");
+    jam.t -= 3_600_000; // mundur 1 jam: tidak menambah token
+    expect(ember.ambil("a").boleh).toBe(false);
+    jam.t += 1_000; // 1 detik berjalan dari jam baru = 1 token
+    expect(ember.ambil("a").boleh).toBe(true);
     expect(ember.ambil("a").boleh).toBe(false);
   });
 });
