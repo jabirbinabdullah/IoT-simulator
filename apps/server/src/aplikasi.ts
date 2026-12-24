@@ -23,6 +23,7 @@ import type { Konfigurasi } from "./konfigurasi.js";
 import { pagarRuteDosen, ruteDosen } from "./rute/dosen.js";
 import { ruteInfo } from "./rute/info.js";
 import { ruteJoin } from "./rute/join.js";
+import { ruteWeb } from "./rute/web.js";
 import { StatusJoin } from "./status-join.js";
 import { PenggerakVirtual } from "./virtual/penggerak.js";
 
@@ -72,6 +73,8 @@ export interface OpsiAplikasi {
    * mengirim telemetri virtual sendiri; main.ts menyalakannya.
    */
   penggerakVirtual?: boolean;
+  /** folder hasil build aplikasi HP (apps/web/dist); tanpa ini /hp tidak disajikan */
+  folderWeb?: string;
   /** false = tanpa log (bawaan untuk tes) */
   logger?: FastifyServerOptions["logger"];
 }
@@ -134,6 +137,8 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
     jam,
     judulSesiAktif: () => opsi.repo.sesiAktifTerbaru()?.judul ?? null,
   });
+
+  if (opsi.folderWeb !== undefined) ruteWeb(app, opsi.folderWeb);
 
   // Broker MQTT (L2) di server yang sama, path /mqtt (tugas 3.5).
   const tokenMonitor = new DaftarTokenMonitor(jam);

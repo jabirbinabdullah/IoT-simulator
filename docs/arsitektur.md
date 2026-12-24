@@ -832,6 +832,12 @@ Mengapa QoS berbeda? Telemetri boleh hilang sesekali (akan ada yang baru 2 detik
 QoS 0 hemat. Perintah dan siaran harus sampai, jadi QoS 1. Ini bahan diskusi langsung tentang
 *trade-off* keandalan vs beban jaringan.
 
+### Halaman HP (tugas 5.1), kode di `apps/server/src/rute/web.ts`
+
+Server menyajikan hasil `npm run build` (`apps/web/dist`) di `/hp`, `/assets/*`, manifest, dan ikon:
+satu rute per berkas, dibaca ke memori saat menyala (tanpa wildcard). Halaman memakai CSP tanpa
+`unsafe-inline` dan `unsafe-eval`. Tanpa hasil build, server tetap menyala dan `/hp` menjawab `503`.
+
 ## 9. REST API (L3)
 
 | Metode & path | Akses | Fungsi |
