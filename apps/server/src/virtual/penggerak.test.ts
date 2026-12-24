@@ -271,3 +271,45 @@ describe("sambungan ke aplikasi", () => {
     expect(env.repo.hitungOnline(SESI, "virtual")).toBe(0);
   });
 });
+
+describe("perbaikan review 4.5", () => {
+  it("P1+P3: perangkat yang ditolak diturunkan dari online di database, dan log memuat jumlahnya", async () => {
+    const env = await siapkan(2);
+    const galat: string[] = [];
+    const p = env.buatPenggerak({
+      mqtt: {
+        virtualOnline: (s, d) => env.app.mqtt.virtualOnline(s, d),
+        virtualOffline: (s, d) => env.app.mqtt.virtualOffline(s, d),
+        terbitkanVirtual: (s, id, t) =>
+          id === "virt0000" ? { ok: false, alasan: "pesan" } : env.app.mqtt.terbitkanVirtual(s, id, t),
+      },
+      padaGalat: (_g, pesan) => galat.push(pesan),
+    });
+    env.jalan(p, 5000);
+    expect(env.repo.hitungOnline(SESI, "virtual")).toBe(1); // virt0000 turun, virt0001 tetap online
+    expect(galat).toHaveLength(1);
+    expect(galat[0]).toContain("perangkat dihentikan");
+    expect(galat[0]).toContain("(1 perangkat dihentikan)");
+  });
+
+  it("P2: galat membaca satu sesi tidak menghentikan sesi lain, dan tidak ada perangkat yang dilupakan", async () => {
+    const env = await siapkan(2);
+    // Database hanya mengizinkan satu sesi aktif; dua sesi disimulasikan lewat repositori tiruan.
+    const sesi = env.repo.daftarSesiAktif();
+    const rusak = { ...sesi[0]!, id: "sesi0002" };
+    const galat: string[] = [];
+    const repo: Repositori = {
+      ...env.repo,
+      daftarSesiAktif: () => [rusak, ...sesi], // sesi yang rusak dibaca lebih dulu
+      idVirtualAktif: (sesiId) => {
+        if (sesiId === "sesi0002") throw new Error("database sibuk");
+        return env.repo.idVirtualAktif(sesiId);
+      },
+    };
+    const p = env.buatPenggerak({ repo, padaGalat: (_g, pesan) => galat.push(pesan) });
+    expect(() => env.jalan(p, 6000)).not.toThrow();
+    expect(env.terkirim.filter(([, id]) => id.startsWith("virt")).length).toBeGreaterThan(0);
+    expect(galat).toHaveLength(1);
+    expect(galat[0]).toContain("baca daftar perangkat gagal");
+  });
+});
