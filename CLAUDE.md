@@ -37,4 +37,5 @@ Perangkat virtual (simulator) memakai pipeline edge yang sama dengan HP asli.
 - Jalankan tes: `npm test`
 - Uji asap server sungguhan (proses + HTTP + MQTT/WS + restart, tidak ikut `npm test`): `npm run uji:asap`
 - Uji beban 500 lalu 1000 perangkat virtual (±3 menit, tidak ikut `npm test`): `npm run uji:beban`
+- Build aplikasi HP: `npm run build` (hasil di `apps/web/dist`)
 - Menjalankan aplikasi: (belum ada — akan ditambahkan di Fase 3 dan 7)

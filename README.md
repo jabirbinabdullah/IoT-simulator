@@ -78,6 +78,7 @@ packages/shared/      kode bersama untuk server, HP, dan simulator
   src/topik.ts        pembentuk dan pengurai topik MQTT
   src/konstanta.ts    ambang dan angka penting, dikumpulkan agar mudah didiskusikan di kelas
 apps/server/          server: broker MQTT, pemrosesan, REST API, perangkat virtual
+apps/web/             aplikasi HP (Vite + Vue), sedang dibangun (Fase 5)
 scripts/              gate lokal, uji asap, kendali perangkat virtual
 ```
 

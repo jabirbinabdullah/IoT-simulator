@@ -150,3 +150,9 @@ Usulan: paket lama tetap TypeScript 7; `apps/web` memakai TypeScript 6 khusus un
 
 `/proyektor` dan pembuatan QR (Fase 6), `/dosen` (menyusul sesuai peta jalan), skrip
 `start-kelas`, uji kelas dan uji beban lewat Wi-Fi (Fase 7), model ML.
+
+## Kemajuan
+
+| Tahap | Status |
+|---|---|
+| 5.0 | selesai: `apps/web` (Vite + Vue). `vue-tsc` memakai TypeScript 6 lewat `apps/web/cek-tipe.cjs`; sesudah `npm ci` lulus pada kode benar, gagal TS2322 (script) dan TS2339 (template) pada galat yang disengaja. Ukuran `/hp` dengan mqtt, zod, dan pipeline edge: 153,55 KB gzip (percobaan sekali pakai; target < 200 KB). Catatan untuk 5.1: bundel itu memuat `Function("")`, periksa terhadap CSP. |

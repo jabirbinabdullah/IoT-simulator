@@ -1,0 +1,23 @@
+{
+  "name": "@iot/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Aplikasi HP (PWA): sensor, edge, dan aktuator",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "node cek-tipe.cjs"
+  },
+  "dependencies": {
+    "@iot/shared": "0.1.0",
+    "mqtt": "^5.18.1",
+    "vue": "^3.5.48"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.2",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.6",
+    "vue-tsc": "^3.4.4"
+  }
+}
