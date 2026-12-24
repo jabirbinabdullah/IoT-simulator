@@ -43,7 +43,13 @@ stateDiagram-v2
   Terputus --> Aktif: sambung ulang, kirim antrean
   Aktif --> Selesai: sesi berakhir / dikeluarkan
   Penonton --> Selesai: sesi berakhir / dikeluarkan
+  Penonton --> TerputusPenonton: koneksi hilang
+  TerputusPenonton --> Penonton: sambung ulang
 ```
+
+Muat ulang halaman memakai token di `sessionStorage` tanpa join ulang (tidak muncul "Rina2" dan
+kuota tidak terpakai); sensor mungkin perlu diketuk lagi. `nama_diganti` memperbarui simpanan itu.
+`dikeluarkan`, `sesi_berakhir`, atau CONNACK 5 menghapusnya.
 
 ## Susunan kode
 
@@ -70,17 +76,19 @@ flowchart TB
 
 | Tahap | Isi | Selesai bila | Ukuran |
 |---|---|---|---|
-| 5.0 Kerangka dan ukur | `apps/web` (Vite + Vue), impor `@iot/shared`, cek tipe `.vue`, build masuk CI dan `ci-local.ps1` | `vue-tsc` terbukti gagal pada galat tipe yang disengaja; ukuran `/hp` (termasuk mqtt dan zod) dilaporkan, target < 200 KB gzip | S |
+| 5.0 Kerangka dan ukur | `apps/web` (Vite + Vue), impor `@iot/shared`; cek tipe web (masuk `npm run typecheck`) dan build masuk `ci.yml` dan `ci-local.ps1` | sesudah `npm ci` bersih: `vue-tsc` memakai TS 6, lulus pada kode benar, dan gagal dengan galat tipe yang diharapkan (kode TS di file `.vue`); ukuran `/hp` (termasuk mqtt dan zod) dilaporkan, target < 200 KB gzip | S |
 | 5.1 Server menyajikan web | file statis, rute `/hp`, header CSP (B6), tanpa `unsafe-eval` | pagar `/api/dosen*` tetap utuh; tidak ada file di luar hasil build yang bisa diambil | S |
 | 5.2 Gabung | layar A1; semua kode galat REST jadi pesan Indonesia; `Retry-After`; kode terisi dari `#k=` | tes tiap kode galat; token hanya di `sessionStorage` | S |
-| 5.3 Klien MQTT | modul murni: sambung, sambung ulang, antrean, status, penerima pesan | tes dengan broker asli: CONNACK, *backoff*, antrean, `dikeluarkan`, `sesi_berakhir` | M |
+| 5.3 Klien MQTT | modul murni: sambung, sambung ulang, antrean, status, penerima pesan | tes dengan broker asli: CONNACK, *backoff*, antrean, sambung ulang penonton, `dikeluarkan`, `sesi_berakhir` | M |
 | 5.4 Sensor dan edge | izin (iOS), Wake Lock, pipeline, `latar`, penonton; sumber sinyal tiruan khusus mode dev | telemetri dari HP tiruan di browser diterima server tanpa penolakan | M |
 | 5.5 Tampilan | usulan gaya visual **disetujui dulu**, lalu tab Sensor dan Aplikasi (A3, A4) | sesuai wireframe; mode gelap; grafik \|a\| ≤ 10 fps | M |
-| 5.6 Aktuator | getar, warna, pesan, hasil tantangan, `nama_diganti`; batas B5; tombol "matikan aktuator" | tes batas: jeda warna ≥ 1 detik, tidak berkedip > 3×/detik | S |
+| 5.6 Aktuator | getar, warna, pesan, `pengumuman` (pesan dosen ke semua HP), `tantangan_mulai` (getar + layar oranye), hasil tantangan, `nama_diganti`; batas B5; tombol "matikan aktuator" | tes batas: jeda warna ≥ 1 detik, tidak berkedip > 3×/detik | S |
 | 5.7 HP asli dan kalibrasi | uji Android dan iPhone lewat tunnel; setel ambang di `konstanta.ts` | catatan uji per HP; tes lama tetap lulus | M |
 | 5.8 Review | agen tester, review keamanan, review kode, ringkasan Fase 5 | temuan diputuskan lead, CI hijau | M |
 
-Review keamanan juga dijalankan pada 5.1, 5.2, dan 5.3 (token, CSP, data pengguna).
+Review keamanan juga dijalankan pada 5.1, 5.2, dan 5.3 (token, CSP, data pengguna). Pada 5.1, CSP
+diuji dengan bundel asli: apakah zod 4 mencoba `eval`, dan apakah `connect-src` mengizinkan `wss`
+di Safari iOS. `cloudflared` dan HP asli baru dibutuhkan pada 5.7.
 
 ## Aturan klien MQTT (5.3)
 
@@ -88,7 +96,10 @@ Review keamanan juga dijalankan pada 5.1, 5.2, dan 5.3 (token, CSP, data penggun
   Last Will `offline` tanpa retain.
 - Sambung ulang bawaan pustaka dimatikan; dipakai jeda bertambah + acak sendiri. Antrean bawaan
   QoS 0 juga dimatikan, supaya batas 30 jendela benar-benar berlaku.
-- Setelah tersambung: subscribe, kirim `online` + `clock_offset_ms`, baru kirim antrean.
+- **Setiap kali** tersambung: subscribe, kirim status sesuai keadaan, baru kirim antrean. HP
+  bersensor yang halamannya tampil mengirim `online` + `clock_offset_ms`; penonton atau halaman
+  tersembunyi mengirim `latar` (tanpa `clock_offset_ms`). Server menandai setiap klien baru
+  sebagai `online`, jadi ini wajib juga saat sambung ulang.
 - Berhenti permanen pada CONNACK 5, `dikeluarkan`, dan `sesi_berakhir`. CONNACK 2 atau 6 berarti
   ada bug di klien: tampilkan pesan, jangan diulang terus.
 - Semua pesan dari server diperiksa dengan zod (ADR-007).
