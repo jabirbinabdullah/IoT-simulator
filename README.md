@@ -6,8 +6,9 @@ Smartphone mahasiswa menjadi bagian dari sistem IoT sungguhan. Setiap HP berpera
 Satu kelas berisi 40 mahasiswa menjadi jaringan 40 node sensor yang terlihat bekerja secara
 langsung di layar proyektor.
 
-> **Status:** sedang dikembangkan (Fase 2 dari 7). Aplikasi belum bisa dijalankan; yang sudah
-> ada adalah desain lengkap dan pustaka bersama (skema pesan + algoritma edge) beserta tesnya.
+> **Status:** sedang dikembangkan (Fase 4 dari 7 selesai dikerjakan, menunggu penutupan oleh lead).
+> Server kelas dan simulator perangkat virtual sudah berjalan lewat terminal; aplikasi HP dan
+> tampilan proyektor/panel dosen menyusul di Fase 5–6.
 
 ## Skenario: crowd-sensing aktivitas
 
@@ -88,6 +89,8 @@ Syarat: Node.js 24 atau lebih baru.
 npm install          # instal dependensi
 npm test             # jalankan semua tes
 npm run typecheck    # periksa tipe TypeScript
+npm run uji:asap     # uji asap: server sungguhan (proses + HTTP + MQTT; tidak ikut npm test)
+npm run uji:beban    # uji beban 500 lalu 1000 perangkat virtual (±3 menit; tidak ikut npm test)
 ```
 
 Menjalankan server: salin `.env.example` menjadi `.env`, isi `TEACHER_PASSWORD`, lalu:
@@ -111,7 +114,7 @@ dosen dan web app menyusul di Fase 5–6.
 | 1 | Desain detail dan diagram | ✅ selesai |
 | 2 | Kode bersama: skema pesan, topik, algoritma edge | ✅ selesai |
 | 3 | Server (L2 + L3): broker, join/token, ACL, agregasi, SQLite, REST | ✅ selesai |
-| 4 | Simulator perangkat virtual | 🔄 berjalan |
+| 4 | Simulator perangkat virtual | ✅ selesai dikerjakan, menunggu penutupan lead |
 | 5 | Aplikasi HP (PWA): sensor, edge, aktuator | ⏳ |
 | 6 | Dashboard proyektor dan panel dosen | ⏳ |
 | 7 | Uji coba kelas, uji beban, panduan demo | ⏳ |
@@ -121,6 +124,7 @@ dosen dan web app menyusul di Fase 5–6.
 - [Arsitektur](docs/arsitektur.md): lapisan, alur, pipeline edge, topik MQTT, keamanan
 - [Skema pesan](docs/skema-pesan.md): format pesan MQTT dan REST
 - [Skema database](docs/skema-database.md)
+- [Ringkasan Fase 3](docs/ringkasan-fase3.md) dan [Fase 4](docs/ringkasan-fase4.md)
 - [Catatan keputusan arsitektur (ADR)](docs/adr.md)
 - [Wireframe](docs/wireframe.md)
 

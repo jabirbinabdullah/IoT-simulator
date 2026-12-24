@@ -1,6 +1,7 @@
 # Rencana Fase 4: perangkat virtual
 
-**Status: DISETUJUI lead pada 08-12-2026** (keputusan 1–6 di bawah diterima semua).
+**Status: DISETUJUI lead pada 08-12-2026** (keputusan 1–6 di bawah diterima semua). Semua tahap
+selesai (24-12-2026); ringkasan di [ringkasan-fase4.md](ringkasan-fase4.md), menunggu penutupan oleh lead.
 
 ## Tujuan
 
@@ -83,7 +84,7 @@ skema database, dependensi baru.
 | 4.2 | selesai: `apps/server/src/virtual/penggerak.ts`, menyala lewat `main.ts` |
 | 4.3 | selesai: `scripts/virtual.ts`, isi di `apps/server/src/virtual/perintah-skrip.ts`; perintah `sesi "<judul>"` ditambahkan (disetujui 2026-12-08) |
 | 4.4 | selesai: `scripts/uji-beban.ts` (`npm run uji:beban`), target 500 tercapai; angka di bawah |
-| 4.5 | belum |
+| 4.5 | selesai: review tester, keamanan, dan kode; temuan diputuskan lead dan diperbaiki (PR #40–#42); ringkasan di [ringkasan-fase4.md](ringkasan-fase4.md) |
 
 ### Hasil uji beban 4.4 (14-12-2026)
 
