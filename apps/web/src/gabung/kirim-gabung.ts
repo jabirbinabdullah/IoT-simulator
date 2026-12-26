@@ -12,6 +12,8 @@ const TUNGGU_BAWAAN_DTK = 10;
 const TUNGGU_MAKS_DTK = 3600;
 /** Sama dengan batas clock_offset_ms pada skema status. */
 const SELISIH_MAKS_MS = 86_400_000;
+/** Selisih jam sehari atau lebih (nilai dipotong di batas itu): data sensor ditolak server (B10). */
+export const jamMeleset = (selisihMs: number): boolean => Math.abs(selisihMs) >= SELISIH_MAKS_MS;
 
 export type Bidang = "code" | "nickname";
 
