@@ -88,3 +88,17 @@ mengunci dosen.
 
 HP Android 14 bisa gabung dan mengirim data sensor lewat `:8447`, server membaca alamat Tailscale
 HP itu, dan login lewat proxy tidak dianggap lokal.
+
+## Hasil uji (26-12-2026)
+
+| Uji | Hasil |
+|---|---|
+| CI lokal (instal, tipe, 3000 tes, build, pindai rahasia) | hijau |
+| Serve `:8447` dari laptop: `/hp`, sertifikat | 200, sah |
+| 6 login salah dengan `X-Forwarded-For` dan `CF-Connecting-IP` palsu berganti-ganti | percobaan ke-6 `429`: header ditimpa Tailscale, tidak dianggap lokal |
+| HP Android 14 (Chrome): gabung, sensor, pindah aplikasi lalu kembali | 83 jendela diterima, tanpa penolakan |
+| Funnel `:443` | belum diuji (lihat "Wajib dicek sebelum kelas") |
+
+Alamat Tailscale HP tidak diperiksa langsung (server tidak mencatat IP). Pengenalan gerak di HP asli
+belum akurat (jalan dengan tangan mengayun, hitungan lompatan); itu pekerjaan kalibrasi, bukan
+tahap ini.
