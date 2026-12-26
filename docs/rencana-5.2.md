@@ -86,6 +86,8 @@ Tambahan kecil di luar teks rencana:
 - Sesudah bergabung, `#k=` disamakan dengan kode yang dipakai, supaya muat ulang tidak membuat
   perangkat baru bila kode diketik sendiri.
 - Alamat yang berganti saat permintaan berjalan tidak membatalkan permintaan; hasilnya disimpan.
+  Kecuali bila alamat baru itu memulihkan sesi tersimpan: formulir ditutup dan hasil yang datang
+  belakangan dibuang, supaya sesi yang sedang dipakai tidak tertimpa.
 - iPad yang mengaku "Macintosh" dikenali lewat layar sentuh.
 
 Keterbatasan yang diketahui (belum ditangani, menunggu keputusan lead):

@@ -19,11 +19,17 @@ const sisaDtk = ref(0);
 const terkunci = computed(() => mengirim.value || sisaDtk.value > 0);
 let pewaktu: ReturnType<typeof setInterval> | undefined;
 
-// Alamat berganti hanya mengisi ulang kode; formulir tidak dibuat ulang, supaya permintaan
-// yang sedang berjalan tetap ditangani dan tombol tetap terkunci.
+// Saat alamat berganti, formulir tidak dibuat ulang, supaya permintaan yang sedang berjalan
+// tetap ditangani dan tombol tetap terkunci. Galat milik kode lama dibuang, kecuali pesan
+// hitung mundur.
 watch(
   () => props.kodeAwal,
-  (baru) => (kode.value = baru ?? ""),
+  async (baru) => {
+    kode.value = baru ?? "";
+    salah.value = [];
+    if (sisaDtk.value === 0) pesan.value = "";
+    judul.value = await ambilJudulSesi();
+  },
 );
 
 onMounted(async () => {
@@ -59,6 +65,8 @@ async function gabung(): Promise<void> {
   });
   mengirim.value = false;
   if (hasil.ok) return emit("berhasil", hasil, alamatSaatKirim);
+  // Galat untuk kode yang sudah diganti tidak ditampilkan; batas laju tetap berlaku.
+  if (props.kodeAwal !== alamatSaatKirim && !hasil.tungguDtk) return;
   pesan.value = hasil.pesan;
   salah.value = hasil.bidang;
   if (hasil.tungguDtk) hitungMundur(hasil.tungguDtk);
