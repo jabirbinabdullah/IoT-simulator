@@ -52,7 +52,12 @@ export function buatSimpanan(ambilGudang: () => Gudang): Simpanan {
     },
     simpan(sesi) {
       memori = sesi;
-      coba((g) => g.setItem(KUNCI_SIMPANAN, JSON.stringify(sesi)));
+      const tersimpan = coba((g) => {
+        g.setItem(KUNCI_SIMPANAN, JSON.stringify(sesi));
+        return true;
+      });
+      // Menulis ditolak: isi lama dibuang supaya tidak terbaca menggantikan sesi ini.
+      if (!tersimpan) coba((g) => g.removeItem(KUNCI_SIMPANAN));
     },
     hapus,
   };

@@ -3,7 +3,8 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [vue()],
-  // Server pengembangan (hanya localhost) meneruskan API dan MQTT ke server kelas.
+  // Server pengembangan meneruskan API dan MQTT ke server kelas. JANGAN pakai --host: lewat proxy,
+  // orang lain di jaringan akan terlihat sebagai localhost dan lolos batas login dosen.
   server: {
     proxy: {
       "/api": "http://localhost:3000",

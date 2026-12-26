@@ -69,7 +69,17 @@ describe("buatSimpanan", () => {
   });
 });
 
+describe("buatSimpanan: menulis ditolak padahal ada isi lama", () => {
+  it("sesi lama tidak muncul kembali", () => {
+    const gudang = { ...gudangPalsu({ [KUNCI_SIMPANAN]: JSON.stringify(SESI) }), setItem: tolak };
+    const simpanan = buatSimpanan(() => gudang);
+    simpanan.simpan({ ...SESI, nickname: "Baru" });
+    expect(simpanan.baca()?.nickname).toBe("Baru");
+  });
+});
+
 describe("pilihLayar", () => {
+  it("menampilkan layar gabung bila kode di alamat rusak", () => expect(pilihLayar("", SESI)).toBeNull());
   it("memakai simpanan bila kodenya sama", () => expect(pilihLayar("K7P2QX", SESI)).toBe(SESI));
   it("memakai simpanan bila alamat tanpa kode", () => expect(pilihLayar(null, SESI)).toBe(SESI));
   it("menampilkan layar gabung bila kodenya berbeda", () => expect(pilihLayar("ABC234", SESI)).toBeNull());

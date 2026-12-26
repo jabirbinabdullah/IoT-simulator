@@ -17,15 +17,21 @@ function alamatBerubah(): void {
 onMounted(() => window.addEventListener("hashchange", alamatBerubah));
 onUnmounted(() => window.removeEventListener("hashchange", alamatBerubah));
 
-function berhasil({ kode, jawaban, selisihJamMs }: Extract<HasilGabung, { ok: true }>): void {
+function berhasil(
+  { kode, jawaban, selisihJamMs }: Extract<HasilGabung, { ok: true }>,
+  alamatSaatKirim: string | null,
+): void {
   const { server_time: _, ...isi } = jawaban;
   const baru: SesiTersimpan = { ...isi, code: kode, selisih_jam_ms: selisihJamMs };
   simpanan.simpan(baru);
   // Kode di alamat disamakan dengan yang dipakai, supaya muat ulang tidak membuka layar gabung
-  // lagi (dan membuat perangkat baru) bila kodenya diketik sendiri.
-  history.replaceState(null, "", `#k=${kode}`);
-  kodeAlamat.value = kode;
-  sesi.value = baru;
+  // lagi (dan membuat perangkat baru) bila kodenya diketik sendiri. Bila alamat sudah diganti
+  // selagi menunggu, alamat baru itu dibiarkan.
+  if (kodeAlamat.value === alamatSaatKirim) {
+    history.replaceState(null, "", `#k=${kode}`);
+    kodeAlamat.value = kode;
+  }
+  sesi.value = pilihLayar(kodeAlamat.value, baru);
 }
 </script>
 
@@ -36,7 +42,7 @@ function berhasil({ kode, jawaban, selisihJamMs }: Extract<HasilGabung, { ok: tr
       <p role="status">Bergabung sebagai <strong>{{ sesi.nickname }}</strong></p>
       <p>Langkah berikutnya sedang dibangun.</p>
     </template>
-    <LayarGabung v-else :key="kodeAlamat ?? ''" :kode-awal="kodeAlamat" @berhasil="berhasil" />
+    <LayarGabung v-else :kode-awal="kodeAlamat" @berhasil="berhasil" />
   </main>
 </template>
 

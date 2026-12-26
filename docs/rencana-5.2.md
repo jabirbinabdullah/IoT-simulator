@@ -1,6 +1,7 @@
 # Rencana tahap 5.2: layar gabung
 
-**Status: DISETUJUI lead pada 26-12-2026**, termasuk saran untuk keputusan 1–3. Belum ada kode.
+**Status: DISETUJUI lead pada 26-12-2026**, termasuk saran untuk keputusan 1–3. Sudah dikerjakan
+(lihat "Catatan pelaksanaan").
 
 Acuan: [rencana-fase5.md](rencana-fase5.md), [wireframe.md](wireframe.md) A1,
 [skema-pesan.md](skema-pesan.md) §7.
@@ -76,3 +77,20 @@ log, atau `localStorage`); muat ulang tidak membuat perangkat baru; `/hp` tetap 
 
 MQTT (5.3), sensor (5.4), gaya akhir (5.5), tombol keluar. Token yang sudah tidak berlaku baru
 ketahuan saat menyambung MQTT, jadi penghapusannya ada di 5.3.
+
+## Catatan pelaksanaan
+
+Tambahan kecil di luar teks rencana:
+
+- Kode rusak di alamat (mis. `#k=12`) dianggap bukan "alamat tanpa kode", jadi layar gabung tampil.
+- Sesudah bergabung, `#k=` disamakan dengan kode yang dipakai, supaya muat ulang tidak membuat
+  perangkat baru bila kode diketik sendiri.
+- Alamat yang berganti saat permintaan berjalan tidak membatalkan permintaan; hasilnya disimpan.
+- iPad yang mengaku "Macintosh" dikenali lewat layar sentuh.
+
+Keterbatasan yang diketahui (belum ditangani, menunggu keputusan lead):
+
+- Jawaban gabung yang hilang atau lewat 10 detik membuat percobaan berikutnya menjadi `Rina2`,
+  dengan satu perangkat tak terpakai. Perbaikan tuntas mengubah protokol join.
+- Sesudah dosen mengganti kode, peserta lama yang memindai QR baru di tab yang sama bergabung
+  sebagai perangkat baru (akibat keputusan 1).

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { PANJANG_KODE } from "@iot/shared";
 import { ambilJudulSesi, kirimGabung, type Bidang, type HasilGabung } from "./gabung/kirim-gabung.js";
 import { platformDari } from "./gabung/platform.js";
 
 const props = defineProps<{ kodeAwal: string | null }>();
-const emit = defineEmits<{ berhasil: [hasil: Extract<HasilGabung, { ok: true }>] }>();
+const emit = defineEmits<{
+  berhasil: [hasil: Extract<HasilGabung, { ok: true }>, alamatSaatKirim: string | null];
+}>();
 
 const judul = ref<string | null>(null);
 const kode = ref(props.kodeAwal ?? "");
@@ -16,6 +18,13 @@ const mengirim = ref(false);
 const sisaDtk = ref(0);
 const terkunci = computed(() => mengirim.value || sisaDtk.value > 0);
 let pewaktu: ReturnType<typeof setInterval> | undefined;
+
+// Alamat berganti hanya mengisi ulang kode; formulir tidak dibuat ulang, supaya permintaan
+// yang sedang berjalan tetap ditangani dan tombol tetap terkunci.
+watch(
+  () => props.kodeAwal,
+  (baru) => (kode.value = baru ?? ""),
+);
 
 onMounted(async () => {
   judul.value = await ambilJudulSesi();
@@ -42,13 +51,14 @@ async function gabung(): Promise<void> {
   mengirim.value = true;
   pesan.value = "";
   salah.value = [];
+  const alamatSaatKirim = props.kodeAwal;
   const hasil = await kirimGabung({
     code: kode.value,
     nickname: nama.value,
     platform: platformDari(navigator.userAgent, navigator.maxTouchPoints),
   });
   mengirim.value = false;
-  if (hasil.ok) return emit("berhasil", hasil);
+  if (hasil.ok) return emit("berhasil", hasil, alamatSaatKirim);
   pesan.value = hasil.pesan;
   salah.value = hasil.bidang;
   if (hasil.tungguDtk) hitungMundur(hasil.tungguDtk);
