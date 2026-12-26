@@ -1,6 +1,6 @@
 # Rencana 5.4: sensor dan edge
 
-**Status: DISETUJUI lead pada 26-12-2026**, termasuk keempat saran. Belum ada kode; dikerjakan di sesi baru.
+**Status: DISETUJUI lead pada 26-12-2026**, termasuk keempat saran. **Selesai dikerjakan 26-12-2026**, menunggu merge.
 
 Acuan: [rencana-fase5.md](rencana-fase5.md), [arsitektur.md](arsitektur.md) §6–§7,
 [rencana-5.3.md](rencana-5.3.md).
@@ -99,6 +99,31 @@ Server, skema pesan, database, dan `packages/shared` tidak diubah. Tanpa depende
 - Ambang klasifikasi belum dikalibrasi (5.7).
 - Sensor dan Wake Lock hanya jalan lewat HTTPS (tunnel) atau `localhost`, tidak lewat
   `http://<IP laptop>`.
+- Peringatan "Periksa jam HP" memakai selisih jam saat bergabung, jadi tetap tampil sesudah jam
+  dibetulkan.
+- Bila peramban melepas Wake Lock selagi halaman tetap tampil, kuncinya baru diminta lagi saat
+  sensor mulai atau halaman tampil lagi.
+- Soket yang sudah mati sesudah HP tidur tetapi belum terdeteksi bisa menghilangkan telemetri
+  (QoS 0) sampai keepalive menyadarinya.
+- Sambung segera tidak punya jarak minimal: tiap halaman tampil lagi bisa menambah satu percobaan.
+- Angka langkah di layar mulai dari 0 sesudah muat ulang.
+
+## Hasil uji (26-12-2026)
+
+| Uji | Hasil |
+|---|---|
+| `scripts/ci-local.ps1` (instal, tipe, 2975 tes, build, pindai rahasia) | hijau |
+| Build produksi + CSP: ketuk tombol, `DeviceMotionEvent` buatan dari konsol | "Jalan", diterima server, tanpa pelanggaran CSP |
+| Halaman tersembunyi lalu tampil (`document.hidden` ditimpa dari konsol) | `latar`, tanpa telemetri, lalu aktif lagi |
+| Event dihentikan | 3 dtk menunggu, lalu penonton |
+| Muat ulang, sensor diketuk lagi | `seq` dari 0 diterima, tanpa penolakan |
+| Server pengembangan `hp.html?tiruan=lari` | "lari" tampil di data server |
+| Ukuran `/hp` | ±159 KB gzip; kata "tiruan" tidak ada di `dist` |
+
+Agen tester menemukan satu bug (kunci layar tidak diminta lagi sesudah sembunyi lalu tampil cepat):
+sudah diperbaiki dengan tes. Review keamanan: tidak ada temuan Kritis, Tinggi, atau Sedang; dua
+catatan Rendah (jarak sambung segera di atas; `ci-local.ps1` belum memeriksa sendiri bahwa sumber
+tiruan tidak masuk `dist`).
 
 ## Keputusan lead (semua saran disetujui)
 

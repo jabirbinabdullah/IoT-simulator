@@ -310,3 +310,40 @@ describe("pengendali: layar menyala", () => {
     expect(t.layar.minta).not.toHaveBeenCalled();
   });
 });
+
+describe("pengendali: urutan kejadian di sekitar batas 3 detik", () => {
+  it("tampil lagi memberi 3 detik penuh, sisa pewaktu lama tidak dipakai", async () => {
+    const t = siapkan();
+    await t.nyalakan();
+    await vi.advanceTimersByTimeAsync(2000);
+    t.tampil(false);
+    t.tampil(true);
+    await vi.advanceTimersByTimeAsync(BATAS_TANPA_SAMPEL_MS - 1);
+    expect(t.keadaan.at(-1)).toBe("menunggu");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.keadaan.at(-1)).toBe("penonton");
+  });
+
+  it("Coba lagi lalu halaman tersembunyi sebelum izin dijawab: latar, baru mendengar saat tampil", async () => {
+    const t = siapkan();
+    await t.nyalakan("ditolak");
+    const janji = t.nyalakan();
+    t.tampil(false);
+    await janji;
+    expect(t.keadaan).toEqual(["penonton", "latar"]);
+    expect(t.mendengar()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    t.tampil(true);
+    expect(t.mendengar()).toBe(true);
+  });
+
+  it("layar tidak dilepas saat sensor yang sempat jalan diberi kesempatan kedua", async () => {
+    const layar = { minta: vi.fn(), lepas: vi.fn() };
+    const t = siapkan({ layar });
+    await t.nyalakan();
+    t.satu();
+    await habis();
+    expect(layar.lepas).not.toHaveBeenCalled();
+    expect(t.keadaan.at(-1)).toBe("menunggu");
+  });
+});

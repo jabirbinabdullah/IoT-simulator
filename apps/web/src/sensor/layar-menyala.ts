@@ -21,28 +21,40 @@ export function buatLayarMenyala(api: ApiWakeLock | undefined, kabar: (menyala: 
   let kunci: Kunci | null = null;
   let diinginkan = false;
   let meminta = false;
+  /** `minta()` datang selagi permintaan lama belum dijawab */
+  let ulang = false;
   const buang = (k: Kunci) => void k.release().catch(() => {});
 
-  const ambil = async (wakeLock: ApiWakeLock) => {
+  const ambil = async (wakeLock: ApiWakeLock): Promise<void> => {
     meminta = true;
+    ulang = false;
+    let k: Kunci | null = null;
     try {
-      const k = await wakeLock.request("screen");
-      // Sensor sudah berhenti selagi ditunggu.
-      if (!diinginkan) return buang(k);
-      kunci = k;
-      kabar(true);
+      k = await wakeLock.request("screen");
     } catch {
-      if (diinginkan) kabar(false);
-    } finally {
-      meminta = false;
+      // ditangani di bawah
     }
+    meminta = false;
+    // Sensor sudah berhenti selagi ditunggu.
+    if (!diinginkan) {
+      if (k) buang(k);
+      return;
+    }
+    if (k && !k.released) {
+      kunci = k;
+      return kabar(true);
+    }
+    // Jawaban ini milik permintaan lama (mis. halaman sempat tersembunyi): coba sekali lagi.
+    if (ulang) return ambil(wakeLock);
+    kabar(false);
   };
 
   return {
     minta() {
       diinginkan = true;
       if (!api) return kabar(false);
-      if (!meminta && (!kunci || kunci.released)) void ambil(api);
+      if (meminta) ulang = true;
+      else if (!kunci || kunci.released) void ambil(api);
     },
     lepas() {
       diinginkan = false;

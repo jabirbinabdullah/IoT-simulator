@@ -85,3 +85,26 @@ describe("layar menyala (Wake Lock)", () => {
     expect(kabar).toEqual([false]);
   });
 });
+
+// Halaman sempat tersembunyi lalu tampil lagi sebelum peramban menjawab permintaan pertama.
+describe("layar menyala: jawaban terlambat sesudah halaman tampil lagi", () => {
+  it("permintaan lama ditolak (halaman sempat tersembunyi): diminta lagi", async () => {
+    const t = siapkan();
+    t.layar.minta();
+    t.layar.lepas();
+    t.layar.minta();
+    t.janji[0]!.gagal();
+    await t.sebentar();
+    expect(t.api.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("kunci datang sudah dilepas peramban: diminta lagi", async () => {
+    const t = siapkan();
+    t.api.request.mockImplementationOnce(async () => ({ released: true, release: vi.fn(async () => {}) }));
+    t.layar.minta();
+    t.layar.lepas();
+    t.layar.minta();
+    await t.sebentar();
+    expect(t.api.request).toHaveBeenCalledTimes(2);
+  });
+});
