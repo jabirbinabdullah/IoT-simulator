@@ -9,8 +9,8 @@ export class Antrean<T> {
     if (this.isi.length > MAKS_ANTREAN) this.isi.shift();
   }
 
-  /** Semua isi dari yang tertua; antrean menjadi kosong. */
-  kuras(): T[] {
-    return this.isi.splice(0);
+  /** Keluarkan yang tertua; undefined bila kosong. */
+  ambil(): T | undefined {
+    return this.isi.shift();
   }
 }

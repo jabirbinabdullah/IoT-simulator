@@ -48,8 +48,9 @@ boleh memakai DOM; alamat, jam, angka acak, dan pewaktu disuntikkan.
   `resubscribe: false`, `timerVariant: "native"`, keepalive 30 detik, Last Will `offline`.
 - Jeda sambung ulang: batas atas 1, 2, 4, 8, 16, lalu 30 detik, dipilih acak dari 0 sampai batas
   itu (sekelas bisa menyambung bersamaan). Kembali ke 1 detik hanya sesudah tersambung 30 detik.
-- Antrean hanya di memori. Penuh → yang tertua dibuang. 30 jendela + status masih muat di batas
-  server (40 pesan), jadi dikirim sekaligus.
+- Antrean hanya di memori. Penuh → yang tertua dibuang. Dikirim satu jendela tiap 50 ms (bukan
+  sekaligus seperti draf awal): di peramban, mqtt.js menggabungkan publish serentak menjadi satu
+  pesan WebSocket yang melewati batas 4 KB server, dan seluruh antrean hilang.
 - Klien mengikuti sesi yang tampil. Saat `#k=` berganti, klien lama dihentikan. Pesan terlambat
   dari klien lama tidak boleh menghapus simpanan perangkat lain (dicocokkan `device_id`).
 - 5.3 belum punya sensor, jadi HP selalu mengirim `latar`. **Sampai 5.4 selesai, semua HP tampil
@@ -88,6 +89,9 @@ boleh memakai DOM; alamat, jam, angka acak, dan pewaktu disuntikkan.
 
 - Telemetri QoS 0: jendela yang dikirim sebelum putusnya koneksi terdeteksi bisa hilang.
 - Jendela antrean membawa `ts` lama, jadi angka latensi naik sesaat sesudah sambung ulang.
+- Nama yang diganti dosen saat HP terputus tidak sampai ke HP (perintah tidak disimpan server);
+  proyektor dan database tetap benar.
+- HP yang jamnya meleset lebih dari 1 hari tampil "Terhubung", tetapi datanya ditolak server.
 
 ## Keputusan yang diminta
 

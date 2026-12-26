@@ -21,6 +21,11 @@ import { uraiPesan, type PesanMasuk } from "./pesan-masuk.js";
 
 const KEEPALIVE_S = 30;
 const BATAS_SAMBUNG_MS = 10_000;
+/**
+ * Jarak antar jendela saat mengirim antrean. Di peramban, mqtt.js menggabungkan publish dalam satu
+ * putaran menjadi satu pesan WebSocket; lebih dari 4 KB membuat server memutus koneksi.
+ */
+export const JEDA_KURAS_MS = 50;
 
 export type KeadaanKoneksi = "menyambung" | "terhubung" | "terputus";
 export type AlasanSelesai = "dikeluarkan" | "sesi_berakhir" | "tidak_berlaku" | "rusak";
@@ -60,7 +65,8 @@ export function buatKlien(opsi: OpsiKlien): Klien {
   let klien: MqttClient | null = null;
   let keadaanHp: KeadaanHp = "latar";
   let terhubungSejak: number | null = null;
-  /** status sudah diakui server dan antrean sudah dikirim; baru sesudah ini kirim langsung */
+  let pewaktuKuras: ReturnType<typeof setTimeout> | undefined;
+  /** status sudah diakui server dan antrean sudah habis; baru sesudah ini kirim langsung */
   let lancar = false;
   let percobaan = 0;
   let pewaktu: ReturnType<typeof setTimeout> | undefined;
@@ -69,6 +75,7 @@ export function buatKlien(opsi: OpsiKlien): Klien {
   const hentikan = () => {
     berhenti = true;
     clearTimeout(pewaktu);
+    clearTimeout(pewaktuKuras);
     klien?.end(true);
   };
   const selesai = (alasan: AlasanSelesai) => {
@@ -88,9 +95,25 @@ export function buatKlien(opsi: OpsiKlien): Klien {
     klien?.publish(topikTelemetri, JSON.stringify(t), { qos: ATURAN_TOPIK.telemetri.qos });
   };
 
+  // Jendela baru dikeluarkan saat gilirannya, jadi sisanya aman bila koneksi putus lagi.
+  const kuras = () => {
+    const t = antrean.ambil();
+    if (!t) return void (lancar = true);
+    terbitkanTelemetri(t);
+    pewaktuKuras = setTimeout(kuras, JEDA_KURAS_MS);
+  };
+
+  const cobaLagi = () => {
+    opsi.pada.keadaan("terputus");
+    clearTimeout(pewaktu);
+    pewaktu = setTimeout(sambung, jedaSambungUlang(percobaan++, opsi.acak));
+  };
+
   const sambung = () => {
     opsi.pada.keadaan("menyambung");
-    const c = sambungMqtt(opsi.url, {
+    const pilihan: IClientOptions = {
+      // Log bawaan mqtt.js mencetak paket CONNECT beserta token bila localStorage.debug dinyalakan.
+      log: () => {},
       protocolVersion: 4,
       clean: true,
       clientId: opsi.deviceId,
@@ -109,7 +132,13 @@ export function buatKlien(opsi: OpsiKlien): Klien {
         qos: ATURAN_TOPIK.status.qos,
         retain: false,
       },
-    });
+    };
+    let c: MqttClient;
+    try {
+      c = sambungMqtt(opsi.url, pilihan);
+    } catch {
+      return cobaLagi();
+    }
     klien = c;
     const usang = () => berhenti || c !== klien;
 
@@ -120,11 +149,10 @@ export function buatKlien(opsi: OpsiKlien): Klien {
       c.subscribe(topikSesi(opsi.sesiId, "siaran"), { qos: ATURAN_TOPIK.siaran.qos });
       c.subscribe(topikSesi(opsi.sesiId, "statistik"), { qos: ATURAN_TOPIK.statistik.qos });
       // Antrean baru dikirim sesudah PUBACK status: mqtt.js bisa menahan pesan QoS 1 sesaat,
-      // sehingga telemetri QoS 0 mendahului status. 30 jendela + status muat di batas server.
+      // sehingga telemetri QoS 0 mendahului status.
       kirimStatus((galat) => {
         if (galat || usang() || terhubungSejak === null) return;
-        lancar = true;
-        for (const t of antrean.kuras()) terbitkanTelemetri(t);
+        kuras();
       });
       opsi.pada.keadaan("terhubung");
     });
@@ -148,9 +176,8 @@ export function buatKlien(opsi: OpsiKlien): Klien {
       terhubungSejak = null;
       lancar = false;
       klien = null;
-      opsi.pada.keadaan("terputus");
-      clearTimeout(pewaktu);
-      pewaktu = setTimeout(sambung, jedaSambungUlang(percobaan++, opsi.acak));
+      clearTimeout(pewaktuKuras);
+      cobaLagi();
     });
   };
 

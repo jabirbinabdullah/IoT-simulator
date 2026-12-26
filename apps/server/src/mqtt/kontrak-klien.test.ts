@@ -135,6 +135,8 @@ describe("klien MQTT ↔ broker asli", () => {
       timerVariant: "native",
       will: { topic: topikPerangkat(SESI, HP, "status"), qos: 1, retain: false },
     });
+    // Log bawaan mqtt.js mencetak paket CONNECT beserta token bila localStorage.debug dinyalakan.
+    expect(t.opsiConnect[0]?.log).toBeTypeOf("function");
     expect(t.masuk[0]?.isi).toMatchObject({ v: 1, state: "latar" });
     await vi.waitFor(() => expect(t.status()).toBe("latar"), OPSI_WAIT);
     expect(t.keadaan).toEqual(["menyambung", "terhubung"]);

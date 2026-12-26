@@ -1,13 +1,13 @@
 /** Hal yang sulit dipicu di broker asli, dengan klien mqtt tiruan dan pewaktu palsu. */
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buatKlien, type OpsiKlien } from "./klien-mqtt.js";
+import { buatKlien, JEDA_KURAS_MS, type OpsiKlien } from "./klien-mqtt.js";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 function siapkan() {
-  const dibuat: (EventEmitter & { end: ReturnType<typeof vi.fn> })[] = [];
+  const dibuat: (EventEmitter & { end: ReturnType<typeof vi.fn>; publish: ReturnType<typeof vi.fn> })[] = [];
   const selesai: string[] = [];
   const klien = buatKlien({
     url: "ws://x/mqtt",
@@ -17,7 +17,12 @@ function siapkan() {
     selisihJamMs: 0,
     acak: () => 0.999999,
     sambung: (() => {
-      const c = Object.assign(new EventEmitter(), { end: vi.fn(), subscribe: vi.fn(), publish: vi.fn() });
+      const c = Object.assign(new EventEmitter(), {
+        end: vi.fn(),
+        subscribe: vi.fn(),
+        // PUBACK status langsung datang
+        publish: vi.fn((_topik: string, _isi: string, _opsi: unknown, sesudah?: () => void) => sesudah?.()),
+      });
       dibuat.push(c);
       return c;
     }) as unknown as OpsiKlien["sambung"],
@@ -74,5 +79,58 @@ describe("klien MQTT: jeda dan berhenti", () => {
     expect(t.selesai).toEqual([]);
     expect(t.dibuat).toHaveLength(1);
     expect(t.dibuat[0]!.end).toHaveBeenCalledWith(true);
+  });
+});
+
+describe("klien MQTT: antrean dikirim bertahap", () => {
+  const jendela = (seq: number) => ({ seq }) as unknown as Parameters<ReturnType<typeof buatKlien>["kirimTelemetri"]>[0];
+  const terkirim = (c: { publish: ReturnType<typeof vi.fn> }) =>
+    c.publish.mock.calls.filter(([topik]) => String(topik).endsWith("/telemetri")).map(([, isi]) => JSON.parse(String(isi)).seq);
+
+  it("satu jendela per giliran; yang baru masuk ke belakang antrean", async () => {
+    const t = siapkan();
+    for (const seq of [0, 1, 2]) t.klien.kirimTelemetri(jendela(seq));
+    t.dibuat[0]!.emit("connect");
+    expect(terkirim(t.dibuat[0]!)).toEqual([0]);
+    t.klien.kirimTelemetri(jendela(3));
+    await vi.advanceTimersByTimeAsync(JEDA_KURAS_MS);
+    expect(terkirim(t.dibuat[0]!)).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(JEDA_KURAS_MS * 5);
+    expect(terkirim(t.dibuat[0]!)).toEqual([0, 1, 2, 3]);
+    t.klien.kirimTelemetri(jendela(4));
+    expect(terkirim(t.dibuat[0]!)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("putus di tengah: sisa antrean tidak hilang", async () => {
+    const t = siapkan();
+    for (const seq of [0, 1, 2]) t.klien.kirimTelemetri(jendela(seq));
+    t.dibuat[0]!.emit("connect");
+    t.putus();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(terkirim(t.dibuat[0]!)).toEqual([0]);
+    t.dibuat[1]!.emit("connect");
+    await vi.advanceTimersByTimeAsync(JEDA_KURAS_MS * 3);
+    expect(terkirim(t.dibuat[1]!)).toEqual([1, 2]);
+  });
+
+  it("mqtt.connect yang melempar galat tetap dicoba lagi", async () => {
+    let n = 0;
+    const keadaan: string[] = [];
+    buatKlien({
+      url: "ws://x/mqtt",
+      sesiId: "s4n8w2p6",
+      deviceId: "a8k2m9x0q1",
+      token: "a".repeat(64),
+      selisihJamMs: 0,
+      acak: () => 0.999999,
+      sambung: () => {
+        n++;
+        throw new Error("SecurityError");
+      },
+      pada: { keadaan: (k) => keadaan.push(k), selesai: () => {}, pesan: () => {} },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(n).toBe(2);
+    expect(keadaan).toContain("terputus");
   });
 });
