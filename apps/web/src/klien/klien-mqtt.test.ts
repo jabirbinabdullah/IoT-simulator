@@ -134,3 +134,32 @@ describe("klien MQTT: antrean dikirim bertahap", () => {
     expect(keadaan).toContain("terputus");
   });
 });
+
+describe("klien MQTT: sambung segera (halaman tampil lagi)", () => {
+  it("sedang menunggu jeda: langsung mencoba, dan pewaktu lama tidak membuat klien kedua", async () => {
+    const t = siapkan();
+    t.putus();
+    t.klien.sambungSegera();
+    expect(t.dibuat).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.dibuat).toHaveLength(2);
+  });
+
+  it.each([
+    ["sedang menyambung", () => {}],
+    ["sudah terhubung", (t: ReturnType<typeof siapkan>) => t.dibuat[0]!.emit("connect")],
+    ["sudah dihentikan", (t: ReturnType<typeof siapkan>) => t.klien.hentikan()],
+    [
+      "dihentikan selagi menunggu jeda",
+      (t: ReturnType<typeof siapkan>) => {
+        t.putus();
+        t.klien.hentikan();
+      },
+    ],
+  ])("%s: tidak berbuat apa-apa", (_nama, lakukan) => {
+    const t = siapkan();
+    lakukan(t);
+    t.klien.sambungSegera();
+    expect(t.dibuat).toHaveLength(1);
+  });
+});

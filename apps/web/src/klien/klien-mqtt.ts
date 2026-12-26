@@ -52,6 +52,8 @@ export interface OpsiKlien {
 export interface Klien {
   kirimTelemetri(t: Telemetri): void;
   aturKeadaan(k: KeadaanHp): void;
+  /** bila sedang menunggu jeda sambung ulang, coba sekarang juga */
+  sambungSegera(): void;
   hentikan(): void;
 }
 
@@ -69,6 +71,7 @@ export function buatKlien(opsi: OpsiKlien): Klien {
   /** status sudah diakui server dan antrean sudah habis; baru sesudah ini kirim langsung */
   let lancar = false;
   let percobaan = 0;
+  /** terisi hanya selagi menunggu jeda sambung ulang */
   let pewaktu: ReturnType<typeof setTimeout> | undefined;
   let berhenti = false;
 
@@ -110,6 +113,7 @@ export function buatKlien(opsi: OpsiKlien): Klien {
   };
 
   const sambung = () => {
+    pewaktu = undefined;
     opsi.pada.keadaan("menyambung");
     const pilihan: IClientOptions = {
       // Mematikan log klien mqtt.js (mencetak paket CONNECT). Belum menutup semuanya: mqtt-packet
@@ -193,6 +197,11 @@ export function buatKlien(opsi: OpsiKlien): Klien {
     aturKeadaan(k) {
       keadaanHp = k;
       if (!berhenti && terhubungSejak !== null) kirimStatus();
+    },
+    sambungSegera() {
+      if (berhenti || pewaktu === undefined) return;
+      clearTimeout(pewaktu);
+      sambung();
     },
     hentikan,
   };
