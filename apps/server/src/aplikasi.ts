@@ -146,6 +146,7 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
     repo: opsi.repo,
     jam,
     tokenMonitor,
+    proxy: opsi.konfigurasi.proxy,
     simpanVirtual: opsi.konfigurasi.simpanVirtual,
     ...(opsi.jedaPutusMs !== undefined ? { jedaPutusMs: opsi.jedaPutusMs } : {}),
     ...(opsi.batasWaktuConnectMs !== undefined ? { batasWaktuConnectMs: opsi.batasWaktuConnectMs } : {}),
@@ -168,13 +169,14 @@ export function bangunAplikasi(opsi: OpsiAplikasi): FastifyInstance {
 
   // Satu StatusJoin dipakai bersama: dosen mengunci, rute join menolak (tugas 3.4).
   const statusJoin = opsi.statusJoin ?? new StatusJoin();
-  ruteJoin(app, { repo: opsi.repo, jam, statusJoin });
+  ruteJoin(app, { repo: opsi.repo, jam, statusJoin, proxy: opsi.konfigurasi.proxy });
 
   ruteDosen(app, {
     repo: opsi.repo,
     kataSandi: opsi.konfigurasi.kataSandiDosen,
     urlPublik: opsi.konfigurasi.urlPublik,
     port: opsi.konfigurasi.port,
+    proxy: opsi.konfigurasi.proxy,
     jam,
     statusJoin,
     mqtt,

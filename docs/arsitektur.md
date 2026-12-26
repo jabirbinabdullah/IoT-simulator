@@ -879,7 +879,8 @@ flowchart LR
   dashboard proyektor**, sehingga keamanan pun terlihat sebagai bagian dari sistem IoT.
 - Di balik Cloudflare Tunnel semua koneksi tampak berasal dari `127.0.0.1`. Rate limit per IP
   memakai header `CF-Connecting-IP`, dan header itu hanya dipercaya bila koneksi memang datang
-  dari tunnel lokal.
+  dari tunnel lokal. Di balik Tailscale (`PROXY_MODE=tailscale`) yang dipakai `X-Forwarded-For`
+  (tahap 5.4b, [rencana-5.4b.md](rencana-5.4b.md)).
 - Detail model ancaman: [.claude/agents/security-reviewer.md](../.claude/agents/security-reviewer.md).
 
 ### Daftar periksa keamanan Fase 3 (server)
@@ -1009,7 +1010,8 @@ Catatan pemakaian panel dosen (untuk README Fase 7, review 3.3 Q4):
 - Login dari laptop (localhost) bebas batas laju. Bila login lewat tablet/HP (tunnel) dijawab
   `429`, tunggu sebentar atau login dari laptop.
 - Jangan menjalankan proxy, port forwarding, atau ngrok ke laptop selama kelas: server
-  menganggap permintaan dari soket lokal tanpa header Cloudflare sebagai dosen di laptop sendiri.
+  menganggap permintaan dari soket lokal tanpa penanda proxy (`CF-Connecting-IP`,
+  `X-Forwarded-For`, `Tailscale-Funnel-Request`) sebagai dosen di mesin server sendiri.
 - URL quick tunnel berubah setiap kali tunnel dijalankan ulang; perbarui `PUBLIC_URL` di `.env`
   dan jalankan ulang server. Jangan pernah mengizinkan semua `*.trycloudflare.com` sebagai Origin.
 

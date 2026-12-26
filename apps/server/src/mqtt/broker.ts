@@ -39,7 +39,7 @@ import {
 import type { Repositori } from "../db/repositori.js";
 import { LayananIngest, type IdentitasPerangkat } from "../ingest/layanan-ingest.js";
 import { buatIdPendek } from "../keamanan/acak.js";
-import { ipKlien, kunciLajuIp } from "../keamanan/ip-klien.js";
+import { ipKlien, kunciLajuIp, type JenisProxy } from "../keamanan/ip-klien.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
 import { PeredamPeristiwa } from "../keamanan/peredam-peristiwa.js";
 import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
@@ -71,6 +71,7 @@ export interface OpsiMqtt {
   repo: Repositori;
   jam: () => number;
   tokenMonitor: DaftarTokenMonitor;
+  proxy: JenisProxy;
   /** bawaan JEDA_PUTUS_MS; tes memakai nilai kecil */
   jedaPutusMs?: number;
   /** bawaan BATAS_WAKTU_CONNECT_MS; tes memakai nilai kecil */
@@ -1012,7 +1013,7 @@ export class LayananMqtt {
     };
     // Path harus persis /mqtt (tanpa query); upgrade lain tidak dilayani.
     if (req.url !== PATH_MQTT) return tolak(404, "Not Found");
-    const ip = kunciLajuIp(ipKlien(req.socket.remoteAddress, req.headers));
+    const ip = kunciLajuIp(ipKlien(req.socket.remoteAddress, req.headers, this.opsi.proxy));
     if (!this.emberIp.ambil(ip).boleh) return tolak(429, "Too Many Requests");
     if (this.soket.size >= this.maksKoneksi) return tolak(503, "Service Unavailable");
 

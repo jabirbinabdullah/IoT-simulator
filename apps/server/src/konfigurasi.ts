@@ -6,6 +6,7 @@
  * tidak pernah NILAI-nya, supaya kata sandi tidak tercetak di terminal (B2).
  */
 import { z } from "zod";
+import { JENIS_PROXY, type JenisProxy } from "./keamanan/ip-klien.js";
 
 /** Isi contoh di .env.example; server menolak menyala bila belum diganti. */
 export const KATA_SANDI_CONTOH = "ganti-dengan-kata-sandi-kuat";
@@ -39,6 +40,8 @@ const skemaKonfigurasi = z.object({
   SIMPAN_VIRTUAL: opsional(z.enum(["0", "1"], { message: "isi 0 atau 1" }).default("0")),
   /** Lokasi file database, relatif terhadap folder akar proyek. */
   DB_PATH: opsional(z.string().min(1).default("data/kelas.sqlite")),
+  /** Proxy di depan server: menentukan header mana yang berisi IP asli HP. */
+  PROXY_MODE: opsional(z.enum(JENIS_PROXY, { message: "isi cloudflare atau tailscale" }).default("cloudflare")),
 });
 
 export interface Konfigurasi {
@@ -49,6 +52,7 @@ export interface Konfigurasi {
   urlPublik: string | null;
   simpanVirtual: boolean;
   lokasiDb: string;
+  proxy: JenisProxy;
 }
 
 /** Galat konfigurasi: hanya berisi nama variabel dan alasannya. */
@@ -74,6 +78,7 @@ export function bacaKonfigurasi(env: Record<string, string | undefined>): Konfig
     hariRetensi: k.RETENTION_DAYS,
     urlPublik: k.PUBLIC_URL ?? null,
     simpanVirtual: k.SIMPAN_VIRTUAL === "1",
+    proxy: k.PROXY_MODE,
     lokasiDb: k.DB_PATH,
   };
 }
