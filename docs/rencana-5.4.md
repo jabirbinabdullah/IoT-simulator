@@ -118,7 +118,12 @@ Server, skema pesan, database, dan `packages/shared` tidak diubah. Tanpa depende
 | Event dihentikan | 3 dtk menunggu, lalu penonton |
 | Muat ulang, sensor diketuk lagi | `seq` dari 0 diterima, tanpa penolakan |
 | Server pengembangan `hp.html?tiruan=lari` | "lari" tampil di data server |
+| Wake Lock asli Chrome: diketuk, lalu sembunyi-tampil cepat | kunci lama dilepas, kunci baru dipegang, tanpa saran |
+| Selisih jam di simpanan dibuat 1 hari, lalu muat ulang | "Periksa jam HP" tampil |
+| Sesi diakhiri dosen selagi sensor aktif | ke layar gabung, kunci layar dilepas, tanpa baris baru |
 | Ukuran `/hp` | ±159 KB gzip; kata "tiruan" tidak ada di `dist` |
+
+Uji browser diulang pada build sesudah perbaikan kunci layar.
 
 Agen tester menemukan satu bug (kunci layar tidak diminta lagi sesudah sembunyi lalu tampil cepat):
 sudah diperbaiki dengan tes. Review keamanan: tidak ada temuan Kritis, Tinggi, atau Sedang; dua
