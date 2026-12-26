@@ -97,7 +97,8 @@ npm run uji:beban    # uji beban 500 lalu 1000 perangkat virtual (±3 menit; tid
 Menjalankan server: salin `.env.example` menjadi `.env`, isi `TEACHER_PASSWORD`, lalu:
 
 ```bash
-npm run start -w @iot/server             # server di http://127.0.0.1:3000
+npm run build                            # bangun aplikasi HP (ulangi bila kodenya berubah)
+npm run start -w @iot/server             # server di http://127.0.0.1:3000, halaman HP di /hp
 npm run virtual -- sesi "Pertemuan 5"    # buat sesi kelas, cetak kode gabung (server harus menyala)
 npm run virtual -- tambah 500            # perangkat virtual di sesi aktif
 npm run virtual -- status                # jumlah perangkat

@@ -102,6 +102,7 @@ di Safari iOS. `cloudflared` dan HP asli baru dibutuhkan pada 5.7.
 - Berhenti permanen pada CONNACK 5, `dikeluarkan`, dan `sesi_berakhir`. CONNACK 2 atau 6 berarti
   ada bug di klien: tampilkan pesan, jangan diulang terus.
 - Semua pesan dari server diperiksa dengan zod (ADR-007).
+- `timerVariant: "native"` wajib: bawaan mqtt.js membuat *worker* `blob:` yang diblokir CSP (temuan 5.1).
 
 ## Hal yang tidak pas di dokumen lama, dan usulannya
 
@@ -156,3 +157,4 @@ Usulan: paket lama tetap TypeScript 7; `apps/web` memakai TypeScript 6 khusus un
 | Tahap | Status |
 |---|---|
 | 5.0 | selesai: `apps/web` (Vite + Vue). `vue-tsc` memakai TypeScript 6 lewat `apps/web/cek-tipe.cjs`; sesudah `npm ci` lulus pada kode benar, gagal TS2322 (script) dan TS2339 (template) pada galat yang disengaja. Ukuran `/hp` dengan mqtt, zod, dan pipeline edge: 153,55 KB gzip (percobaan sekali pakai; target < 200 KB). Catatan untuk 5.1: bundel itu memuat `Function("")`, periksa terhadap CSP. |
+| 5.1 | selesai: `apps/server/src/rute/web.ts` menyajikan `/hp`, `/assets/*`, manifest, dan ikon, satu rute per berkas (tanpa `@fastify/static`, jadi paket itu tidak dipasang). CSP diuji di Chrome dengan bundel berisi zod dan mqtt: join, sambung, dan subscribe berhasil tanpa pelanggaran, dengan zod `jitless` dan `timerVariant: "native"`. `wss` di Safari iOS belum diuji (5.7). |
