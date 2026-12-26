@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<!-- Halaman ini tidak boleh mengirim apa pun: semua koneksi keluar diblokir peramban. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Rekam sensor (kalibrasi)</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 0 auto; padding: 1rem; max-width: 24rem; }
+select, input, button { font: inherit; min-height: 2.75rem; width: 100%; margin: 0.25rem 0; }
+#status { font-size: 1.5rem; }
+</style>
+</head>
+<body>
+<h1>Rekam sensor</h1>
+<p>Hanya untuk kalibrasi oleh dosen. Data tersimpan di HP ini saja sampai diunduh.</p>
+<label for="gerak">Gerakan</label>
+<select id="gerak"></select>
+<button id="mulai">Rekam 20 detik (mulai 5 detik lagi)</button>
+<p id="status" role="status">Siap.</p>
+<div id="tanya" hidden>
+  <label for="hitung">Berapa langkah / lompatan sebenarnya? (kosongkan bila tidak tahu)</label>
+  <input id="hitung" type="number" inputmode="numeric" min="0">
+  <button id="simpan">Simpan rekaman</button>
+  <button id="buang">Buang, ulangi</button>
+</div>
+<ol id="daftar"></ol>
+<button id="unduh">Unduh semua rekaman</button>
+<button id="hapus">Hapus semua rekaman</button>
+<script>
+"use strict";
+const LAMA_MS = 20000;
+const GERAK = [
+  ["diam", "Diam di meja"],
+  ["jalan_ayun", "Jalan, HP digenggam, tangan mengayun"],
+  ["jalan_saku", "Jalan, HP di saku"],
+  ["jalan_lihat", "Jalan sambil melihat layar"],
+  ["lari_tempat", "Lari kecil di tempat"],
+  ["lompat_genggam", "Lompat, HP digenggam"],
+  ["lompat_saku", "Lompat, HP di saku"],
+  ["kocok", "HP dikocok"],
+];
+const KUNCI = "rekam-sensor";
+const $ = (id) => document.getElementById(id);
+const tulis = (t) => ($("status").textContent = t);
+const tidur = (ms) => new Promise((s) => setTimeout(s, ms));
+
+let rekaman = [];
+try { rekaman = JSON.parse(localStorage.getItem(KUNCI)) || []; } catch {}
+let baru = null;
+
+for (const [nilai, teks] of GERAK) $("gerak").add(new Option(teks, nilai));
+
+function tampilkan() {
+  $("daftar").replaceChildren(...rekaman.map((r) => {
+    const li = document.createElement("li");
+    const hz = Math.round(r.sampel.length / (LAMA_MS / 1000));
+    li.textContent = `${r.gerak}: ${r.sampel.length} sampel (±${hz} Hz), hitungan ${r.hitungan ?? "-"}`;
+    return li;
+  }));
+}
+
+function simpanLokal() {
+  try { localStorage.setItem(KUNCI, JSON.stringify(rekaman)); }
+  catch { tulis("Penyimpanan penuh. Unduh sekarang."); }
+}
+
+$("mulai").onclick = async () => {
+  // Izin diminta langsung di ketukan (aturan iOS).
+  const api = window.DeviceMotionEvent;
+  if (api && api.requestPermission && (await api.requestPermission()) !== "granted") return tulis("Izin ditolak.");
+  $("mulai").disabled = true;
+  $("tanya").hidden = true;
+  let kunci = null;
+  try { kunci = await navigator.wakeLock.request("screen"); } catch {}
+  for (let i = 5; i > 0; i--) { tulis(`Bersiap: ${i}`); await tidur(1000); }
+
+  const sampel = [];
+  let awal = null;
+  const dengar = (e) => {
+    const a = e.accelerationIncludingGravity;
+    if (!a || ![a.x, a.y, a.z].every(Number.isFinite)) return;
+    awal ??= e.timeStamp;
+    sampel.push([e.timeStamp - awal, a.x, a.y, a.z].map((v) => Math.round(v * 1000) / 1000));
+  };
+  addEventListener("devicemotion", dengar);
+  navigator.vibrate?.(300);
+  for (let i = LAMA_MS / 1000; i > 0; i--) { tulis(`MEREKAM: ${i}`); await tidur(1000); }
+  removeEventListener("devicemotion", dengar);
+  navigator.vibrate?.([200, 100, 200]);
+  kunci?.release().catch(() => {});
+  $("mulai").disabled = false;
+  if (sampel.length === 0) return tulis("Tidak ada data sensor.");
+  baru = { gerak: $("gerak").value, sampel };
+  $("hitung").value = "";
+  $("tanya").hidden = false;
+  tulis("Selesai. Isi hitungan lalu simpan.");
+};
+
+$("simpan").onclick = () => {
+  const h = $("hitung").value;
+  rekaman.push({ ...baru, hitungan: h === "" ? null : Number(h) });
+  baru = null;
+  $("tanya").hidden = true;
+  simpanLokal();
+  tampilkan();
+  tulis(`Tersimpan (${rekaman.length}).`);
+};
+$("buang").onclick = () => { baru = null; $("tanya").hidden = true; tulis("Dibuang."); };
+
+$("unduh").onclick = () => {
+  if (rekaman.length === 0) return tulis("Belum ada rekaman.");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ versi: 1, rekaman })], { type: "application/json" }));
+  a.download = "rekaman-sensor.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  tulis("Diunduh ke folder Download.");
+};
+$("hapus").onclick = () => {
+  if (!confirm("Hapus semua rekaman di HP ini?")) return;
+  rekaman = [];
+  simpanLokal();
+  tampilkan();
+  tulis("Dihapus.");
+};
+tampilkan();
+</script>
+</body>
+</html>
