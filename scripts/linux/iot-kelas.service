@@ -9,6 +9,10 @@ Environment=PATH=%h/node24/bin:/usr/bin:/bin
 ExecStart=%h/node24/bin/npm run start -w @iot/server
 Restart=on-failure
 RestartSec=5
+# Server ini terbuka ke internet saat kelas: batasi yang bisa dilakukannya.
+NoNewPrivileges=true
+UMask=0077
+MemoryMax=1G
 
 [Install]
 WantedBy=default.target

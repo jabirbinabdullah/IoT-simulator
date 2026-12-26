@@ -143,3 +143,26 @@ describe("permintaanLokal: penanda proxy apa pun berarti bukan dosen di mesin se
     expect(permintaanLokal("127.0.0.1", { [nama]: "?1" })).toBe(false);
   });
 });
+
+describe("ipKlien mode tailscale: header rusak dan bentuk alamat", () => {
+  it.each<[string, string | string[]]>([
+    ["array", ["1.2.3.4", "5.6.7.8"]],
+    ["kosong", ""],
+    ["bukan IP", "bukan-ip"],
+    ["dengan port", "203.0.113.9:443"],
+  ])("X-Forwarded-For %s diabaikan", (_nama, nilai) => {
+    expect(ipKlien("127.0.0.1", { "x-forwarded-for": nilai }, "tailscale")).toBe("127.0.0.1");
+  });
+  it("soket ::1, IPv6 huruf besar, dan ::ffff: dirapikan", () => {
+    expect(ipKlien("::1", { "x-forwarded-for": "2001:DB8::A" }, "tailscale")).toBe("2001:db8::a");
+    expect(ipKlien("::ffff:127.0.0.1", { "x-forwarded-for": "::ffff:1.2.3.4" }, "tailscale")).toBe("1.2.3.4");
+  });
+});
+
+// PROXY_MODE lupa diisi di PC: header Cloudflare di permintaan Funnel pasti kiriman klien.
+describe("ipKlien: mode cloudflare di balik Funnel", () => {
+  it("mengabaikan CF-Connecting-IP bila ada penanda Funnel", () => {
+    const h = { "cf-connecting-ip": "198.51.100.1", "tailscale-funnel-request": "?1" };
+    expect(ipKlien("127.0.0.1", h, "cloudflare")).toBe("127.0.0.1");
+  });
+});

@@ -38,36 +38,51 @@ menandai permintaan Funnel dengan `Tailscale-Funnel-Request`.
 3. `.env` diisi **oleh lead** di PC: `TEACHER_PASSWORD`, `HOST=127.0.0.1`, `PORT=3300`,
    `PROXY_MODE=tailscale`, `PUBLIC_URL=https://<pc>.ts.net:8447`.
 4. Layanan: salin `scripts/linux/iot-kelas.service` ke `~/.config/systemd/user/`, lalu
-   `systemctl --user enable --now iot-kelas`.
-5. Uji: `sudo tailscale serve --bg --https=8447 http://127.0.0.1:3300`.
+   `systemctl --user enable --now iot-kelas`. Perlu `Linger=yes`
+   (`loginctl show-user $USER -p Linger`; di PC ini sudah). Bila gagal menyala:
+   `journalctl --user -u iot-kelas`.
+5. Uji: `sudo tailscale serve --bg --https=8447 http://127.0.0.1:3300`. Sesudah selesai:
+   `sudo tailscale serve --https=8447 off`.
 
 ## Saat kelas (port 443)
 
-Jangan pernah memakai `tailscale serve reset`: semua pemetaan lain ikut terhapus.
+Jangan pernah memakai `tailscale serve reset`: semua pemetaan lain ikut terhapus. Jangan pula
+meneruskan TCP mentah (`--tcp`, `--tls-terminated-tcp`) ke port 3300: permintaannya tidak
+berpenanda, jadi dianggap dosen lokal tanpa batas login.
+
+Semula 443 memang Funnel (publik) ke MetaJurusan. Catat `tailscale funnel status` sebelum
+meminjam, dan cocokkan lagi sesudah mengembalikan. Pemetaan `--bg` bertahan sesudah PC dinyalakan
+ulang.
 
 ```
-sudo tailscale funnel --bg --https=443 http://127.0.0.1:3300    # pinjam (MetaJurusan tidak publik)
+sudo tailscale funnel --bg --https=443 http://127.0.0.1:3300    # pinjam (MetaJurusan tidak bisa diakses)
 sudo tailscale funnel --bg --https=443 http://127.0.0.1:3000    # kembalikan sesudah kelas
 ```
 
 Ubah `PUBLIC_URL` menjadi `https://<pc>.ts.net` (tanpa port) sebelum kelas, lalu
 `systemctl --user restart iot-kelas`.
 
-Panel dosen: `ssh -L 3300:127.0.0.1:3300 <pengguna>@<pc>`, lalu `http://localhost:3300`. Login lewat
-alamat publik bisa ditolak bila orang lain menghabiskan jatah gagal global.
+**Panel dosen selalu lewat SSH**: `ssh -L 3300:127.0.0.1:3300 <pengguna>@<pc>`, lalu
+`http://localhost:3300`. Lewat alamat publik, satu orang bisa menghabiskan jatah gagal global dan
+mengunci dosen.
 
 ## Wajib dicek sebelum kelas
 
-- IP asli HP terbaca lewat **Funnel** (baru dibuktikan dari kode sumber, belum dari lalu lintas).
+- Lewat **Funnel**, dari luar tailnet: 6 login salah sambil mengganti-ganti `X-Forwarded-For` dan
+  `CF-Connecting-IP` kiriman sendiri harus berakhir `429`; dari jaringan lain masih `401`.
+  (Sejauh ini baru dibuktikan dari kode sumber Tailscale.)
+- Panel dosen lewat SSH dicoba.
 - Uji beban lewat Funnel: batas bandwidthnya tidak diumumkan.
 - Port 443 sudah dikembalikan sesudah uji.
 
 ## Batasan yang diketahui
 
-- Cookie tidak dipisah per port: cookie dosen ikut terkirim ke layanan lain di `<pc>.ts.net`, dan
-  sebaliknya. Semuanya milik lead; log server menyamarkan header cookie.
+- Cookie tidak dipisah per port: bila dosen login lewat alamat publik, cookie-nya ikut terkirim ke
+  layanan lain di `<pc>.ts.net` pada path `/api/dosen`. Lewat SSH (`localhost`) tidak.
 - Selama 443 dipinjam, MetaJurusan tidak bisa diakses publik, dan alamatnya menampilkan server kelas.
-- `PROXY_MODE` yang salah membuat seluruh kelas berbagi satu jatah permintaan.
+- `PROXY_MODE` yang salah: `tailscale` di balik cloudflared membuat seluruh kelas berbagi satu
+  jatah; `cloudflare` di balik Serve (tailnet) masih mempercayai `CF-Connecting-IP` kiriman klien.
+- Lewat Serve, perangkat ber-IPv6 Tailscale berbagi satu jatah (kunci /64). Funnel tidak terkena.
 
 ## Selesai bila
 

@@ -48,7 +48,10 @@ export function ipKlien(
   proxy: JenisProxy,
 ): string {
   const soket = buangAwalanIpv4Terpetakan(alamatSoket ?? "");
-  if (dariLoopback(soket)) {
+  // Penanda Funnel pada mode cloudflare berarti PROXY_MODE salah setel: CF-Connecting-IP di situ
+  // kiriman klien.
+  const salahSetel = proxy === "cloudflare" && headers["tailscale-funnel-request"] !== undefined;
+  if (dariLoopback(soket) && !salahSetel) {
     const h = headers[HEADER_IP[proxy]];
     // Hanya satu nilai, tanpa spasi berlebih, dan harus IP yang sah. Selain itu diabaikan.
     if (typeof h === "string") {
