@@ -272,3 +272,41 @@ describe("pengendali: selesai", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("pengendali: layar menyala", () => {
+  function denganLayar() {
+    const layar = { minta: vi.fn(), lepas: vi.fn() };
+    return { layar, ...siapkan({ layar }) };
+  }
+
+  it("diminta saat sensor mulai dan tiap halaman tampil lagi, dilepas saat tersembunyi", async () => {
+    const t = denganLayar();
+    expect(t.layar.minta).not.toHaveBeenCalled();
+    await t.nyalakan();
+    expect(t.layar.minta).toHaveBeenCalledTimes(1);
+    t.tampil(false);
+    expect(t.layar.lepas).toHaveBeenCalledTimes(1);
+    t.tampil(true);
+    expect(t.layar.minta).toHaveBeenCalledTimes(2);
+  });
+
+  it("dilepas saat menjadi penonton", async () => {
+    const t = denganLayar();
+    await t.nyalakan();
+    await habis();
+    expect(t.layar.lepas).toHaveBeenCalledTimes(1);
+  });
+
+  it("dilepas saat selesai", async () => {
+    const t = denganLayar();
+    await t.nyalakan();
+    t.pengendali.hentikan();
+    expect(t.layar.lepas).toHaveBeenCalledTimes(1);
+  });
+
+  it("tidak diminta bila izin ditolak", async () => {
+    const t = denganLayar();
+    await t.nyalakan("ditolak");
+    expect(t.layar.minta).not.toHaveBeenCalled();
+  });
+});

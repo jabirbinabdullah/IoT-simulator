@@ -10,6 +10,7 @@
 import { PipelineEdge, type HasilJendela, type Sampel } from "@iot/shared";
 import type { Klien } from "../klien/klien-mqtt.js";
 import type { HasilIzin } from "./izin.js";
+import type { LayarMenyala } from "./layar-menyala.js";
 import type { SumberSensor } from "./sumber.js";
 
 export const BATAS_TANPA_SAMPEL_MS = 3000;
@@ -27,6 +28,7 @@ export interface OpsiPengendali {
   klien: Pick<Klien, "kirimTelemetri" | "aturKeadaan" | "sambungSegera">;
   halaman: Halaman;
   bacaBaterai?: () => number | null;
+  layar?: LayarMenyala;
   pada: {
     keadaan(k: KeadaanSensor): void;
     /** satu kali per jendela, untuk tampilan */
@@ -92,6 +94,7 @@ export function buatPengendali(opsi: OpsiPengendali): Pengendali {
     lepas();
     // Keadaan diubah dulu: sumber boleh langsung mengirim sampel.
     ubah("menunggu");
+    opsi.layar?.minta();
     lepasSumber = opsi.sumber.mulai(terima);
     awasi();
   };
@@ -100,6 +103,7 @@ export function buatPengendali(opsi: OpsiPengendali): Pengendali {
     // Sensor yang sempat jalan diberi satu kesempatan lagi, dengan titik waktu baru.
     if (keadaan === "aktif") return dengarkan();
     lepas();
+    opsi.layar?.lepas();
     ubah("penonton");
   }
 
@@ -107,6 +111,7 @@ export function buatPengendali(opsi: OpsiPengendali): Pengendali {
     if (opsi.halaman.tersembunyi()) {
       if (keadaan !== "menunggu" && keadaan !== "aktif") return;
       lepas();
+      opsi.layar?.lepas();
       ubah("latar");
     } else {
       opsi.klien.sambungSegera();
@@ -128,6 +133,7 @@ export function buatPengendali(opsi: OpsiPengendali): Pengendali {
     hentikan() {
       berhenti = true;
       lepas();
+      opsi.layar?.lepas();
       lepasPantau();
     },
   };
