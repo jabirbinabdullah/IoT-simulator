@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { KUNCI_SIMPANAN, buatSimpanan, pilihLayar, type SesiTersimpan } from "./simpanan.js";
+import { KUNCI_SIMPANAN, buatSimpanan, gantiNama, hapusMilik, pilihLayar, type SesiTersimpan } from "./simpanan.js";
 
 const SESI: SesiTersimpan = {
   code: "K7P2QX",
@@ -84,4 +84,30 @@ describe("pilihLayar", () => {
   it("memakai simpanan bila alamat tanpa kode", () => expect(pilihLayar(null, SESI)).toBe(SESI));
   it("menampilkan layar gabung bila kodenya berbeda", () => expect(pilihLayar("ABC234", SESI)).toBeNull());
   it("menampilkan layar gabung bila belum ada simpanan", () => expect(pilihLayar("K7P2QX", null)).toBeNull());
+});
+
+describe("ubah simpanan hanya untuk perangkat yang sama", () => {
+  const isi = () => {
+    const simpanan = buatSimpanan(() => gudangPalsu());
+    simpanan.simpan(SESI);
+    return simpanan;
+  };
+
+  it("menghapus sesi perangkat itu", () => {
+    const s = isi();
+    hapusMilik(s, SESI.device_id);
+    expect(s.baca()).toBeNull();
+  });
+  it("pesan terlambat dari perangkat lama tidak menghapus sesi baru", () => {
+    const s = isi();
+    hapusMilik(s, "perangkatlama");
+    expect(s.baca()).toEqual(SESI);
+  });
+  it("mengganti nama perangkat itu saja", () => {
+    const s = isi();
+    gantiNama(s, "perangkatlama", "Lain");
+    expect(s.baca()?.nickname).toBe("Rina");
+    gantiNama(s, SESI.device_id, "Budi");
+    expect(s.baca()?.nickname).toBe("Budi");
+  });
 });

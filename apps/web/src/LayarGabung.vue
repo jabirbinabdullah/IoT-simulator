@@ -4,7 +4,7 @@ import { PANJANG_KODE } from "@iot/shared";
 import { ambilJudulSesi, kirimGabung, type Bidang, type HasilGabung } from "./gabung/kirim-gabung.js";
 import { platformDari } from "./gabung/platform.js";
 
-const props = defineProps<{ kodeAwal: string | null }>();
+const props = defineProps<{ kodeAwal: string | null; pesanAwal: string }>();
 const emit = defineEmits<{
   berhasil: [hasil: Extract<HasilGabung, { ok: true }>, alamatSaatKirim: string | null];
 }>();
@@ -12,7 +12,7 @@ const emit = defineEmits<{
 const judul = ref<string | null>(null);
 const kode = ref(props.kodeAwal ?? "");
 const nama = ref("");
-const pesan = ref("");
+const pesan = ref(props.pesanAwal);
 const salah = ref<Bidang[]>([]);
 const mengirim = ref(false);
 const sisaDtk = ref(0);
