@@ -1,6 +1,6 @@
 import { skemaStatus } from "@iot/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BATAS_GABUNG_MS, ambilJudulSesi, kirimGabung } from "./kirim-gabung.js";
+import { BATAS_GABUNG_MS, ambilJudulSesi, kirimGabung, jamMeleset } from "./kirim-gabung.js";
 
 const ISIAN = { code: "k7p2qx", nickname: " Rina ", platform: "android" as const };
 const JAWABAN = {
@@ -176,4 +176,13 @@ describe("ambilJudulSesi", () => {
   ])("%s → null", async (_nama, ambil) => {
     expect(await ambilJudulSesi(ambil as typeof fetch)).toBeNull();
   });
+});
+
+describe("jamMeleset (peringatan \"Periksa jam HP\")", () => {
+  it.each([
+    [0, false],
+    [86_399_999, false],
+    [86_400_000, true],
+    [-86_400_000, true],
+  ])("selisih %d ms: %s", (selisih, hasil) => expect(jamMeleset(selisih)).toBe(hasil));
 });
