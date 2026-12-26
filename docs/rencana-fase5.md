@@ -158,3 +158,5 @@ Usulan: paket lama tetap TypeScript 7; `apps/web` memakai TypeScript 6 khusus un
 |---|---|
 | 5.0 | selesai: `apps/web` (Vite + Vue). `vue-tsc` memakai TypeScript 6 lewat `apps/web/cek-tipe.cjs`; sesudah `npm ci` lulus pada kode benar, gagal TS2322 (script) dan TS2339 (template) pada galat yang disengaja. Ukuran `/hp` dengan mqtt, zod, dan pipeline edge: 153,55 KB gzip (percobaan sekali pakai; target < 200 KB). Catatan untuk 5.1: bundel itu memuat `Function("")`, periksa terhadap CSP. |
 | 5.1 | selesai: `apps/server/src/rute/web.ts` menyajikan `/hp`, `/assets/*`, manifest, dan ikon, satu rute per berkas (tanpa `@fastify/static`, jadi paket itu tidak dipasang). CSP diuji di Chrome dengan bundel berisi zod dan mqtt: join, sambung, dan subscribe berhasil tanpa pelanggaran, dengan zod `jitless` dan `timerVariant: "native"`. `wss` di Safari iOS belum diuji (5.7). |
+| 5.2 | selesai (PR #47): layar gabung; lihat [rencana-5.2.md](rencana-5.2.md). |
+| 5.3 | selesai, menunggu merge: klien MQTT; lihat [rencana-5.3.md](rencana-5.3.md). Ukuran `/hp` 156,8 KB gzip. |

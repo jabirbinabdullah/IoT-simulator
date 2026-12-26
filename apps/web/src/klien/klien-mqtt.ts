@@ -112,7 +112,8 @@ export function buatKlien(opsi: OpsiKlien): Klien {
   const sambung = () => {
     opsi.pada.keadaan("menyambung");
     const pilihan: IClientOptions = {
-      // Log bawaan mqtt.js mencetak paket CONNECT beserta token bila localStorage.debug dinyalakan.
+      // Mematikan log klien mqtt.js (mencetak paket CONNECT). Belum menutup semuanya: mqtt-packet
+      // punya log sendiri yang tetap mencetak token bila localStorage.debug dinyalakan.
       log: () => {},
       protocolVersion: 4,
       clean: true,

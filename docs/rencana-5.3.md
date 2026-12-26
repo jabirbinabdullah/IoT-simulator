@@ -1,6 +1,6 @@
 # Rencana tahap 5.3: klien MQTT
 
-**Status: DISETUJUI lead**, termasuk ketiga saran.
+**Status: DISETUJUI lead pada 26-12-2026**, termasuk ketiga saran. Sudah dikerjakan.
 
 Acuan: [rencana-fase5.md](rencana-fase5.md) "Aturan klien MQTT", [skema-pesan.md](skema-pesan.md)
 §1–§5.
@@ -37,6 +37,10 @@ antrean dari yang tertua.
 | `klien/pesan-masuk.ts` | periksa topik dan isi dengan zod; abaikan pesan kosong | ya |
 | `klien/klien-mqtt.ts` | sambung, status, kirim, berhenti permanen | ya, broker asli |
 | `klien/satu-tab.ts` | kunci satu tab (Web Locks) | ya |
+| `klien/connack.ts` | arti kode CONNACK | ya |
+| `klien/alamat.ts` | alamat WebSocket dari alamat halaman | ya |
+| `klien/kalimat.ts` | kalimat tiap keadaan | ya |
+| `LayarSesi.vue` | menjalankan klien untuk sesi yang tampil | di browser |
 | `AplikasiHp.vue` | baris status, keluar dari sesi | di browser |
 
 Tes broker asli ada di `apps/server` (seperti `kontrak-gabung.test.ts`), jadi modul klien tidak
@@ -92,6 +96,9 @@ boleh memakai DOM; alamat, jam, angka acak, dan pewaktu disuntikkan.
 - Nama yang diganti dosen saat HP terputus tidak sampai ke HP (perintah tidak disimpan server);
   proyektor dan database tetap benar.
 - HP yang jamnya meleset lebih dari 1 hari tampil "Terhubung", tetapi datanya ditolak server.
+- Bila `localStorage.debug` dinyalakan dari konsol, pustaka `mqtt-packet` mencetak token di konsol
+  HP itu sendiri (terbukti di browser). Risikonya rendah: pemilik konsol juga bisa membaca
+  `sessionStorage`. Jangan menyalakannya saat membagikan layar.
 
 ## Keputusan yang diminta
 
