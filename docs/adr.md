@@ -17,6 +17,9 @@ memberi URL `https://….trycloudflare.com` tanpa akun.
 data tetap di laptop dosen. (−) Butuh internet; URL berubah setiap kali dijalankan (diatasi
 dengan QR otomatis); latensi bertambah ±50–150 ms karena lalu lintas melewati Cloudflare. Bahan
 diskusi: bandingkan dengan arsitektur cloud sungguhan.
+**Perubahan (26-12-2026, disetujui lead):** server kelas utama pindah ke PC Linux dengan Tailscale
+Funnel di port 443 (alamat tetap); laptop + quick tunnel menjadi cadangan. Lihat
+[rencana-5.4b.md](rencana-5.4b.md).
 
 ## ADR-002 · Aplikasi HP sebagai web app (PWA)
 **Status:** Disetujui (30-11-2026)
