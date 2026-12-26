@@ -90,9 +90,10 @@ Tambahan kecil di luar teks rencana:
   belakangan dibuang, supaya sesi yang sedang dipakai tidak tertimpa.
 - iPad yang mengaku "Macintosh" dikenali lewat layar sentuh.
 
-Keterbatasan yang diketahui (belum ditangani, menunggu keputusan lead):
+Keterbatasan yang diketahui, diterima lead pada 26-12-2026:
 
 - Jawaban gabung yang hilang atau lewat 10 detik membuat percobaan berikutnya menjadi `Rina2`,
-  dengan satu perangkat tak terpakai. Perbaikan tuntas mengubah protokol join.
+  dengan satu perangkat tak terpakai. Diterima; protokol join tidak diubah.
 - Sesudah dosen mengganti kode, peserta lama yang memindai QR baru di tab yang sama bergabung
-  sebagai perangkat baru (akibat keputusan 1).
+  sebagai perangkat baru (akibat keputusan 1). Saat kelas: **minta peserta yang sudah bergabung
+  tidak memindai ulang.**
