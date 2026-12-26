@@ -1,6 +1,6 @@
 # Rencana 5.4: sensor dan edge
 
-**Status: DRAF, menunggu persetujuan lead.** Belum ada kode.
+**Status: DISETUJUI lead pada 26-12-2026**, termasuk keempat saran. Belum ada kode; dikerjakan di sesi baru.
 
 Acuan: [rencana-fase5.md](rencana-fase5.md), [arsitektur.md](arsitektur.md) §6–§7,
 [rencana-5.3.md](rencana-5.3.md).
@@ -100,7 +100,7 @@ Server, skema pesan, database, dan `packages/shared` tidak diubah. Tanpa depende
 - Sensor dan Wake Lock hanya jalan lewat HTTPS (tunnel) atau `localhost`, tidak lewat
   `http://<IP laptop>`.
 
-## Keputusan untuk lead
+## Keputusan lead (semua saran disetujui)
 
 1. **Tampilan minimal dulu** (tombol izin, status sensor, aktivitas, langkah); tampilan penuh di
    5.5. *Saran: setuju.*
