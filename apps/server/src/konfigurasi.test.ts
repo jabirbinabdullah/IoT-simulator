@@ -23,6 +23,7 @@ describe("bacaKonfigurasi - nilai bawaan", () => {
       hariRetensi: 7,
       urlPublik: null,
       simpanVirtual: false,
+      proxy: "cloudflare",
       lokasiDb: "data/kelas.sqlite",
     });
   });
@@ -153,5 +154,19 @@ describe("bacaKonfigurasi - SIMPAN_VIRTUAL dan DB_PATH", () => {
   });
   it("DB_PATH yang diberikan dipakai apa adanya", () => {
     expect(bacaKonfigurasi({ ...dasar, DB_PATH: "x/y.sqlite" }).lokasiDb).toBe("x/y.sqlite");
+  });
+});
+
+describe("PROXY_MODE", () => {
+  const dasar = { TEACHER_PASSWORD: "kata-sandi-dosen-kuat" };
+  it("bawaan cloudflare, dan kosong dianggap tidak diisi", () => {
+    expect(bacaKonfigurasi(dasar).proxy).toBe("cloudflare");
+    expect(bacaKonfigurasi({ ...dasar, PROXY_MODE: "" }).proxy).toBe("cloudflare");
+  });
+  it("menerima tailscale", () => {
+    expect(bacaKonfigurasi({ ...dasar, PROXY_MODE: "tailscale" }).proxy).toBe("tailscale");
+  });
+  it("salah ketik ditolak, bukan diam-diam dipakai bawaan", () => {
+    expect(() => bacaKonfigurasi({ ...dasar, PROXY_MODE: "tailscal" })).toThrow(/PROXY_MODE/);
   });
 });

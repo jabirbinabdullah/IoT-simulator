@@ -38,7 +38,7 @@ import {
 import type { BarisSesi, Repositori } from "../db/repositori.js";
 import { buatId, buatKodeJoin } from "../keamanan/acak.js";
 import { cekNama } from "../keamanan/nama.js";
-import { ipKlien, kunciLajuIp, permintaanLokal } from "../keamanan/ip-klien.js";
+import { ipKlien, kunciLajuIp, permintaanLokal, type JenisProxy } from "../keamanan/ip-klien.js";
 import { cocokKataSandi, DaftarLoginDosen, LAMA_LOGIN_MS } from "../keamanan/login-dosen.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
 import type { DaftarTokenMonitor } from "../keamanan/token-monitor.js";
@@ -176,6 +176,7 @@ export interface OpsiRuteDosen {
   kataSandi: string;
   urlPublik: string | null;
   port: number;
+  proxy: JenisProxy;
   jam: () => number;
   statusJoin: StatusJoin;
   /** broker MQTT: memutus perangkat yang dikeluarkan (tugas 3.5) */
@@ -324,7 +325,7 @@ export function ruteDosen(app: FastifyInstance, opsi: OpsiRuteDosen): void {
     dosen.post("/login", async (req, balas) => {
       const lokal = permintaanLokal(req.socket.remoteAddress, req.headers);
       if (!lokal) {
-        const ip = kunciLajuIp(ipKlien(req.socket.remoteAddress, req.headers));
+        const ip = kunciLajuIp(ipKlien(req.socket.remoteAddress, req.headers, opsi.proxy));
         const perIp = emberIp.ambil(ip);
         if (!perIp.boleh) return tolakTerlaluSering(balas, perIp);
         // Ember global hanya diintip di sini; baru berkurang bila kata sandi salah.

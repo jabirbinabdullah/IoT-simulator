@@ -21,7 +21,7 @@ import type { FastifyInstance } from "fastify";
 import { skemaJoinPermintaan, type JoinJawaban } from "@iot/shared";
 import type { Repositori } from "../db/repositori.js";
 import { buatId } from "../keamanan/acak.js";
-import { ipKlien, kunciLajuIp } from "../keamanan/ip-klien.js";
+import { ipKlien, kunciLajuIp, type JenisProxy } from "../keamanan/ip-klien.js";
 import { pilihNamaUnik } from "../keamanan/nama.js";
 import { PATH_MQTT } from "../mqtt/broker.js";
 import { EmberToken } from "../keamanan/pembatas-laju.js";
@@ -47,6 +47,7 @@ export interface OpsiRuteJoin {
   repo: Repositori;
   jam: () => number;
   statusJoin: StatusJoin;
+  proxy: JenisProxy;
 }
 
 export function ruteJoin(app: FastifyInstance, opsi: OpsiRuteJoin): void {
@@ -90,7 +91,7 @@ export function ruteJoin(app: FastifyInstance, opsi: OpsiRuteJoin): void {
   };
 
   app.post("/api/join", opsiRute, async (req, balas) => {
-    const ip = kunciLajuIp(ipKlien(req.socket.remoteAddress, req.headers));
+    const ip = kunciLajuIp(ipKlien(req.socket.remoteAddress, req.headers, opsi.proxy));
     const perIp = emberIp.ambil(ip);
     if (!perIp.boleh) return tolakTerlaluSering(balas, perIp);
 

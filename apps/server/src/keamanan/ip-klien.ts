@@ -1,19 +1,28 @@
 /**
  * Alamat IP klien yang sebenarnya, untuk rate limit per IP (B3).
  *
- * Di balik Cloudflare Tunnel, semua koneksi masuk lewat cloudflared yang berjalan di laptop,
- * jadi alamat soketnya selalu 127.0.0.1 / ::1. IP asli HP ada di header `CF-Connecting-IP`.
+ * Di balik tunnel, semua koneksi masuk lewat proxy yang berjalan di mesin server, jadi alamat
+ * soketnya selalu 127.0.0.1 / ::1. IP asli HP ada di header, tergantung proxy (PROXY_MODE):
+ *   cloudflare : CF-Connecting-IP (cloudflared)
+ *   tailscale  : X-Forwarded-For (Tailscale Serve/Funnel menimpanya dengan alamat asli)
  *
- * Header itu bisa dipalsukan oleh siapa saja yang tersambung LANGSUNG ke server (mis. HP di
- * Wi-Fi yang sama bila HOST=0.0.0.0). Karena itu header hanya dipercaya bila soketnya berasal
- * dari loopback (berarti dari cloudflared). Koneksi lain selalu memakai alamat soketnya sendiri.
+ * Header lain diteruskan proxy apa adanya, jadi hanya header milik mode yang dipilih yang dibaca,
+ * dan hanya bila soketnya loopback. Koneksi lain selalu memakai alamat soketnya sendiri.
  *
- *   HP ──https──▶ Cloudflare ──tunnel──▶ cloudflared (127.0.0.1) ──▶ server
- *                 (mengisi CF-Connecting-IP)         ▲ hanya di sini header dipercaya
+ *   HP ──https──▶ Cloudflare / Tailscale ──▶ proxy (127.0.0.1) ──▶ server
+ *                                                  ▲ hanya di sini header dipercaya
  */
 import { isIP } from "node:net";
 
-const NAMA_HEADER = "cf-connecting-ip";
+export const JENIS_PROXY = ["cloudflare", "tailscale"] as const;
+export type JenisProxy = (typeof JENIS_PROXY)[number];
+
+const HEADER_IP: Record<JenisProxy, string> = {
+  cloudflare: "cf-connecting-ip",
+  tailscale: "x-forwarded-for",
+};
+/** Salah satu saja ada berarti permintaan datang lewat proxy. */
+const PENANDA_PROXY = ["cf-connecting-ip", "x-forwarded-for", "tailscale-funnel-request"] as const;
 
 /** Apakah alamat soket berasal dari laptop itu sendiri? */
 export function dariLoopback(alamat: string | undefined): boolean {
@@ -36,10 +45,11 @@ function buangAwalanIpv4Terpetakan(alamat: string): string {
 export function ipKlien(
   alamatSoket: string | undefined,
   headers: Record<string, string | string[] | undefined>,
+  proxy: JenisProxy,
 ): string {
   const soket = buangAwalanIpv4Terpetakan(alamatSoket ?? "");
   if (dariLoopback(soket)) {
-    const h = headers[NAMA_HEADER];
+    const h = headers[HEADER_IP[proxy]];
     // Hanya satu nilai, tanpa spasi berlebih, dan harus IP yang sah. Selain itu diabaikan.
     if (typeof h === "string") {
       const kandidat = buangAwalanIpv4Terpetakan(h.trim());
@@ -50,16 +60,16 @@ export function ipKlien(
 }
 
 /**
- * Permintaan dari laptop dosen sendiri (mis. panel di http://localhost:3000): soket loopback
- * DAN tanpa header CF-Connecting-IP. Permintaan lewat tunnel juga datang dari loopback, tetapi
- * selalu membawa header itu, jadi tidak dianggap lokal. Dipakai untuk membebaskan dosen dari
- * batas login (B3, review 3.2 P4).
+ * Permintaan dari mesin server sendiri (mis. panel di http://localhost:3000, atau terowongan SSH):
+ * soket loopback DAN tanpa penanda proxy. Permintaan lewat tunnel juga datang dari loopback, tetapi
+ * selalu membawa penandanya. Semua penanda diperiksa apa pun PROXY_MODE, supaya salah setel tidak
+ * melepas batas login dosen. Dipakai untuk membebaskan dosen dari batas login (B3, review 3.2 P4).
  */
 export function permintaanLokal(
   alamatSoket: string | undefined,
   headers: Record<string, string | string[] | undefined>,
 ): boolean {
-  return dariLoopback(alamatSoket) && headers[NAMA_HEADER] === undefined;
+  return dariLoopback(alamatSoket) && PENANDA_PROXY.every((nama) => headers[nama] === undefined);
 }
 
 /**
