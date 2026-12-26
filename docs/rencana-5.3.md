@@ -1,6 +1,6 @@
 # Rencana tahap 5.3: klien MQTT
 
-**Status: DRAF, menunggu persetujuan lead.** Belum ada kode.
+**Status: DISETUJUI lead**, termasuk ketiga saran.
 
 Acuan: [rencana-fase5.md](rencana-fase5.md) "Aturan klien MQTT", [skema-pesan.md](skema-pesan.md)
 §1–§5.

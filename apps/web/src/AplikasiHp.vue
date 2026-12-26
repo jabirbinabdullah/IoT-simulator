@@ -1,16 +1,33 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, shallowRef } from "vue";
 import LayarGabung from "./LayarGabung.vue";
+import LayarSesi from "./LayarSesi.vue";
 import { kodeDariAlamat } from "./gabung/kode-alamat.js";
 import type { HasilGabung } from "./gabung/kirim-gabung.js";
-import { buatSimpanan, pilihLayar, type SesiTersimpan } from "./sesi/simpanan.js";
+import { buatSimpanan, gantiNama, hapusMilik, pilihLayar, type SesiTersimpan } from "./sesi/simpanan.js";
 
 const simpanan = buatSimpanan(() => window.sessionStorage);
 const kodeAlamat = shallowRef(kodeDariAlamat(location.hash));
 const sesi = shallowRef<SesiTersimpan | null>(pilihLayar(kodeAlamat.value, simpanan.baca()));
 
+/** kenapa sesi sebelumnya berakhir; tampil di layar gabung */
+const pesanKeluar = shallowRef("");
+
+function keluar(deviceId: string, kalimat: string): void {
+  hapusMilik(simpanan, deviceId);
+  if (sesi.value?.device_id !== deviceId) return;
+  pesanKeluar.value = kalimat;
+  sesi.value = null;
+}
+
+function namaDiganti(deviceId: string, nama: string): void {
+  gantiNama(simpanan, deviceId, nama);
+  if (sesi.value?.device_id === deviceId) sesi.value = { ...sesi.value, nickname: nama };
+}
+
 // QR kelas baru yang dibuka di tab yang sama hanya mengganti "#k=", tanpa memuat ulang halaman.
 function alamatBerubah(): void {
+  pesanKeluar.value = "";
   kodeAlamat.value = kodeDariAlamat(location.hash);
   sesi.value = pilihLayar(kodeAlamat.value, simpanan.baca());
 }
@@ -24,6 +41,7 @@ function berhasil(
   const { server_time: _, ...isi } = jawaban;
   const baru: SesiTersimpan = { ...isi, code: kode, selisih_jam_ms: selisihJamMs };
   simpanan.simpan(baru);
+  pesanKeluar.value = "";
   // Kode di alamat disamakan dengan yang dipakai, supaya muat ulang tidak membuka layar gabung
   // lagi (dan membuat perangkat baru) bila kodenya diketik sendiri. Bila alamat sudah diganti
   // selagi menunggu, alamat baru itu dibiarkan.
@@ -37,12 +55,14 @@ function berhasil(
 
 <template>
   <main>
-    <template v-if="sesi">
-      <h1>{{ sesi.session_title }}</h1>
-      <p role="status">Bergabung sebagai <strong>{{ sesi.nickname }}</strong></p>
-      <p>Langkah berikutnya sedang dibangun.</p>
-    </template>
-    <LayarGabung v-else :kode-awal="kodeAlamat" @berhasil="berhasil" />
+    <LayarSesi
+      v-if="sesi"
+      :key="sesi.device_id"
+      :sesi="sesi"
+      @keluar="keluar"
+      @nama-diganti="namaDiganti"
+    />
+    <LayarGabung v-else :kode-awal="kodeAlamat" :pesan-awal="pesanKeluar" @berhasil="berhasil" />
   </main>
 </template>
 

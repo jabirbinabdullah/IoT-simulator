@@ -67,3 +67,14 @@ export function buatSimpanan(ambilGudang: () => Gudang): Simpanan {
 export function pilihLayar(kodeAlamat: string | null, sesi: SesiTersimpan | null): SesiTersimpan | null {
   return sesi && (kodeAlamat === null || kodeAlamat === sesi.code) ? sesi : null;
 }
+
+// Pesan terlambat dari klien perangkat lama tidak boleh mengubah simpanan perangkat lain.
+
+export function hapusMilik(simpanan: Simpanan, deviceId: string): void {
+  if (simpanan.baca()?.device_id === deviceId) simpanan.hapus();
+}
+
+export function gantiNama(simpanan: Simpanan, deviceId: string, nama: string): void {
+  const sesi = simpanan.baca();
+  if (sesi?.device_id === deviceId) simpanan.simpan({ ...sesi, nickname: nama });
+}
