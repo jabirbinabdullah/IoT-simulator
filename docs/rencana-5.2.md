@@ -1,6 +1,6 @@
 # Rencana tahap 5.2: layar gabung
 
-**Status: DRAF, menunggu persetujuan lead** (26-12-2026). Belum ada kode.
+**Status: DISETUJUI lead pada 26-12-2026**, termasuk saran untuk keputusan 1–3. Belum ada kode.
 
 Acuan: [rencana-fase5.md](rencana-fase5.md), [wireframe.md](wireframe.md) A1,
 [skema-pesan.md](skema-pesan.md) §7.
